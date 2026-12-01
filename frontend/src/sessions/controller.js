@@ -64,6 +64,7 @@ export function createSessionController(deps) {
   const archiveByProvider = new Map();
   let lastArchiveSignature = '';
   const nativeSessions = new Map();
+  const antigravityAliases = new Map();
   let latestAgentIdentities = [];
   let identitiesEnabled = true;
 
@@ -185,6 +186,7 @@ export function createSessionController(deps) {
   }
 
   async function openFromList(sessionInfo, options = {}) {
+    sessionInfo = withAntigravityAlias(sessionInfo);
     const token = state.realToNew.get(sessionInfo.id) || sessionInfo.id;
     const currentID = state.newToReal.get(token);
     if (!sessionInfo.temporary && ((currentID && currentID !== sessionInfo.id)
@@ -312,15 +314,18 @@ export function createSessionController(deps) {
   }
 
   function syncAntigravityHistoryTitle(pending) {
-    if (!pending || pending.provider !== 'antigravity' || pending.statusLineTitle) return false;
+    if (!pending || pending.provider !== 'antigravity') return false;
     const terminal = state.terminals.get(pending.token);
     if (!terminal || terminal.exited || state.closedTokens.has(pending.token)) return false;
-    const history = lastLoaded.find(item => item.provider === 'antigravity' && item.id === pending.observedID
-      && dirIdentity(item.dir) === dirIdentity(pending.dir));
-    if (!history?.name || (pending.name === history.name && terminal.labelText === history.name)) return false;
-    pending.name = history.name;
-    terminal.labelText = history.name;
-    state.sessionNames.set(pending.token, history.name);
+    let name = antigravityAliases.get(pending.observedID);
+    if (!name && !pending.statusLineTitle) {
+      name = lastLoaded.find(item => item.provider === 'antigravity' && item.id === pending.observedID
+        && dirIdentity(item.dir) === dirIdentity(pending.dir))?.name;
+    }
+    if (!name || (pending.name === name && terminal.labelText === name)) return false;
+    pending.name = name;
+    terminal.labelText = name;
+    state.sessionNames.set(pending.token, name);
     return true;
   }
 
@@ -336,26 +341,32 @@ export function createSessionController(deps) {
       const terminal = state.terminals.get(token);
       if (info?.provider === 'antigravity' && terminal && !terminal.exited && !state.closedTokens.has(token)) {
         const pending = state.pendingNew.find(item => item.token === token && item.provider === 'antigravity');
+        const renameID = info.identityConfirmed && id?.startsWith('antigravity:') ? id : '';
+        if (pending && (pending.renameID || '') !== renameID) {
+          pending.renameID = renameID;
+          changed = true;
+        }
         if (pending && id && pending.observedID !== id) {
           pending.observedID = id;
           delete pending.statusLineTitle;
           changed = true;
         }
         if (pending && info.name) pending.statusLineTitle = info.name;
-        if (info.name && nativeSessions.has(token)) {
-          nativeSessions.set(token, { ...nativeSessions.get(token), name: info.name });
+        const name = antigravityAliases.get(id) || info.name;
+        if (name && nativeSessions.has(token)) {
+          nativeSessions.set(token, { ...nativeSessions.get(token), name });
         }
-        if (info.name && terminal.labelText !== info.name) {
-          if (pending) pending.name = info.name;
+        if (name && terminal.labelText !== name) {
+          if (pending) pending.name = name;
           else if (id === token) {
             const history = lastLoaded.find(item => item.id === token && item.provider === 'antigravity');
-            if (history) history.name = info.name;
+            if (history) history.name = name;
           }
-          terminal.labelText = info.name;
-          state.sessionNames.set(token, info.name);
+          terminal.labelText = name;
+          state.sessionNames.set(token, name);
           changed = true;
         }
-        if (!info.name && syncAntigravityHistoryTitle(pending)) changed = true;
+        if (!name && syncAntigravityHistoryTitle(pending)) changed = true;
         continue;
       }
       if (info?.provider !== 'codex' || !id?.startsWith('codex:')
@@ -481,12 +492,22 @@ export function createSessionController(deps) {
 
   function replaceProviderRows(cache, rows, succeededProviders) {
     for (const id of succeededProviders) {
-      cache.set(id, rows.filter(row => (row.provider || 'claude') === id));
+      const incoming = rows.filter(row => (row.provider || 'claude') === id);
+      if (id === 'antigravity') {
+        for (const row of incoming) if (row.alias) antigravityAliases.set(row.id, row.alias);
+      }
+      cache.set(id, incoming);
     }
   }
 
+  function withAntigravityAlias(row) {
+    if (row.provider !== 'antigravity') return row;
+    const alias = antigravityAliases.get(row.id) || row.alias;
+    return alias && (row.name !== alias || row.alias !== alias) ? { ...row, name: alias, alias } : row;
+  }
+
   function cachedProviderRows(cache) {
-    return providers.flatMap(({ id }) => cache.get(id) || []);
+    return providers.flatMap(({ id }) => cache.get(id) || []).map(withAntigravityAlias);
   }
 
   async function commitHistory(result, request, selection, isCurrent = () => true) {
@@ -555,13 +576,22 @@ export function createSessionController(deps) {
   }
 
   function renderSessions(list) {
+    list = list.map(withAntigravityAlias);
     lastLoaded = list;
     lastListSignature = listSig(list);
+    let antigravityTitleChanged = false;
     for (const session of list) {
       state.sessionNames.set(session.id, session.name);
       state.sessionDirs.set(session.id, session.dir);
       state.sessionProviders.set(session.id, session.provider || 'claude');
       if (session.provider === 'antigravity' && nativeSessions.has(session.id)) nativeSessions.set(session.id, { ...session });
+      if (session.provider === 'antigravity' && session.alias) {
+        const terminal = terminalForSession(state, session.id);
+        if (terminal && terminal.labelText !== session.alias) {
+          terminal.labelText = session.alias;
+          antigravityTitleChanged = true;
+        }
+      }
       const token = state.realToNew.get(session.id);
       if (token && nativeSessions.has(token)) {
         nativeSessions.set(token, { ...session });
@@ -570,7 +600,6 @@ export function createSessionController(deps) {
         state.sessionNames.set(token, session.name);
       }
     }
-    let antigravityTitleChanged = false;
     for (const pending of state.pendingNew) {
       if (syncAntigravityHistoryTitle(pending)) antigravityTitleChanged = true;
     }
@@ -588,7 +617,7 @@ export function createSessionController(deps) {
     const pendingTokens = new Set(state.pendingNew.filter(item => item.provider === 'codex').map(item => item.token));
     const observedAntigravity = new Set(state.pendingNew.filter(item => item.provider === 'antigravity').map(item => item.observedID).filter(Boolean));
     const historyIDs = new Set(lastLoaded.filter(item => !pendingTokens.has(item.id)).map(item => item.id));
-    const native = [...nativeSessions.values()].filter(item => !historyIDs.has(item.id));
+    const native = [...nativeSessions.values()].filter(item => !historyIDs.has(item.id)).map(withAntigravityAlias);
     const temporarySessions = state.pendingNew
       .filter((item) => item.provider && item.provider !== 'claude')
       .map((item) => ({ id: item.token, dir: item.dir, name: item.name, provider: item.provider,
@@ -804,8 +833,12 @@ export function createSessionController(deps) {
       addContextItem('打开文件夹', () => openFolder(target));
     } else if (target.type === 'session') {
       const provider = state.agentProviders?.get(target.provider || 'claude');
-      if (provider?.hasRename !== false) addContextItem('重命名…', () => renameSession(target));
-      addContextItem('归档（不再显示）', () => deleteSession(target), true);
+      if (target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target))) {
+        hideContextMenu();
+        return;
+      }
+      if (provider?.hasLocalRename || provider?.hasRename !== false) addContextItem('重命名…', () => renameSession(target));
+      if (!target.temporary) addContextItem('归档（不再显示）', () => deleteSession(target), true);
     }
     contextMenu.style.left = Math.min(x, windowRef.innerWidth - 160) + 'px';
     contextMenu.style.top = Math.min(y, windowRef.innerHeight - 140) + 'px';
@@ -851,10 +884,20 @@ export function createSessionController(deps) {
     contextMenu.style.display = 'none';
   }
 
+  function antigravityRenameKey(target) {
+    if (!target.temporary) return target.id;
+    return state.pendingNew.find(item => item.token === target.id && item.provider === 'antigravity')?.renameID;
+  }
+
   async function renameSession(target) {
+    const isLocal = state.agentProviders?.get(target.provider)?.hasLocalRename;
+    const localKey = isLocal && antigravityRenameKey(target);
+    if (isLocal && !localKey) return;
+    const lifecycle = adoptionGeneration;
     const current = state.sessionNames.get(target.id) || target.name;
     const input = windowRef.prompt(
-      '重命名会话（同步到 agent 的原生会话名称，最多 120 个字符）',
+      isLocal ? '重命名会话（名称保存在 TheOne，最多 120 个字符）'
+        : '重命名会话（同步到 agent 的原生会话名称，最多 120 个字符）',
       current,
     );
     if (input === null) return;
@@ -867,6 +910,20 @@ export function createSessionController(deps) {
       await backend.RenameSession(target.id, name);
     } catch (error) {
       setStatus('重命名失败: ' + error, 'warn');
+      return;
+    }
+    if (isLocal) {
+      if (lifecycle !== adoptionGeneration) return;
+      antigravityAliases.set(localKey, name);
+      // Discard history replies requested before the local write completed.
+      requestGeneration += 1;
+      hiddenRequestGeneration += 1;
+      const terminal = !target.temporary && terminalForSession(state, target.id);
+      if (terminal) terminal.labelText = name;
+      renderSessions(lastLoaded);
+      syncArchiveView();
+      if (terminal) paneController?.refresh?.();
+      setStatus('已保存 TheOne 会话名称「' + name + '」', 'ok');
       return;
     }
     state.sessionNames.set(target.id, name);

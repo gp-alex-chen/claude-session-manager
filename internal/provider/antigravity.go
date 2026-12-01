@@ -430,7 +430,8 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 			r.ambiguous = true
 		}
 		r.info.SessionID = r.expectedID
-		if !r.identitySeen || r.ambiguous {
+		r.info.IdentityConfirmed = r.identitySeen && !r.ambiguous
+		if !r.info.IdentityConfirmed {
 			r.info.State = "unknown"
 			r.info.Status = "unknown"
 			r.info.Name = ""
@@ -492,18 +493,32 @@ func (p *AntigravityAdapter) Status(context.Context) ([]agent.AgentInfo, error) 
 // RuntimeMatches is intentionally independent of persistence permission.
 // Waiting for the expected ID can be reused; a switched runtime cannot.
 func (p *AntigravityAdapter) RuntimeMatches(token, id string) bool {
+	expectedID, ok := p.runtimeSessionID(token, false)
+	return ok && expectedID == id
+}
+
+// ConfirmedRuntimeSession resolves an observed identity for local metadata.
+// It does not bind the runtime to a restorable session.
+func (p *AntigravityAdapter) ConfirmedRuntimeSession(token string) (string, bool) {
+	return p.runtimeSessionID(token, true)
+}
+
+func (p *AntigravityAdapter) runtimeSessionID(token string, requireObserved bool) (string, bool) {
 	p.mu.Lock()
 	r := p.runtimes[token]
 	p.mu.Unlock()
 	if r == nil {
-		return false
+		return "", false
 	}
 	p.refresh(token, r)
 	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.runtimes[token] == r && r.expectedID == id && !r.ambiguous
+	if p.runtimes[token] != r || r.ambiguous || (requireObserved && !r.identitySeen) {
+		return "", false
+	}
+	return r.expectedID, true
 }
 
 // The executable and settings paths are passed as environment values, not

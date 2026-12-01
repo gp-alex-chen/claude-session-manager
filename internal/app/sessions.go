@@ -1,6 +1,6 @@
 package app
 
-// App 的原生会话重命名、归档与 Shell 设置绑定。
+// App 的会话重命名、归档与 Shell 设置绑定。
 
 import (
 	"errors"
@@ -21,15 +21,54 @@ func (a *App) shellAvailable(name string) bool {
 	return err == nil
 }
 
-// RenameSession delegates to the agent's native metadata mutation API.
+// RenameSession uses native titles where supported and local names for Antigravity.
 func (a *App) RenameSession(id, name string) error {
+	a.renameMu.Lock()
+	defer a.renameMu.Unlock()
+	if strings.HasPrefix(id, "new-antigravity-") {
+		return a.renameAntigravitySession("", id, name)
+	}
 	ref, err := provider.DecodeKey(id)
 	if err != nil {
 		return err
 	}
-	a.renameMu.Lock()
-	defer a.renameMu.Unlock()
+	if ref.Provider == provider.Antigravity {
+		return a.renameAntigravitySession(ref.ID, "", name)
+	}
 	return a.providers.Rename(a.runtimeContext(), ref, name)
+}
+
+func (a *App) renameAntigravitySession(id, runtimeToken, name string) error {
+	p, err := a.providers.Lookup(provider.Antigravity)
+	if err != nil {
+		return err
+	}
+	if runtimeToken != "" {
+		source, ok := p.(interface{ ConfirmedRuntimeSession(string) (string, bool) })
+		if !ok {
+			return errors.New("Antigravity 终端身份不可用")
+		}
+		id, ok = source.ConfirmedRuntimeSession(runtimeToken)
+		if !ok {
+			return errors.New("Antigravity 会话身份尚未确认，无法重命名")
+		}
+	}
+	ref := provider.SessionRef{Provider: provider.Antigravity, ID: id}
+	if _, native := p.(provider.RenameProvider); native {
+		return a.providers.Rename(a.runtimeContext(), ref, name)
+	}
+	name, err = provider.ValidateTitle(name)
+	if err != nil {
+		return err
+	}
+	if err := p.ValidateSessionID(ref.ID); err != nil {
+		return err
+	}
+	key, err := provider.EncodeKey(ref)
+	if err != nil {
+		return err
+	}
+	return a.store.SetAlias(key, name)
 }
 
 // DeleteSession 软删除：把会话 ID 记入 hidden，列表不再显示。

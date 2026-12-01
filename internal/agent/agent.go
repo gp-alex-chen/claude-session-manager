@@ -56,6 +56,8 @@ type AgentInfo struct {
 	PID          int    `json:"pid"`
 	Cwd          string `json:"cwd"`
 	StartedAt    int64  `json:"startedAt"`
+
+	IdentityConfirmed bool `json:"identityConfirmed,omitempty"`
 }
 
 type Fetcher func(context.Context) ([]AgentInfo, string)

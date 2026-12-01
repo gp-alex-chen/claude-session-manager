@@ -272,9 +272,10 @@ function renderSessionRow({
   item.addEventListener('click', () => onOpen(session));
   item.addEventListener('contextmenu', (event) => {
     event.preventDefault();
-    if (session.temporary) return;
+    if (session.temporary && provider !== 'antigravity') return;
     onContextMenu(event.clientX, event.clientY, {
       type: 'session', id: session.id, dir: session.dir, name: session.name, provider,
+      ...(session.temporary ? { temporary: true } : {}),
     });
   });
   return item;

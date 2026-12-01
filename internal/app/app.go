@@ -28,6 +28,7 @@ type SessionInfo struct {
 	ID       string `json:"id"`
 	Dir      string `json:"dir"`
 	Name     string `json:"name"`
+	Alias    string `json:"alias,omitempty"`
 	Time     string `json:"time"`
 	Provider string `json:"provider"`
 	RawID    string `json:"rawId"`
@@ -320,17 +321,17 @@ func (a *App) formatProviderSessions(list []provider.Session, succeeded []provid
 		if err != nil {
 			continue
 		}
-		name := s.Name
+		name, alias := s.Name, ""
 		p, _ := a.providers.Lookup(s.Ref.Provider)
 		_, nativeRename := p.(provider.RenameProvider)
 		if n := aliases[key]; n != "" && !nativeRename {
-			name = n
+			name, alias = n, n
 		}
 		when := "时间未知"
 		if !s.Time.IsZero() {
 			when = s.Time.Format("01-02 15:04")
 		}
-		row := SessionInfo{ID: key, Dir: s.Dir, Name: name, Time: when, Provider: string(s.Ref.Provider), RawID: s.Ref.ID}
+		row := SessionInfo{ID: key, Dir: s.Dir, Name: name, Alias: alias, Time: when, Provider: string(s.Ref.Provider), RawID: s.Ref.ID}
 		if hidden[key] {
 			result.ArchivedSessions = append(result.ArchivedSessions, row)
 		} else {

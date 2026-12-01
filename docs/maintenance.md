@@ -239,6 +239,8 @@ ConPTY 会结束更新前的会话进程，但 open-sessions 清单会供新版�
 
 ## Antigravity 终端与退出恢复
 
+右键重命名复用 `RenameSession` 和 `favorites.json`。TheOne 显示名称按 `antigravity:<UUID>` 保存。新终端由后端核对状态行确认的身份后写入，身份切换有歧义时拒绝写入。历史读取把别名与最终显示名一并返回，侧栏和分屏优先显示别名。共享 ACP 继续用于原生历史查询。
+
 Antigravity 的独立适配器、会话级状态回调、官方 ACP 只读历史、指定 ID 打开和 Windows 进程测试见 [Antigravity 接入](antigravity.md)。PTY 运行时保持 unbound，正常退出／更新前在全局启动锁外核对已确认的原生引用，再原子关闭并保存存活终端；待启动请求可取消，成功后的状态 worker 使用独立运行上下文。身份切换歧义会撤销本 runtime 的恢复资格；成功通知和 Token 用量仍分别设验收门槛。
 
 ## Codex 安装路径与环境兼容

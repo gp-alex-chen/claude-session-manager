@@ -713,6 +713,84 @@ test('Antigravity terminals update titles without directory adoption and explain
   assert.equal(f.state.terminals.has('new-antigravity-2'), true);
 });
 
+test('Antigravity history context menu saves a local name that survives status and history refresh', async () => {
+  const key = 'antigravity:01900000-0000-7000-8000-000000000001';
+  const history = { ...session(key, 'C:\\synthetic', 'Native title'), provider: 'antigravity' };
+  const calls = [];
+  let options = [];
+  const f = makeFixture({
+    ListAgentProviders: async () => [{ id: 'antigravity', name: 'Antigravity', hasRename: false, hasLocalRename: true }],
+    listResults: [[history]],
+    RenameSession: async (...args) => { calls.push(args); },
+    paneController: { setSessionOptions: (sessions) => { options = sessions; } },
+    prompt: (message, current) => {
+      assert.match(message, /TheOne/);
+      assert.equal(current, 'Native title');
+      return '  本地标题  ';
+    },
+  });
+  await f.controller.initialize();
+  await f.controller.openFromList(history);
+  const menu = f.documentRef.body.children.find((node) => node.id === 'ctx-menu');
+  const row = f.listRoot.children[0].children[1].children[0];
+  row.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  assert.deepEqual(menu.children.map((item) => item.textContent), ['重命名…', '归档（不再显示）']);
+  const previousReads = f.listCalls.length;
+  await menu.children[0].click();
+  assert.deepEqual(calls, [[key, '本地标题']]);
+  assert.equal(f.listCalls.length, previousReads);
+  f.controller.handleAgentIdentities([{
+    provider: 'antigravity', runtimeToken: key, sessionId: key, name: 'Later CLI title', identityConfirmed: true,
+  }]);
+  await f.controller.loadSessions();
+  assert.equal(f.state.sessionNames.get(key), '本地标题');
+  assert.equal(f.state.terminals.get(key).labelText, '本地标题');
+  assert.equal(options.find(({ id }) => id === key).name, '本地标题');
+
+  const persisted = { ...history, name: '本地标题', alias: '本地标题' };
+  const restarted = makeFixture({
+    ListAgentProviders: f.backend.ListAgentProviders,
+    listResults: [[persisted]],
+  });
+  await restarted.controller.initialize();
+  await restarted.controller.openFromList(persisted);
+  restarted.controller.handleAgentIdentities([{
+    provider: 'antigravity', runtimeToken: key, sessionId: key, name: 'Later CLI title', identityConfirmed: true,
+  }]);
+  assert.equal(restarted.state.terminals.get(key).labelText, '本地标题');
+});
+
+test('only confirmed Antigravity temporary sessions offer rename and use their runtime token to save', async () => {
+  const key = 'antigravity:01900000-0000-7000-8000-000000000001';
+  const token = 'new-antigravity-rename-fixture';
+  const calls = [];
+  const f = makeFixture({
+    ListAgentProviders: async () => [{ id: 'antigravity', name: 'Antigravity', hasRename: false, hasLocalRename: true }],
+    StartNewAgent: async () => token,
+    RenameSession: async (...args) => { calls.push(args); },
+  });
+  await f.controller.initialize();
+  await f.controller.startNew('C:\\synthetic', 'antigravity');
+  const menu = f.documentRef.body.children.find((node) => node.id === 'ctx-menu');
+  const click = () => f.listRoot.children[0].children[1].children[0]
+    .listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  click();
+  assert.notEqual(menu.style.display, 'block');
+  const status = { provider: 'antigravity', runtimeToken: token, sessionId: key, name: 'Native title', identityConfirmed: true };
+  f.controller.handleAgentIdentities([status]);
+  click();
+  assert.deepEqual(menu.children.map((item) => item.textContent), ['重命名…']);
+  await menu.children[0].click();
+  assert.deepEqual(calls, [[token, 'Renamed']]);
+  f.controller.handleAgentIdentities([{ ...status, name: 'Late native title' }]);
+  assert.equal(f.state.pendingNew[0].name, 'Renamed');
+  assert.equal(f.state.terminals.get(token).labelText, 'Renamed');
+  assert.equal(f.state.newToReal.size, 0);
+  f.controller.handleAgentIdentities([{ ...status, name: '', identityConfirmed: false }]);
+  click();
+  assert.notEqual(menu.style.display, 'block');
+});
+
 test('Antigravity pending title follows native history when status-line title stays empty', async () => {
   const key = 'antigravity:01900000-0000-7000-8000-000000000001';
   const token = 'new-antigravity-generated-title';

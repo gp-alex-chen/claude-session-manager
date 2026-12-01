@@ -154,6 +154,9 @@ func TestAntigravityKnownHistoryShutdownPersistStartupAndManualReopen(t *testing
 	if list := a.GetAgents(); len(list) != 1 || list[0].State != "idle" || list[0].Restorable {
 		t.Fatal("known native identity not observed safely", list)
 	}
+	if err := a.RenameSession(key, "  本地标题  "); err != nil {
+		t.Fatal(err)
+	}
 	a.Shutdown(context.Background())
 	restarted := NewAppWithStore(store)
 	install(restarted)
@@ -164,12 +167,80 @@ func TestAntigravityKnownHistoryShutdownPersistStartupAndManualReopen(t *testing
 	if err != nil || len(list.Sessions) != 1 || list.Sessions[0].Dir != root || list.Sessions[0].Time != "时间未知" {
 		t.Fatal("native metadata lost after restart", list, err)
 	}
+	if list.Sessions[0].Name != "本地标题" || list.Sessions[0].Alias != "本地标题" || history.sessions[0].Name != "Durable native title" {
+		t.Fatal("local name did not survive restart separately from the native title", list.Sessions, history.sessions)
+	}
 	if _, err := restarted.StartSession(list.Sessions[0].ID, list.Sessions[0].Dir); err != nil {
 		t.Fatal(err)
 	}
 	restarted.Shutdown(context.Background())
 	if len(restarted.GetOpenSessions()) != 0 {
 		t.Fatal("manual reopen unexpectedly entered automatic restore list")
+	}
+}
+
+func TestAntigravityRuntimeRenameRequiresConfirmedIdentity(t *testing.T) {
+	a, store, _, root := testApp(t)
+	t.Cleanup(func() { a.Shutdown(context.Background()) })
+	bin := filepath.Join(root, "agy.exe")
+	if err := os.WriteFile(bin, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.providers.Register(provider.NewAntigravity(provider.AntigravityConfig{
+		Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root,
+		History: appAntigravityHistory{},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	var snapshot string
+	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(_, _ string, _, _ int, env []string) (terminal.Pty, error) {
+		for _, entry := range env {
+			if path, ok := strings.CutPrefix(entry, "THEONE_AGY_SNAPSHOT="); ok {
+				snapshot = path
+			}
+		}
+		return newShutdownPty(), nil
+	})
+	token, err := a.StartNewAgent("antigravity", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RenameSession(token, "Too early"); err == nil {
+		t.Fatal("unconfirmed runtime renamed")
+	}
+	observe := func(id string) {
+		t.Helper()
+		content := `{"conversation_id":"` + id + `","conversation_title":"Native title","agent_state":"idle"}`
+		if err := provider.WriteAntigravitySnapshot(strings.NewReader(content), snapshot); err != nil {
+			t.Fatal(err)
+		}
+		a.GetAgents()
+	}
+	id := "01900000-0000-7000-8000-000000000001"
+	observe(id)
+	if list := a.GetAgents(); len(list) != 1 || !list[0].IdentityConfirmed || list[0].Restorable {
+		t.Fatal("confirmed identity and exit-time recovery have different requirements", list)
+	}
+	if err := a.RenameSession(token, "bad\nname"); err == nil {
+		t.Fatal("title containing a control character was accepted")
+	}
+	if err := a.RenameSession(token, "Friendly"); err != nil {
+		t.Fatal(err)
+	}
+	observe("01900000-0000-7000-8000-000000000002")
+	if list := a.GetAgents(); len(list) != 1 || list[0].IdentityConfirmed {
+		t.Fatal("a changed conversation remained confirmed", list)
+	}
+	if err := a.RenameSession(token, "Switched"); err == nil {
+		t.Fatal("ambiguous runtime renamed after identity switched")
+	}
+	observe(id)
+	if err := a.RenameSession(token, "Late snapshot"); err == nil {
+		t.Fatal("ambiguous runtime renamed after late snapshot")
+	}
+	st, err := store.Load()
+	if err != nil || len(st.Aliases) != 1 || st.Aliases["antigravity:"+id] != "Friendly" {
+		t.Fatalf("want one alias keyed by the confirmed conversation, got %#v, %v", st, err)
 	}
 }
 

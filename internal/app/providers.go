@@ -219,9 +219,16 @@ func (a *App) emitAgentUpdate(ctx context.Context) {
 	}
 }
 
-// Agent capabilities describe the actual adapters, including native rename.
+// ListAgentProviders describes the capabilities available in TheOne.
 func (a *App) ListAgentProviders() []provider.Descriptor {
-	return a.providers.Descriptors()
+	descriptors := a.providers.Descriptors()
+	for i := range descriptors {
+		d := &descriptors[i]
+		if d.ID == provider.Antigravity {
+			d.HasLocalRename = !d.HasRename
+		}
+	}
+	return descriptors
 }
 
 func (a *App) GetAgents() []agent.AgentInfo {

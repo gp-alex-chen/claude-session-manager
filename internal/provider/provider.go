@@ -90,6 +90,7 @@ type Descriptor struct {
 	HasUsage             bool   `json:"hasUsage"`
 	HasQuota             bool   `json:"hasQuota"`
 	HasRename            bool   `json:"hasRename"`
+	HasLocalRename       bool   `json:"hasLocalRename,omitempty"`
 	NewSessionRestorable bool   `json:"newSessionRestorable"`
 }
 
