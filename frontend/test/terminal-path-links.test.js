@@ -22,14 +22,16 @@ function linksOn(provider, row) {
 test('terminal paths are extracted from displayed text and retain their cell ranges', async (t) => {
   const term = await writeTerminal(t,
     '\x1b[4:4moutputs/windows/portable\x1b[0m，(src/main.go:12:3) D:\\out\\build.exe build.log ../..\r\n'
-    + 'https://example.com/main.go \\\\server\\share\\out.exe C:relative.exe v1.5.1 普通文本', 100);
+    + 'src/cache.go:316–330\r\n'
+    + 'https://example.com/main.go \\\\server\\share\\out.exe C:relative.exe v1.5.1 (L316) 普通文本', 100);
   const calls = [];
   const provider = createPathLinkProvider(term, (...args) => calls.push(args));
   const links = linksOn(provider, 1);
   assert.deepEqual(links.map(({ text }) => text),
-    ['outputs/windows/portable', 'src/main.go', 'D:\\out\\build.exe', 'build.log', '../..']);
+    ['outputs/windows/portable', 'src/main.go:12:3', 'D:\\out\\build.exe', 'build.log', '../..']);
   assert.deepEqual(links[0].range, { start: { x: 1, y: 1 }, end: { x: 24, y: 1 } });
-  assert.equal(linksOn(provider, 2), undefined);
+  assert.deepEqual(linksOn(provider, 2).map(({ text }) => text), ['src/cache.go:316–330']);
+  assert.equal(linksOn(provider, 3), undefined);
   assert.equal(calls.length, 0);
   const click = { button: 0, ctrlKey: false };
   links[0].activate(click, links[0].text);

@@ -1,13 +1,14 @@
 const TOKENS = /(["'`])([^\r\n]+?)\1|[^\s"'`<>(){}\[\]|，。！？；：（）【】《》、“”‘’]+/gu;
 const MAX_WRAPPED_ROWS = 32;
+const PATH_POSITION = /:L?\d+(?::\d+)?(?:[-–—]L?\d+(?::\d+)?)?$/i;
+const LINE_LABEL = /^L\d+(?:[:C]\d+)?(?:[-–—]L?\d+(?:[:C]\d+)?)?$/i;
 
 function pathTarget(label) {
   if (/^file:\/\//i.test(label)) return label;
-  const target = label.replace(/:\d+(?::\d+)?$/, '');
-  const drivePath = /^[a-z]:[\\/]/i.test(target);
-  const name = drivePath ? target.slice(3) : target;
+  const drivePath = /^[a-z]:[\\/]/i.test(label);
+  const name = (drivePath ? label.slice(3) : label).replace(PATH_POSITION, '');
   if (/[:<>|?*\x00-\x1f]/.test(name) || (!drivePath && /^[\\/]/.test(name))) return '';
-  if (drivePath || /[\\/]/.test(name) || /^[^.\s].*\.[a-z][a-z0-9_-]*$/i.test(name)) return target;
+  if (drivePath || /[\\/]/.test(name) || /^[^.\s].*\.[a-z][a-z0-9_-]*$/i.test(name)) return label;
   return '';
 }
 
@@ -77,13 +78,20 @@ export function createPathLinkProvider(term, activate) {
   };
 }
 
-export function createTerminalLinkHandler(activatePath, view) {
+function fileLinkWithLineLabel(uri, range, term) {
+  if (uri.includes('#') || !range || range.start.y !== range.end.y) return uri;
+  const line = term.buffer?.active.getLine(range.start.y - 1);
+  const label = line?.translateToString(true, range.start.x - 1, range.end.x).trim();
+  return label && LINE_LABEL.test(label) ? uri + '#' + label : uri;
+}
+
+export function createTerminalLinkHandler(activatePath, view, term) {
   return {
     allowNonHttpProtocols: true,
-    activate(event, uri) {
+    activate(event, uri, range) {
       if (event.button !== 0) return;
       if (/^file:/i.test(uri)) {
-        activatePath(event, uri);
+        activatePath(event, fileLinkWithLineLabel(uri, range, term));
         return;
       }
       let url;

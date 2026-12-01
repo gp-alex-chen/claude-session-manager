@@ -300,6 +300,28 @@ test('native file links use the same path menu and dismiss when the terminal is 
   assert.equal(calls.length, 1);
 });
 
+test('OSC file links use their linked line label when the target has no fragment', async () => {
+  const calls = [];
+  const fixture = pathMenuFixture(async (...args) => calls.push(args));
+  const session = openAndActivate(fixture);
+  session.dir = 'D:\\project';
+  const rendered = 'value (L316)';
+  session.term.buffer = { active: {
+    getLine: (y) => y === 1 ? { translateToString: (_, x1, x2) => rendered.slice(x1, x2) } : undefined,
+  } };
+  const range = { start: { x: 8, y: 2 }, end: { x: 11, y: 2 } };
+  const click = { button: 0, clientX: 60, clientY: 80 };
+  const uri = 'file:///D:/project/src/cache.go';
+  const { body } = fixture.documentRef;
+  const handler = session.term.options.linkHandler;
+  handler.activate(click, uri, range);
+  assert.equal(calls.length, 0);
+  await body.children[0].children[0].emit('click', {});
+  handler.activate(click, uri + '#L200', range);
+  await body.children[0].children[0].emit('click', {});
+  assert.deepEqual(calls, [[session.dir, uri + '#L316', 'open'], [session.dir, uri + '#L200', 'open']]);
+});
+
 function referenceDrag() {
   const values = new Map();
   const dataTransfer = { setData: (k, v) => values.set(k, v), getData: k => values.get(k) || '' };

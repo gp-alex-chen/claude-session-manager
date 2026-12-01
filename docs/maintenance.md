@@ -83,7 +83,7 @@ update state/progress -> update controller -> settings menu
 
 ## 关键维护边界
 
-终端路径链接使用 xterm 原生文件链接与当前显示行的本地路径识别。左键点击只显示路径菜单，选择动作后才调用 `OpenTerminalPath(dir, target, action)`。相对路径从会话目录解析，含空格的路径文字可用引号或反引号包住。Go 校验本机盘符和目标是否存在，复用资源管理器打开目录。直接打开文件交给 Windows Shell，执行文件按系统默认行为运行。
+终端路径链接使用 xterm 原生文件链接与当前显示行的本地路径识别。左键点击只显示路径菜单，选择动作后才调用 `OpenTerminalPath(dir, target, action)`。相对路径从会话目录解析，含空格的路径文字可用引号或反引号包住。Go 校验本机盘符和目标是否存在，复用资源管理器打开目录。普通文件按 Windows 默认方式打开。带行号的文件链接使用 VS Code 定位，行号范围跳到起始行。原生文件链接上的 `L316` 这类标签可补充目标里的行号。
 
 ### Terminal 并发与 token
 

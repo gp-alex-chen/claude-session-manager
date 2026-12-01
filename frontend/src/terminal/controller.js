@@ -170,14 +170,14 @@ export function createTerminalController(deps) {
   }
 
   function makeTerminal(session) {
-    const activatePath = (event, target) => pathMenu.show(session, event, target);
-    const options = pathMenu
-      ? { ...termOptions, linkHandler: createTerminalLinkHandler(activatePath, documentRef.defaultView) }
-      : termOptions;
-    const term = new TerminalCtor(options);
+    const term = new TerminalCtor(termOptions);
     const fit = new FitAddonCtor();
     term.loadAddon(fit);
-    if (pathMenu) term.registerLinkProvider(createPathLinkProvider(term, activatePath));
+    if (pathMenu) {
+      const activatePath = (event, target) => pathMenu.show(session, event, target);
+      term.options.linkHandler = createTerminalLinkHandler(activatePath, documentRef.defaultView, term);
+      term.registerLinkProvider(createPathLinkProvider(term, activatePath));
+    }
     term.open(session.host);
     hideNativeScrollbar(term);
     preserveShiftImeInput(term);
