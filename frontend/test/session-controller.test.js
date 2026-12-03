@@ -95,6 +95,7 @@ function makeFixture(options = {}) {
   const archiveSearch = new FakeNode();
   const archiveClose = new FakeNode();
   const workspaceRoot = new FakeNode();
+  const historyNotice = new FakeNode();
   const documentListeners = new Map();
   const documentRef = {
     body: new FakeNode(),
@@ -193,6 +194,7 @@ function makeFixture(options = {}) {
       return options.chosenDir || '';
     }),
     AddProject: options.AddProject || (async (dir) => { projectAddCalls.push(dir); }),
+    DeleteProject: options.DeleteProject,
     OpenFolder: options.OpenFolder || (async (dir) => { folderCalls.push(dir); }),
     ListProjectFavorites: options.ListProjectFavorites || (async () => {
       const result = favoriteResults[Math.min(favoriteIndex++, favoriteResults.length - 1)];
@@ -218,7 +220,7 @@ function makeFixture(options = {}) {
     hiddenPanel,
     hiddenCount,
     hiddenButton,
-    searchInput, openedButton, archiveOverlay, archiveDialog, archiveSearch, archiveClose, workspaceRoot,
+    searchInput, openedButton, archiveOverlay, archiveDialog, archiveSearch, archiveClose, workspaceRoot, historyNotice,
     eyeButton,
     documentRef,
     windowRef,
@@ -230,6 +232,8 @@ function makeFixture(options = {}) {
     },
     setStatus: (message, kind) => statuses.push({ message, kind }),
     onProjects: (list) => projectCalls.push(list),
+    loadReviews: options.loadReviews,
+    onDeleteReview: options.onDeleteReview,
     setIntervalFn: (callback, delay) => {
       const timer = { callback, delay };
       intervals.push(timer);
@@ -246,7 +250,7 @@ function makeFixture(options = {}) {
     adoptionCalls,
     filterRoot, hiddenCount, hiddenButton, hiddenPanel,
     paneController,
-    searchInput, openedButton, archiveOverlay, archiveSearch, archiveClose, workspaceRoot, documentListeners,
+    searchInput, openedButton, archiveOverlay, archiveSearch, archiveClose, workspaceRoot, historyNotice, documentListeners,
     get renderCount() { return renderCount; },
   };
 }
@@ -254,6 +258,107 @@ function makeFixture(options = {}) {
 const session = (id, dir = 'work', name = id, time = 'today') => ({ id, dir, name, time });
 
 const filterAgents = [{ id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }];
+
+test('native review cleanup removes target history and archive caches while preserving parent and switched runtime', async () => {
+  const target = {id:'codex:01900000-0000-7000-8000-000000000001',provider:'codex',dir:'work',name:'审核'};
+  const parent = {id:'parent',provider:'claude',dir:'work',name:'原会话'};
+  let unavailable = false;
+  const f = makeFixture({
+    ListSessionsForProviders: async ids => ({sessions: unavailable ? [] : [parent,target],succeededProviders: unavailable ? [] : ids,warnings: unavailable ? ['offline'] : []}),
+    ListHiddenSessionsForProviders: async ids => ({sessions:unavailable ? [] : [target],succeededProviders:unavailable ? [] : ids,warnings:[]}),
+  });
+  f.state.projects=['work'];f.state.selectedProviders.add('codex');
+  await f.controller.loadSessions();await f.controller.refreshHidden(true);
+  f.state.reviewSessions=[{id:'review',childId:target.id,parentId:parent.id,provider:'codex',dir:'work'}];
+  f.state.reviewDeletions=[{reviewId:'review',targetId:target.id,phase:'pending'}];
+  const runtime='new-codex-review-fixture',other='codex:01900000-0000-7000-8000-000000000002';
+  f.state.terminals.set(runtime,{token:runtime,provider:'codex',dir:'work',exited:false});
+  f.state.realToNew.set(target.id,runtime);f.state.newToReal.set(runtime,other);
+  f.controller.forgetDeletedReview({reviewId:'review',targetId:target.id});
+  unavailable=true;await f.controller.loadSessions();await f.controller.refreshHidden(true);
+  assert.ok(f.state.sessionNames.has(parent.id));assert.equal(f.state.sessionNames.has(target.id),false);
+  assert.equal(f.state.reviewSessions.length,0);assert.equal(f.state.reviewDeletions.length,0);
+  assert.equal(f.hiddenCount.textContent,'');assert.ok(f.state.terminals.has(runtime));assert.equal(f.state.newToReal.get(runtime),other);
+  assert.deepEqual(f.terminalController.disposed,[]);
+});
+
+test('pending deletion row opens verification instead of starting a terminal',async()=>{
+  const opened=[],starts=[];
+  const f=makeFixture({onDeleteReview:row=>opened.push(row.reviewId),StartSession:async id=>starts.push(id)});
+  await f.controller.openFromList({id:'target',reviewId:'review',deletionPending:true,dir:'work'});
+  assert.deepEqual(opened,['review']);assert.deepEqual(starts,[]);assert.equal(f.state.terminals.size,0);
+});
+
+test('history responses already in flight cannot resurrect a natively deleted review',async()=>{
+  const target={id:'deleted-review',provider:'claude',dir:'work',name:'审核'},parent={id:'parent',provider:'claude',dir:'work',name:'父会话'};
+  let finishHistory,finishArchive;
+  const f=makeFixture({ListSessionsForProviders:()=>new Promise(resolve=>{finishHistory=resolve;}),ListHiddenSessionsForProviders:()=>new Promise(resolve=>{finishArchive=resolve;})});
+  f.state.projects=['work'];
+  const history=f.controller.loadSessions(),archive=f.controller.refreshHidden(true);
+  f.controller.forgetDeletedReview({reviewId:'review',targetId:target.id});
+  finishHistory({sessions:[parent,target],archivedSessions:[target],succeededProviders:['claude'],warnings:[]});finishArchive({sessions:[target],succeededProviders:['claude'],warnings:[]});
+  await Promise.all([history,archive]);
+  assert.ok(f.state.sessionNames.has(parent.id));assert.equal(f.state.sessionNames.has(target.id),false);assert.equal(f.hiddenCount.textContent,'');
+});
+
+test('Antigravity review keeps its child relation after native observation, close, and same-renderer history refresh', () => {
+  const f = makeFixture();f.state.projects = ['work'];
+  f.state.selectedProviders.add('antigravity');
+  const rec = {id: 'review', parentId: 'original', parentName: '原会话', runtimeToken: 'new-antigravity-review-one', provider: 'antigravity', dir: 'work', childId: ''};
+  f.controller.openReviewSession(rec);
+  const key = 'antigravity:01900000-0000-7000-8000-000000000001';
+  f.controller.handleAgentIdentities([{provider: 'antigravity', runtimeToken: rec.runtimeToken, sessionId: key, identityConfirmed: true, name: '审核结果'}]);
+  f.controller.closeRealSession(rec.runtimeToken);
+  f.controller.renderSessions([{id: key, dir: 'work', provider: 'antigravity', name: '审核结果'}]);
+  const rows = f.listRoot.children[0].children[1].children;
+  assert.deepEqual(rows.map(row => row.dataset.id), ['original', key]);
+  assert.equal(rows[1].dataset.reviewParentId, 'original');
+  assert.equal(f.adoptionCalls.length, 0);
+});
+
+test('history refresh reloads a review relation captured at terminal close without a frontend identity poll', async () => {
+  const key = 'antigravity:01900000-0000-7000-8000-000000000001';
+  const record = {id: 'review', parentId: 'original', parentName: '原会话', runtimeToken: 'new-antigravity-review-one', provider: 'antigravity', dir: 'work', childId: key};
+  const f = makeFixture({listResults: [[{id: key, provider: 'antigravity', name: '审核', dir: 'work'}]], projectResults: [['work']],
+    ListAgentProviders: async () => [{id: 'antigravity', name: 'Antigravity'}],
+    loadReviews: async () => {f.state.reviewSessions = [record];}});
+  await f.controller.initialize();
+  await f.controller.loadSessions();
+  const rows = f.listRoot.children[0].children[1].children;
+  assert.deepEqual(rows.map(row => row.dataset.id), ['original', key]);
+  assert.equal(rows[1].dataset.reviewParentId, 'original');
+});
+
+test('project counts do not shrink with search or opened-only navigation', () => {
+  const f = makeFixture();
+  f.state.projects = ['work'];
+  f.state.terminals.set('one', { exited: false });
+  f.controller.renderSessions([session('one'), session('two')]);
+  const count = () => f.listRoot.children[0].children[0].children.find(child => child.className === 'group-count').textContent;
+  assert.equal(count(), '1/2 打开');
+  f.searchInput.value = 'one';
+  f.searchInput.listeners.get('input')();
+  assert.equal(f.listRoot.children[0].children[1].children.length, 1);
+  assert.equal(count(), '1/2 打开');
+  f.openedButton.click();
+  assert.equal(count(), '1/2 打开');
+});
+
+test('history failure stays local and retry keeps live terminals without repeating restoration', async () => {
+  const f = makeFixture({ listResults: [[session('one')], new Error('offline'), [session('one'), session('two')]] });
+  await f.controller.initialize();
+  f.state.terminals.set('one', { exited: false });
+  const terminal = f.state.terminals.get('one');
+  const restoreReads = f.openCalls.length;
+  await f.controller.loadSessions();
+  assert.equal(f.historyNotice.hidden, false);
+  assert.match(f.historyNotice.children[0].textContent, /offline/);
+  assert.equal(f.state.terminals.get('one'), terminal);
+  await f.historyNotice.children[1].click();
+  assert.equal(f.historyNotice.hidden, true);
+  assert.equal(f.state.terminals.get('one'), terminal);
+  assert.equal(f.openCalls.length, restoreReads);
+});
 const filterClaude = { ...session('claude-old', 'work', 'Claude old'), provider: 'claude' };
 const filterCodex = { ...session('codex:01900000-0000-7000-8000-000000000001', 'work', 'Codex old'), provider: 'codex' };
 
@@ -321,6 +426,7 @@ function makeFilterFixture(options = {}) {
   const queries = [];
   const hiddenQueries = [];
   const fixture = makeFixture({
+    projectResults: [['work']],
     ...options,
     storageRef: { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     ListAgentProviders: options.ListAgentProviders || (async () => filterAgents),
@@ -342,6 +448,219 @@ function makeFilterFixture(options = {}) {
 function visibleIDs(fixture) {
   return fixture.listRoot.children.flatMap((group) => (group.children[1]?.children || []).map((row) => row.dataset.id));
 }
+
+test('unimported history never adds project groups, archive counts, or project prefetches', async () => {
+  const rows = [session('a', 'C:/projects/a'), session('b', 'C:/projects/b')];
+  const f = makeFixture({ projectResults: [[], ['C:/projects/a']], chosenDir: 'C:/projects/a',
+    favoriteResults: [['C:/projects/b']], listResults: [rows], ListHiddenSessions: async () => rows });
+  await f.controller.initialize();
+  await f.controller.refreshHidden();
+  assert.deepEqual(visibleIDs(f), []);
+  assert.equal(f.listRoot.children.filter(node => node.className === 'group').length, 0);
+  assert.match(f.listRoot.children[0].textContent, /导入文件夹/);
+  assert.equal(f.hiddenCount.textContent, '');
+  assert.ok(f.projectCalls.every(rows => rows.length === 0));
+  assert.equal(f.state.sessionNames.get('b'), 'b', 'raw history remains available for identity matching');
+  assert.deepEqual(f.projectAddCalls, []);
+  await f.addProjectButton.click();
+  assert.deepEqual(visibleIDs(f), ['a']);
+  assert.equal(f.hiddenCount.textContent, ' · 1', 'cached archive count follows the imported directory');
+  assert.equal(f.listRoot.children[0].classList.contains('collapsed'), false, 'manual import expands the project');
+});
+
+test('imports match the full normalized directory and scope archive, search, and usage', async () => {
+  const imported = 'C:\\Projects\\Alpha\\';
+  const rows = [session('included', 'c:/projects/alpha'), session('sibling', 'C:/Projects/Alpha-old'),
+    session('nested', 'C:/Projects/Alpha/subproject'), session('other', 'D:/Projects/Beta')];
+  const f = makeFixture({ projectResults: [[imported]], listResults: [rows], ListHiddenSessions: async () => rows });
+  await f.controller.initialize();
+  await f.controller.refreshHidden();
+  assert.deepEqual(visibleIDs(f), ['included']);
+  assert.equal(f.hiddenCount.textContent, ' · 1');
+  assert.deepEqual(f.projectCalls.at(-1).map(row => row.id), ['included']);
+  f.searchInput.value = 'Beta'; f.searchInput.dispatchEvent({ type: 'input' });
+  assert.deepEqual(visibleIDs(f), []);
+  assert.equal(f.listRoot.children[0].textContent, '没有匹配的项目或会话');
+});
+
+test('only live terminal owners remain outside imported projects and disappear after close', async () => {
+  const rows = [session('old', 'C:/outside'), session('current', 'C:/outside'), session('unopened', 'C:/outside')];
+  const f = makeFixture({ projectResults: [[]], listResults: [rows] });
+  await f.controller.initialize();
+  f.state.realToNew.set('old', 'runtime');
+  f.state.realToNew.set('current', 'runtime');
+  f.state.newToReal.set('runtime', 'current');
+  f.state.terminals.set('runtime', { token: 'runtime', dir: 'C:/outside', exited: false });
+  f.controller.renderSessions(rows);
+  assert.deepEqual(visibleIDs(f), ['current']);
+  assert.deepEqual(f.projectCalls.at(-1), [], 'live exceptions do not prefetch unimported projects');
+  assert.deepEqual(f.state.projects, []);
+  f.state.terminals.get('runtime').exited = true;
+  f.controller.refreshSessionVisibility();
+  assert.deepEqual(visibleIDs(f), []);
+  f.state.terminals.get('runtime').exited = false;
+  f.state.closedTokens.add('current');
+  f.controller.refreshSessionVisibility();
+  assert.deepEqual(visibleIDs(f), [], 'closed identity cannot retain a stale runtime entry');
+  f.state.closedTokens.delete('current');
+  f.controller.closeRealSession('current');
+  assert.deepEqual(visibleIDs(f), []);
+  assert.equal(f.listRoot.children.filter(node => node.className === 'group').length, 0);
+});
+
+test('folder import remains available during history loading and immediately shows an empty project', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const dirs = [];
+  const f = makeFixture({ ListProjects: async () => [...dirs], chosenDir: 'C:/chosen',
+    AddProject: async dir => { dirs.push(dir); }, listWait: pending });
+  const loading = f.controller.initialize();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(f.listRoot.children[0].textContent, /导入文件夹/);
+  assert.ok(f.listRoot.children[0].children.some(node => node.className === 'empty-add-project'));
+  await f.addProjectButton.click();
+  const groups = f.listRoot.children.filter(node => node.className === 'group');
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].children[0].dataset.dir, 'c:/chosen');
+  assert.equal(groups[0].children[1].children.length, 0);
+  finish([session('unrelated', 'D:/not-imported')]); await loading;
+  assert.deepEqual(visibleIDs(f), []);
+  assert.deepEqual(f.state.projects, ['C:/chosen']);
+});
+
+test('saved imports and prior open sessions survive a fresh renderer without importing other history', async () => {
+  const persisted = { projects: [], open: [] };
+  const rows = [session('selected', 'C:/chosen'), session('restored', 'D:/outside'), session('noise', 'E:/other')];
+  const make = () => makeFixture({ ListProjects: async () => [...persisted.projects],
+    chosenDir: 'C:/chosen', AddProject: async dir => { persisted.projects = [dir]; },
+    GetOpenSessions: async () => [...persisted.open], listResults: [rows] });
+  const first = make(); await first.controller.initialize();
+  await first.addProjectButton.click();
+  await first.controller.openFromList(rows[1]);
+  first.controller.stop();
+  persisted.open = [...first.state.terminals.keys()];
+  const restarted = make(); await restarted.controller.initialize();
+  assert.deepEqual(restarted.state.projects, ['C:/chosen']);
+  assert.deepEqual(visibleIDs(restarted), ['selected', 'restored']);
+  assert.equal(restarted.state.terminals.has('restored'), true);
+  assert.deepEqual(restarted.projectAddCalls, []);
+  restarted.controller.closeRealSession('restored');
+  assert.deepEqual(visibleIDs(restarted), ['selected']);
+});
+
+test('history failure does not disable folder import or reveal unrelated cached history', async () => {
+  const f = makeFixture({ projectResults: [[], ['C:/chosen']], chosenDir: 'C:/chosen', listResults: [new Error('offline')] });
+  await f.controller.initialize();
+  assert.equal(f.historyNotice.hidden, false);
+  assert.ok(f.listRoot.children[0].children.some(node => node.className === 'empty-add-project'));
+  await f.addProjectButton.click();
+  assert.equal(f.listRoot.children[0].children[0].dataset.dir, 'c:/chosen');
+  assert.equal(f.historyNotice.hidden, false);
+  assert.deepEqual(f.state.projects, ['C:/chosen']);
+});
+
+test('late project loading cannot repaint or replace imports from a newer startup', async () => {
+  let finish;
+  let reads = 0;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const f = makeFixture({ ListProjects: async () => ++reads === 1 ? pending : ['C:/current'] });
+  const old = f.controller.initialize();
+  await new Promise(resolve => setImmediate(resolve));
+  f.controller.stop();
+  await f.controller.initialize();
+  finish(['D:/stale']); await old;
+  assert.deepEqual(f.state.projects, ['C:/current']);
+  assert.equal(f.listRoot.children[0].children[0].dataset.dir, 'c:/current');
+});
+
+function projectMenu(f, dir) {
+  const group = f.listRoot.children.find(node => node.className === 'group'
+    && node.children[0].children[1].title === dir);
+  assert.ok(group, 'project group exists');
+  group.children[0].listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  return f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+}
+
+function removeProjectAction(f, dir) {
+  const action = projectMenu(f, dir).children.find(node => node.textContent === '移除项目');
+  assert.ok(action, 'imported project offers removal');
+  return action;
+}
+
+test('removing a folder persists only its import removal, scopes archives, and permits reimport', async () => {
+  const removed = 'C:\\Projects\\Alpha';
+  const kept = 'D:/projects/keep';
+  let dirs = [removed, kept];
+  let favorites = ['c:/projects/alpha/', kept];
+  const rows = [session('alpha', 'c:/projects/alpha/'), session('keep', kept)];
+  const calls = [];
+  const make = () => makeFixture({ ListProjects: async () => [...dirs],
+    ListProjectFavorites: async () => [...favorites], listResults: [rows], ListHiddenSessions: async () => rows,
+    chosenDir: removed, AddProject: async dir => { dirs.push(dir); },
+    DeleteProject: async dir => { calls.push(dir); dirs = [kept]; favorites = [kept]; },
+    DeleteSession: async () => { throw new Error('must not archive history'); } });
+  const f = make(); await f.controller.initialize(); await f.controller.refreshHidden();
+  assert.equal(f.hiddenCount.textContent, ' · 2');
+  await removeProjectAction(f, removed).click();
+  assert.deepEqual(calls, [removed]);
+  assert.deepEqual(f.state.projects, [kept]);
+  assert.deepEqual(f.state.projectFavorites, [kept]);
+  assert.deepEqual(visibleIDs(f), ['keep']);
+  assert.deepEqual(f.projectCalls.at(-1).map(row => row.id), ['keep']);
+  assert.equal(f.hiddenCount.textContent, ' · 1');
+  assert.equal(f.state.sessionNames.get('alpha'), 'alpha');
+  assert.deepEqual(f.terminalController.closed, []);
+  f.controller.stop();
+  const fresh = make(); await fresh.controller.initialize();
+  assert.deepEqual(visibleIDs(fresh), ['keep']);
+  await fresh.addProjectButton.click();
+  assert.deepEqual(visibleIDs(fresh), ['keep', 'alpha']);
+  assert.deepEqual(fresh.state.projects, [kept, removed]);
+});
+
+test('removing a folder retains its open terminal until it closes and hides other history', async () => {
+  const dir = 'C:/project';
+  const rows = [session('live', dir), session('idle', dir)];
+  const f = makeFixture({ projectResults: [[dir]], listResults: [rows], DeleteProject: async () => {} });
+  await f.controller.initialize(); await f.controller.openFromList(rows[0]);
+  const terminal = f.state.terminals.get('live');
+  await removeProjectAction(f, dir).click();
+  assert.deepEqual(f.state.projects, []);
+  assert.deepEqual(visibleIDs(f), ['live']);
+  assert.equal(f.state.terminals.get('live'), terminal);
+  assert.equal(f.state.closedTokens.has('live'), false);
+  assert.deepEqual(f.terminalController.closed, []);
+  assert.deepEqual(f.terminalController.disposed, []);
+  assert.equal(projectMenu(f, dir).children.some(node => node.textContent === '移除项目'), false);
+  f.controller.closeRealSession('live');
+  assert.equal(f.listRoot.children.some(node => node.className === 'group'), false);
+});
+
+test('failed folder removal preserves imports, favorites and the current terminal', async () => {
+  const dir = 'C:/project';
+  const f = makeFixture({ projectResults: [[dir]], favoriteResults: [[dir]], listResults: [[session('live', dir)]],
+    DeleteProject: async () => { throw new Error('disk offline'); } });
+  await f.controller.initialize(); await f.controller.openFromList(session('live', dir));
+  const terminal = f.state.terminals.get('live');
+  await removeProjectAction(f, dir).click();
+  assert.deepEqual(f.state.projects, [dir]);
+  assert.deepEqual(f.state.projectFavorites, [dir]);
+  assert.equal(f.state.terminals.get('live'), terminal);
+  assert.match(f.statuses.at(-1).message, /移除.*disk offline/);
+});
+
+test('late folder removal cannot change a newer renderer lifecycle', async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const f = makeFixture({ projectResults: [['C:/project'], ['D:/fresh']], DeleteProject: async () => pending });
+  await f.controller.initialize();
+  const removing = removeProjectAction(f, 'C:/project').click();
+  f.controller.stop(); await f.controller.initialize();
+  const before = f.renderCount;
+  finish(); await removing;
+  assert.deepEqual(f.state.projects, ['D:/fresh']);
+  assert.equal(f.renderCount, before);
+});
 
 test('search expands matches without changing provider reads, history names or pane choices', async () => {
   let choices=[];
@@ -529,6 +848,7 @@ test('older filter requests and errors cannot overwrite a newer selection', asyn
   assert.deepEqual([...fixture.state.selectedProviders], ['codex']);
   assert.deepEqual(visibleIDs(fixture), [filterCodex.id]);
   assert.equal(fixture.statuses.length, statusCount);
+  assert.equal(fixture.historyNotice.hidden, true, 'a stale failure must not reopen the notice');
 });
 
 test('archive follows selection and rejects stale counts from older requests', async () => {
@@ -888,6 +1208,7 @@ test('Antigravity native history is hidden behind its live temporary terminal wi
   const token = 'new-antigravity-live-history';
   const native = { id: key, provider: 'antigravity', name: 'Saved native title', dir: 'C:\\synthetic', time: 'now' };
   const f = makeFixture({
+    projectResults: [[native.dir]],
     ListAgentProviders: async () => [{ id: 'antigravity', name: 'Antigravity', hasStatus: true, hasHistory: true, hasRename: false, newSessionRestorable: false }],
     listResults: [[native]], StartNewAgent: async () => token,
   });
@@ -1236,14 +1557,15 @@ test('group heads show a stateful folder icon and an icon-only new-session butto
   assert.match(head.children[0].innerHTML, /m6 14 1\.5-2\.9A2 2/);
   assert.match(head.children[0].innerHTML, /M20 20a2 2 0 0 0 2-2/);
   assert.equal(head.children.some((child) => child.className === 'chevron'), false);
-  assert.equal(head.children[2].className, 'group-usage');
-  assert.equal(head.children[2].textContent, '1.02K');
-  assert.equal(head.children[3].className, 'plus');
-  assert.match(head.children[3].innerHTML, /<svg/);
-  assert.equal(head.children[3].type, 'button');
-  assert.match(head.children[3].innerHTML, /M6 22a2 2/);
-  assert.match(head.children[3].innerHTML, /M12 18v-6/);
-  assert.match(head.children[2].title, /项目累计 1.02K/);
+  assert.equal(head.children[2].className, 'group-count');
+  assert.equal(head.children[3].className, 'group-usage');
+  assert.equal(head.children[3].textContent, '1.02K');
+  assert.equal(head.children[4].className, 'plus');
+  assert.match(head.children[4].innerHTML, /<svg/);
+  assert.equal(head.children[4].type, 'button');
+  assert.match(head.children[4].innerHTML, /M6 22a2 2/);
+  assert.match(head.children[4].innerHTML, /M12 18v-6/);
+  assert.match(head.children[3].title, /项目累计 1.02K/);
 });
 
 test('favorited project groups render first and highlight their folder icon', () => {
@@ -1293,6 +1615,7 @@ test('collapsed group renders the closed folder variant', () => {
 
 test('rendering a session list invokes the single project prefetch entry point', () => {
   const fixture = makeFixture();
+  fixture.state.projects = ['work', 'other'];
   const sessions = [session('one', 'work'), session('two', 'other')];
   fixture.controller.renderSessions(sessions);
   assert.deepEqual(fixture.projectCalls, [sessions]);
@@ -1322,16 +1645,18 @@ test('directory context menu calls the backend to open the project folder', asyn
   const menu = fixture.documentRef.body.children.find((node) => node.id === 'ctx-menu');
 
   assert.equal(event.prevented, true);
-  assert.equal(menu.children.length, 2);
+  assert.equal(menu.children.length, 3);
   assert.equal(menu.children[1].textContent, '打开文件夹');
+  assert.equal(menu.children[2].textContent, '移除项目');
   await menu.children[1].click();
   assert.deepEqual(fixture.folderCalls, [dir]);
 });
 
-test('a session-only directory group can be favorited', async () => {
+test('an unimported live session directory can be favorited without importing it', async () => {
   const dir = 'C:\\work\\session-only';
   const fixture = makeFixture({
     projectResults: [[]],
+    GetOpenSessions: async () => ['one'],
     listResults: [[session('one', dir)]],
     favoriteResults: [[]],
   });
@@ -1359,6 +1684,7 @@ test('failed directory favorite writes leave the group unchanged', async () => {
   const dir = 'C:\\work\\favorite-failure';
   const fixture = makeFixture({
     projectResults: [[]],
+    GetOpenSessions: async () => ['one'],
     listResults: [[session('one', dir)]],
     favoriteResults: [[]],
     SetProjectFavorite: async () => { throw new Error('disk full'); },
@@ -2314,6 +2640,7 @@ test('an unchanged multi-provider poll shares archive data and skips sidebar and
     warnings: [],
   });
   const f = makeFixture({
+    projectResults: [['work']],
     ListAgentProviders: async () => providers,
     GetOpenSessionRefs: async () => [],
     ListSessionsForProviders: async ids => history(ids),

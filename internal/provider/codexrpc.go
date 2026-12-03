@@ -250,6 +250,16 @@ func (r *rpcSession) callContext(ctx context.Context, method string, params any,
 }
 
 func (c *CodexRPC) ListSessions(parent context.Context) ([]Session, error) {
+	return c.listSessions(parent, false)
+}
+
+func (c *CodexRPC) listSessions(parent context.Context, archived bool) ([]Session, error) {
+	return c.listSessionHistory(parent, archived, false)
+}
+
+// Deletion verification cannot use the navigation filters: a native thread
+// excluded from the UI must still count as present.
+func (c *CodexRPC) listSessionHistory(parent context.Context, archived, exhaustive bool) ([]Session, error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	conn, err := c.Open(ctx)
@@ -270,7 +280,10 @@ func (c *CodexRPC) ListSessions(parent context.Context) ([]Session, error) {
 	seenCursors := map[string]bool{}
 	seenIDs := map[string]bool{}
 	for page := 0; page < 1000; page++ {
-		params := map[string]any{"limit": 100, "archived": false, "sortKey": "updated_at", "sourceKinds": []string{"cli", "vscode", "appServer"}, "modelProviders": []string{}}
+		params := map[string]any{"limit": 100, "archived": archived, "sortKey": "updated_at", "sourceKinds": []string{"cli", "vscode", "appServer"}, "modelProviders": []string{}}
+		if exhaustive {
+			params["sourceKinds"] = []string{"cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"}
+		}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
@@ -291,7 +304,7 @@ func (c *CodexRPC) ListSessions(parent context.Context) ([]Session, error) {
 		}
 		for _, s := range *response.Data {
 			ref := SessionRef{Codex, s.ID}
-			if validateRef(ref) != nil || s.Ephemeral || s.ParentThreadID != nil || strings.TrimSpace(s.Cwd) == "" || seenIDs[s.ID] {
+			if validateRef(ref) != nil || seenIDs[s.ID] || (!exhaustive && (s.Ephemeral || s.ParentThreadID != nil || strings.TrimSpace(s.Cwd) == "")) {
 				continue
 			}
 			seenIDs[s.ID] = true

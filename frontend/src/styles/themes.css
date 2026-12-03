@@ -1,22 +1,23 @@
-/* Claude 官网风格皮肤：暖黑底 + 陶土橙强调 + 大圆角 + 细边框。 */
+/* 已确认的项目树工作台：中性表面、细边框与陶土强调色。 */
 :root {
-  --bg: #0f0f0f;
-  --panel: #171717;
-  --panel-2: #1e1e1e;
-  --panel-3: #262625;
-  --border: rgba(255,255,255,.09);
-  --border-strong: rgba(255,255,255,.16);
+  color-scheme: dark;
+  --bg: #171819;
+  --panel: #1d1f20;
+  --panel-2: #242627;
+  --panel-3: #303334;
+  --border: #383d3a;
+  --border-strong: #505853;
   --border-faint: rgba(255,255,255,.05);
-  --text: #e8e6e1;
-  --text-dim: #9d9a94;
+  --text: #e3e7e2;
+  --text-dim: #a2aba3;
   --text-faint: #6f6c66;
-  --accent: #d97757;
+  --accent: #e59b7c;
   --accent-hover: #e08665;
-  --accent-soft: rgba(217,119,87,.13);
+  --accent-soft: #44352e;
   --accent-glow: rgba(217,119,87,.55);
-  --ok: #8fb996;
+  --ok: #92c9a3;
   --ok-strong: #b7d9bd;
-  --warn: #e0a458;
+  --warn: #e3bd78;
   --danger: #e58a8a;
   --danger-soft: rgba(229,138,138,.12);
   --idle: #63605a;
@@ -30,7 +31,7 @@
   --active-bg: rgba(255,255,255,.08);
   --menu-bg: #20201e;
   --menu-hover: rgba(255,255,255,.08);
-  --bar-bg: #121212;
+  --bar-bg: #242627;
   --toast-bg: #1c2a21;
   --toast-text: #cde8d2;
   --toast-border: rgba(143,185,150,.35);
@@ -38,29 +39,30 @@
   --scroll-thumb: rgba(255,255,255,.14);
   --scroll-thumb-hover: rgba(255,255,255,.25);
   --shadow-lg: rgba(0,0,0,.55);
-  --radius: 10px;
-  --radius-sm: 7px;
+  --radius: 8px;
+  --radius-sm: 8px;
 }
 
-/* 日间模式（默认）：暖白底，陶土橙强调保持品牌色。 */
+/* 日间模式与设计稿共用中性浅色表面。 */
 html[data-theme="light"] {
-  --bg: #f4f2ee;
-  --panel: #fbfaf7;
-  --panel-2: #f0efea;
-  --panel-3: #e7e5df;
-  --border: rgba(15,15,15,.10);
-  --border-strong: rgba(15,15,15,.20);
+  color-scheme: light;
+  --bg: #f5f5f3;
+  --panel: #eeefec;
+  --panel-2: #fdfdfb;
+  --panel-3: #e4e6e0;
+  --border: #d9dcd5;
+  --border-strong: #bcc2b8;
   --border-faint: rgba(15,15,15,.05);
-  --text: #2b2926;
-  --text-dim: #5f5c56;
+  --text: #282c29;
+  --text-dim: #626960;
   --text-faint: #8a867e;
-  --accent: #c96a4b;
+  --accent: #a95034;
   --accent-hover: #b85e42;
-  --accent-soft: rgba(201,106,75,.13);
+  --accent-soft: #efe0d7;
   --accent-glow: rgba(201,106,75,.5);
-  --ok: #3d7a4f;
+  --ok: #31714e;
   --ok-strong: #2e6b40;
-  --warn: #b0702f;
+  --warn: #8a601b;
   --danger: #b3412f;
   --danger-soft: rgba(179,65,47,.12);
   --idle: #b3afa7;
@@ -74,7 +76,7 @@ html[data-theme="light"] {
   --active-bg: rgba(0,0,0,.07);
   --menu-bg: #ffffff;
   --menu-hover: rgba(0,0,0,.06);
-  --bar-bg: #ffffff;
+  --bar-bg: #fdfdfb;
   --toast-bg: #e9f5ec;
   --toast-text: #2c5c3a;
   --toast-border: rgba(61,122,79,.35);

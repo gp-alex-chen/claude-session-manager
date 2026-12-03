@@ -2,6 +2,14 @@
 // builds do not require the Wails CLI. If the CLI regenerates this file,
 // review the method set and keep it aligned with src/api/backend.js.
 export function GetAgents() { return window['go']['app']['App']['GetAgents'](); }
+export function LoadReviewState() { return window['go']['app']['App']['LoadReviewState'](); }
+export function GetReviewDeleteInfo(id) { return window['go']['app']['App']['GetReviewDeleteInfo'](id); }
+export function DeleteNativeReview(id) { return window['go']['app']['App']['DeleteNativeReview'](id); }
+export function CheckReviewDeletion(id) { return window['go']['app']['App']['CheckReviewDeletion'](id); }
+export function ListReviewModels(provider) { return window['go']['app']['App']['ListReviewModels'](provider); }
+export function SaveReviewRule(rule) { return window['go']['app']['App']['SaveReviewRule'](rule); }
+export function DeleteReviewRule(id) { return window['go']['app']['App']['DeleteReviewRule'](id); }
+export function StartReviewSession(request) { return window['go']['app']['App']['StartReviewSession'](request); }
 export function GetNotificationConfig() { return window['go']['app']['App']['GetNotificationConfig'](); }
 export function SetNotificationConfig(config) { return window['go']['app']['App']['SetNotificationConfig'](config); }
 export function GetNotificationStatus() { return window['go']['app']['App']['GetNotificationStatus'](); }

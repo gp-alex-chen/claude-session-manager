@@ -8,6 +8,8 @@ const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const binding = fs.readFileSync(path.join(frontendDir, 'wailsjs/go/app/App.js'), 'utf8');
 const backend = fs.readFileSync(path.join(frontendDir, 'src/api/backend.js'), 'utf8');
 const expected = [
+  'LoadReviewState', 'ListReviewModels', 'SaveReviewRule', 'DeleteReviewRule', 'StartReviewSession',
+  'GetReviewDeleteInfo', 'DeleteNativeReview', 'CheckReviewDeletion',
   'GetAgents', 'GetOpenSessions', 'GetShell', 'ShellInstalled', 'SetShell',
   'NotifyBeep', 'SetCompletionBadge', 'SetTaskbarStatus', 'SetNotificationAttention', 'ReferenceCodexSession', 'DebugLog', 'ListSessions', 'ListHiddenSessions', 'RenameSession',
   'DeleteSession', 'UnhideSession', 'AdoptSession', 'StartSession', 'StartNew', 'StartNewAgent', 'ListAgentProviders', 'OpenFolder', 'OpenTerminalPath', 'TermWrite',

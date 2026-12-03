@@ -5,13 +5,24 @@ import (
 	"errors"
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"path/filepath"
+	"strings"
 )
 
 func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 	r := provider.NewRegistry()
 	_ = r.Register(&provider.ClaudeAdapter{History: a.sessionSnapshotDetailed, GetStatus: a.claudeAgents, GetUsage: a.claudeUsage,
+		FreshHistory: func() ([]*session.Session, error) {
+			if a.sessionCatalog != nil {
+				a.sessionCatalog.Invalidate()
+			}
+			return a.sessionSnapshotDetailed()
+		},
+		DeleteNative: func(ctx context.Context, id, dir string) error {
+			return provider.DeleteClaude(ctx, a.lookPath, id, dir)
+		},
 		GetQuota: func(ctx context.Context) (provider.QuotaSnapshot, error) {
 			return provider.ReadClaudeQuota(ctx, a.lookPath)
 		},
@@ -37,12 +48,17 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 			UserSettingsPath: userSettings,
 			OnError:          func(err error) { a.log("清理 Antigravity 临时文件失败: " + err.Error()) },
 			TempRoot:         runtimeRoot,
+			OnIdentity:       a.noteAntigravityReviewIdentity,
 		}))
 	}
 	return r
 }
 
 func (a *App) startAgentPTY(token string, id provider.ID, ref *provider.SessionRef, dir string) error {
+	return a.startAgentPTYWithReview(token, id, ref, dir, nil)
+}
+
+func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provider.SessionRef, dir string, review *reviewLaunchOptions) error {
 	// Capture startup intent before any newly opened terminal can persist a
 	// different live set, including a manually created temporary session.
 	a.lifecycleMu.Lock()
@@ -52,7 +68,7 @@ func (a *App) startAgentPTY(token string, id provider.ID, ref *provider.SessionR
 		a.log("读取启动恢复清单失败: " + startupErr.Error())
 	}
 	if id == provider.Antigravity {
-		return a.startAntigravityPTY(token, ref, dir)
+		return a.startAntigravityPTYWithReview(token, ref, dir, nil, nil, review)
 	}
 	runtimeCtx := a.runtimeContext()
 	a.launchMu.Lock()
@@ -62,6 +78,12 @@ func (a *App) startAgentPTY(token string, id provider.ID, ref *provider.SessionR
 	a.lifecycleMu.Unlock()
 	if closed {
 		return errors.New("应用已关闭，无法启动终端")
+	}
+	if ref != nil {
+		key, _ := provider.EncodeKey(*ref)
+		if err := a.reviewDeletionError(key); err != nil {
+			return err
+		}
 	}
 	if ref != nil && a.terms.IsRunning(token) {
 		if !a.agentRuntimeMatches(token, *ref) {
@@ -73,9 +95,19 @@ func (a *App) startAgentPTY(token string, id provider.ID, ref *provider.SessionR
 	if err != nil {
 		return err
 	}
-	command, err := a.renderAgentCommand(id, spec)
+	var command string
+	if review != nil {
+		command, err = a.prepareReviewCommand(id, &spec, review)
+	} else {
+		command, err = a.renderAgentCommand(id, spec)
+	}
 	if err == nil {
-		if spec.Close == nil && len(spec.Env) == 0 {
+		if review != nil && id == provider.Claude {
+			err = a.terms.StartUnboundWithOptions(token, command, dir, spec.Env, spec.Close)
+			if err == nil {
+				a.clearAdoptionCancellation(token)
+			}
+		} else if spec.Close == nil && len(spec.Env) == 0 {
 			err = a.startPTY(token, command, dir)
 		} else {
 			err = a.terms.StartWithOptions(token, command, dir, spec.Env, spec.Close)
@@ -101,6 +133,7 @@ func (a *App) startAgentPTY(token string, id provider.ID, ref *provider.SessionR
 // The launch lock orders status snapshots with starts and shutdown. Do not
 // call this from a transport observer: PTY startup also owns Manager's lock.
 func (a *App) codexStatusLocked(ctx context.Context, force bool) []agent.AgentInfo {
+	a.confirmClaudeReviewsLocked()
 	confirmed := map[string]bool{}
 	if p, err := a.providers.Lookup(provider.Codex); err == nil {
 		if source, ok := p.(provider.RestorableSource); ok {
@@ -127,6 +160,12 @@ func (a *App) codexStatusLocked(ctx context.Context, force bool) []agent.AgentIn
 				a.log("保存 Codex 待确认状态失败: " + err.Error())
 			}
 			continue
+		}
+		if strings.HasPrefix(info.RuntimeToken, "new-codex-review-") {
+			if err := a.store.BindReviewRuntime(info.RuntimeToken, info.SessionID); err != nil {
+				a.log("保存审核关联失败: " + err.Error())
+				continue
+			}
 		}
 		if err := a.terms.BindCodexSession(info.RuntimeToken, info.SessionID); err != nil {
 			if !a.terms.IsSession(info.RuntimeToken, info.SessionID) {

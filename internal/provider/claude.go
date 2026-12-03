@@ -13,6 +13,8 @@ import (
 // of their caches and lifecycle. This adapter never owns application state.
 type ClaudeAdapter struct {
 	History      func() ([]*session.Session, error)
+	FreshHistory func() ([]*session.Session, error)
+	DeleteNative func(context.Context, string, string) error
 	GetStatus    func(context.Context) []agent.AgentInfo
 	GetUsage     func(string, string) usage.Summary
 	RenameNative func(context.Context, string, string, string) error

@@ -53,6 +53,8 @@ type App struct {
 	agentLaunchMu          sync.Mutex
 	agentLaunches          map[string]*pendingAgentLaunch
 	renameMu               sync.Mutex
+	reviewDeleteMu         sync.Mutex
+	reviewCloseTasks       sync.Map
 	lifecycleMu            sync.Mutex
 	notificationMu         sync.Mutex
 	adoptionMu             sync.Mutex
@@ -361,6 +363,9 @@ func (a *App) sessionSnapshotDetailed() ([]*session.Session, error) {
 	return snapshot, nil
 }
 func (a *App) StartSession(id, dir string) (string, error) {
+	if err := a.reviewDeletionError(id); err != nil {
+		return "", err
+	}
 	ref, err := provider.DecodeKey(id)
 	if err != nil {
 		return "", err

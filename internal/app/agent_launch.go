@@ -8,6 +8,7 @@ import (
 )
 
 type pendingAgentLaunch struct {
+	targetID    string
 	generation  uint64
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -20,6 +21,10 @@ func (a *App) startAntigravityPTY(token string, ref *provider.SessionRef, dir st
 }
 
 func (a *App) startAntigravityPTYWithHistory(token string, ref *provider.SessionRef, dir string, history provider.StartupHistory, preparation context.Context) error {
+	return a.startAntigravityPTYWithReview(token, ref, dir, history, preparation, nil)
+}
+
+func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionRef, dir string, history provider.StartupHistory, preparation context.Context, review *reviewLaunchOptions) error {
 	a.lifecycleMu.Lock()
 	generation, runtimeCtx, stopping := a.lifecycleID, a.ctx, a.stopping
 	a.lifecycleMu.Unlock()
@@ -33,7 +38,11 @@ func (a *App) startAntigravityPTYWithHistory(token string, ref *provider.Session
 	if preparation != nil {
 		launchCtx = preparation
 	}
-	pending, err := a.beginAgentLaunch(token, launchCtx, generation)
+	targetID := ""
+	if ref != nil {
+		targetID, _ = provider.EncodeKey(*ref)
+	}
+	pending, err := a.beginAgentLaunchForSession(token, launchCtx, generation, targetID)
 	if err != nil {
 		return err
 	}
@@ -52,6 +61,13 @@ func (a *App) startAntigravityPTYWithHistory(token string, ref *provider.Session
 	}
 	// Reopening an already confirmed runtime requires no metadata query.
 	a.launchMu.Lock()
+	if ref != nil {
+		key, _ := provider.EncodeKey(*ref)
+		if err := a.reviewDeletionError(key); err != nil {
+			a.launchMu.Unlock()
+			return err
+		}
+	}
 	if !current() {
 		a.launchMu.Unlock()
 		return errors.New("终端启动已取消")
@@ -84,7 +100,12 @@ func (a *App) startAntigravityPTYWithHistory(token string, ref *provider.Session
 			spec.Close()
 		}
 	}()
-	command, err := a.renderAgentCommand(provider.Antigravity, spec)
+	var command string
+	if review != nil {
+		command, err = a.prepareReviewCommand(provider.Antigravity, &spec, review)
+	} else {
+		command, err = a.renderAgentCommand(provider.Antigravity, spec)
+	}
 	if err != nil {
 		return err
 	}
@@ -94,6 +115,12 @@ func (a *App) startAntigravityPTYWithHistory(token string, ref *provider.Session
 		return errors.New("终端启动已取消")
 	}
 	err = a.commitAgentLaunch(token, pending, func() error {
+		if ref != nil {
+			key, _ := provider.EncodeKey(*ref)
+			if err := a.reviewDeletionError(key); err != nil {
+				return err
+			}
+		}
 		err := a.terms.StartUnboundWithOptions(token, command, dir, spec.Env, spec.Close)
 		if err == nil {
 			a.noteStartupSessionStarted(token)
@@ -105,7 +132,6 @@ func (a *App) startAntigravityPTYWithHistory(token string, ref *provider.Session
 }
 
 func (a *App) beginAgentLaunch(token string, parent context.Context, generations ...uint64) (*pendingAgentLaunch, error) {
-	ctx, cancel := context.WithCancel(parent)
 	var generation uint64
 	if len(generations) > 0 {
 		generation = generations[0]
@@ -114,6 +140,11 @@ func (a *App) beginAgentLaunch(token string, parent context.Context, generations
 		generation = a.lifecycleID
 		a.lifecycleMu.Unlock()
 	}
+	return a.beginAgentLaunchForSession(token, parent, generation, "")
+}
+
+func (a *App) beginAgentLaunchForSession(token string, parent context.Context, generation uint64, targetID string) (*pendingAgentLaunch, error) {
+	ctx, cancel := context.WithCancel(parent)
 	a.agentLaunchMu.Lock()
 	defer a.agentLaunchMu.Unlock()
 	if a.agentLaunches == nil {
@@ -124,7 +155,7 @@ func (a *App) beginAgentLaunch(token string, parent context.Context, generations
 		cancel()
 		return nil, errors.New("该终端正在启动，请稍候")
 	}
-	pending := &pendingAgentLaunch{generation: generation, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	pending := &pendingAgentLaunch{targetID: targetID, generation: generation, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	if old != nil {
 		pending.predecessor = old.done
 	}

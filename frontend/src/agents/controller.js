@@ -145,7 +145,7 @@ export function createAgentController(deps) {
           badge.classList.remove('working', 'open', 'running', 'blocked', 'idle', 'provider-status-icon');
           badge.classList.add('unread');
           badge.textContent = '●';
-          describeBadge(badge, '已完成 · 未读（点击查看）');
+          describeBadge(badge, '有未读动态（点击查看）');
         }
       } else if (badge.classList.contains('unread') || badge.classList.contains('ended-anim')) {
         repaintBadge(badge);

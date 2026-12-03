@@ -30,7 +30,8 @@ test('sidebar header keeps the eye filter out of the archive controls', () => {
   const match = indexHTML.match(/<div id="sidebar-header">[\s\S]*?<label id="session-search-control"/);
   assert.ok(match, 'sidebar header must exist');
   assert.doesNotMatch(match[0], /id="btn-eye"/);
-  assert.match(match[0], /id="btn-hidden"/);
+  assert.doesNotMatch(match[0], /id="btn-hidden"/);
+  assert.match(indexHTML.slice(indexHTML.indexOf('id="sidebar-footer"')), /id="btn-hidden"/);
 });
 
 test('sidebar titles are not selectable', () => {
@@ -52,7 +53,7 @@ test('favorited project folder icons use the accent color', () => {
 });
 
 test('group session folding uses a transitionable hidden state', () => {
-  assert.match(sidebarCSS, /\.session-item\s*\{[^}]*max-height:\s*72px/);
+  assert.match(sidebarCSS, /\.session-item\s*\{[^}]*max-height:\s*96px/);
   assert.match(sidebarCSS, /\.session-item\s*\{[^}]*transition:[^}]*max-height/);
   assert.match(sidebarCSS, /\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{[^}]*max-height:\s*0/);
   assert.match(sidebarCSS, /\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{[^}]*opacity:\s*0/);

@@ -242,7 +242,7 @@ test('bootstrap passes project APIs and the top project add button to the sessio
   assert.equal(fixture.calls.factories.session.projectRoot, undefined);
   assert.equal(sessionDeps.addProjectButton, fixture.elements.get('btn-add-project'));
   for (const name of [
-    'ListProjects', 'ChooseProjectDir', 'AddProject', 'AdoptSession', 'OpenFolder',
+    'ListProjects', 'ChooseProjectDir', 'AddProject', 'DeleteProject', 'AdoptSession', 'OpenFolder',
     'ListProjectFavorites', 'SetProjectFavorite',
   ]) {
     assert.equal(typeof sessionDeps.backend[name], 'function', name);
@@ -424,12 +424,12 @@ test('bootstrap quota follows actual terminal activation and clears on an empty 
   f.app.state.activeToken = 'new-codex-1';
   f.calls.factories.terminal.onActivate('new-codex-1');
   await Promise.resolve();
-  assert.equal(f.elements.get('account-quota').children[0].children[0].textContent, 'Codex');
+  assert.equal(f.elements.get('account-quota').children[0].children[0].textContent, 'Codex · 订阅额度');
   f.app.state.activeToken = 'claude-1';
   f.calls.factories.terminal.onActivate('claude-1');
   await Promise.resolve();
   assert.deepEqual(queries, ['codex', 'claude']);
-  assert.equal(f.elements.get('account-quota').children[0].children[0].textContent, 'Claude');
+  assert.equal(f.elements.get('account-quota').children[0].children[0].textContent, 'Claude · 订阅额度');
   f.app.state.activeToken = null;
   f.calls.factories.terminal.onActivate(null);
   assert.equal(f.elements.get('account-quota').hidden, true);
@@ -520,7 +520,7 @@ test('quota popup selection is wired through application persistence and a fresh
     const select = field.children.find(node => node.className === 'quota-source-select');
     select.value = 'codex'; select.listeners.get('change')();
     assert.equal(panel.hidden, false, 'selection must keep the popup open');
-    assert.equal(button.children[0].textContent, 'Codex');
+    assert.equal(button.children[0].textContent, 'Codex · 订阅额度');
     first.app.state.activeToken = null;
     first.calls.factories.terminal.onActivate(null);
     assert.equal(root.hidden, false);
@@ -534,7 +534,7 @@ test('quota popup selection is wired through application persistence and a fresh
     const root = restarted.elements.get('account-quota');
     assert.equal(restarted.app.state.activeToken, null);
     assert.equal(root.hidden, false);
-    assert.equal(root.children[0].children[0].textContent, 'Codex');
+    assert.equal(root.children[0].children[0].textContent, 'Codex · 订阅额度');
     assert.equal(queries.at(-1), 'codex');
     const select = root.children[1].children.find(node => node.className === 'quota-source-field').children[1];
     assert.equal(select.value, 'codex');

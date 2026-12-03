@@ -34,8 +34,11 @@ type AntigravityConfig struct {
 	UserSettingsPath string
 	TempRoot         string
 	OnChange         func()
-	OnError          func(error)
-	History          HistoryProvider
+	// Native identity observation is distinct from permission to restore. Review
+	// metadata may retain this exact ID; only RestoreReferences grants restore.
+	OnIdentity func(token, id string)
+	OnError    func(error)
+	History    HistoryProvider
 }
 
 type antigravitySnapshot struct {
@@ -105,6 +108,7 @@ type antigravityRuntime struct {
 	expectedID   string
 	identitySeen bool
 	ambiguous    bool
+	closing      bool
 	quota        QuotaSnapshot
 	bin          string
 }
@@ -310,6 +314,7 @@ func (p *AntigravityAdapter) prepareLaunch(ctx context.Context, req OpenRequest,
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
+			p.refresh(req.RuntimeToken, r)
 			cancel()
 			<-r.done
 			p.mu.Lock()
@@ -409,7 +414,7 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 		snapshot = antigravitySnapshot{}
 	}
 	p.mu.Lock()
-	if p.runtimes[token] != r || r.last == string(data) {
+	if p.runtimes[token] != r || r.closing || r.last == string(data) {
 		p.mu.Unlock()
 		return
 	}
@@ -439,7 +444,14 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 		}
 	}
 	r.info.Cwd = r.dir
+	identity := ""
+	if r.identitySeen && uuidPattern.MatchString(r.expectedID) {
+		identity = r.expectedID
+	}
 	p.mu.Unlock()
+	if identity != "" && p.config.OnIdentity != nil {
+		p.config.OnIdentity(token, identity)
+	}
 	p.changed()
 }
 
@@ -515,7 +527,7 @@ func (p *AntigravityAdapter) runtimeSessionID(token string, requireObserved bool
 	defer r.refreshMu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.runtimes[token] != r || r.ambiguous || (requireObserved && !r.identitySeen) {
+	if p.runtimes[token] != r || r.closing || r.ambiguous || (requireObserved && !r.identitySeen) {
 		return "", false
 	}
 	return r.expectedID, true

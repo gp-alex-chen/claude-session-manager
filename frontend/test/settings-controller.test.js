@@ -74,6 +74,7 @@ class FakeNode {
 function fixture(options = {}) {
   const state = createAppState();
   const settingsButton = new FakeNode();
+  const themeButton = new FakeNode();
   settingsButton.getBoundingClientRect = () => ({ left: 10, top: 700 });
   const settingsMenu = new FakeNode();
   settingsMenu.style.display = 'none';
@@ -130,6 +131,7 @@ function fixture(options = {}) {
     },
     themes: THEMES,
     settingsButton,
+    themeButton,
     settingsMenu,
     documentRef,
     windowRef,
@@ -149,6 +151,7 @@ function fixture(options = {}) {
     state,
     controller,
     settingsButton,
+    themeButton,
     settingsMenu,
     documentRef,
     windowRef,
@@ -160,6 +163,22 @@ function fixture(options = {}) {
     ...dialogDeps,
   };
 }
+
+test('toolbar theme toggle persists UI mode without changing the saved terminal theme', async () => {
+  const f = fixture({ storage: { 'ui-theme': 'light', 'term-theme': 'dracula' } });
+  await f.controller.initialize();
+  const terminalCalls = f.applied.length;
+  f.controller.start(); f.controller.start();
+  f.themeButton.listeners.get('click')();
+  assert.equal(f.documentRef.documentElement.dataset.theme, 'dark');
+  assert.equal(f.storage.getItem('ui-theme'), 'dark');
+  assert.equal(f.storage.getItem('term-theme'), 'dracula');
+  assert.equal(f.applied.length, terminalCalls);
+  assert.equal(f.themeButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(f.themeButton.listenerAdds.get('click'), 1);
+  f.controller.stop();
+  assert.equal(f.themeButton.listeners.has('click'), false);
+});
 
 function makeDialogDeps(settingsMenu, documentRef) {
   const settingsDialog = new FakeNode();

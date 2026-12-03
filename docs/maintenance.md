@@ -4,6 +4,16 @@
 
 ## 架构与数据流
 
+Antigravity 原生删除能力检测必须同时读取 stdout 和 stderr：1.5.22 的 `conversations clean --help` 退出成功但帮助位于 stderr。合并输出仍限制 1 MiB，只向 os/exec 暴露 Write，防止 Buffer 的 ReadFrom 绕过限制；精确命令/ID/`--yes` 匹配与退出码校验继续保留。`native_delete_probe_test.go` 用合成子进程验证输出流及失败边界；真实 1.5.22 的只读帮助验证使用 integration tag，不依赖用户历史。
+
+会话审核第一版的使用、数据和恢复约定见 [会话审核](session-review.md)。`reviews/controller.js` 管理空文本框、输入框下方的常用要求、模型下拉与面板焦点；`reviews/hierarchy.js` 只组织导航关系；`reviews/deletion.js` 管理原生删除确认及只读核验。后端 `internal/app/reviews.go`、`review_models.go` 和 `review_delete.go` 提供八个公开绑定，`internal/state/reviews.go` 持久化模板和不可变要求快照，`review_deletion.go` 保存删除阶段与精确清理本地引用。`internal/provider/review_models.go` 提供模型目录：Claude 官方别名，Codex 原生 `model/list`，Antigravity 原生 `agy models` 及确切预算变体。模型目录影响新建选择，不改变旧审核或原生恢复；前端按请求代次忽略旧目录，AG 预算预设明确显示，不能把目录第一条预算变体隐含为 CLI 默认。新增绑定同时维护 Go 方法存在性测试、Wails wrapper、前端 API 和 binding 测试。Claude 审核预分配 ID 但先不持久化恢复权限；Codex 先核验原生保存；Antigravity 观察身份和退出恢复授权分开。`ChildID` 是已分配或观察到的审核身份，单凭它不能恢复终端。规则保存、关系记录和普通历史刷新不能重发审核初始消息。
+
+原生删除由 `NativeDeletionProvider` 提供能力探测、删除和 fresh 历史核验。后台从审核记录取得 Agent、完整 UUID 和目录，不接受前端自行指定删除目录；用户确认后自动关闭已核实属于审核的终端，并取消精确目标的启动准备；已经 `/new` 或身份未知的终端保留。Manager 在 lifecycle 边界认领确切实例并返回 once ticket，PTY 关闭、Provider cleanup 和 pending 等待均在全局锁外完成；原生删除只在这些工作全部完成后开始。Codex 同时退休 observer 与 relay，AG 认领持有本次 fresh snapshot 的 shared 文件锁。尚未调用 native delete 的已完成 claim 失败可撤销 journal 重新确认，关闭超时/失败及 native unknown 不放开破坏性重放。原子保存 pending 后撤销自动恢复并移除打开引用，再调用 Claude SDK `deleteSession`、Codex `thread/delete` 或支持该命令的 Antigravity `conversations clean --yes UUID`。Codex 核验查询活动和归档的完整分页与全部已知原生来源，不复用侧栏筛选；部分读取失败不能证明目标不存在。AG 返回 0 仍须核验，旧 CLI 只提供原生 `/resume` → F4 指引。成功后先记 native_deleted，再依次清理精确本地引用和审核关系，最后移除操作记录。未知结果、本地保存失败和崩溃都保留可恢复状态；`LoadReviewState` 只读核验并收尾，绝不自动重放破坏性请求。pending 目标的恢复、普通启动和 AG 异步准备的最终 commit 均拒绝打开；前端保留可访问的待核验审核行。
+
+审核启动直接把原生 CLI 交给 ConPTY，不能把自由文本拼回 Shell，也不能再以 GUI 子系统的 TheOne 作为控制台中间进程。`ReviewCommandLine()` 使用 `windows.ComposeCommandLine()`，对最终同一字符串检查 NUL 与 UTF-16 长度后原样启动。Provider 的 Env、Close 保留；Claude 审核始终走 StartUnboundWithOptions，不依赖 Env/Close 是否存在。进程关闭使用现有 ConPTY 生命周期。GUI PE 宿主与真实 ConPTY 的合成集成测试覆盖 argv、真实 TTY、中文输入、resize、TermKill/Shutdown 后附着子孙退出与 cleanup once；原审核 helper/JSON 启动路径已移除。`reviews.json` 和旧版本临时目录继续忽略，不清理用户既有文件。
+
+不设置独立品牌栏，明暗主题开关位于工作区工具栏右侧；工具栏最小高度 40px，项目与路径单行显示并分别截断，完整路径保留 title 提示，终端布局内边距 14px，卡片圆角 8px；独立 8px divider 轨道继续保留，拖动按扣除布局 padding 后的内容尺寸计算。UI 与终端主题分别保存。UI 信息层级调整和验收记录见 [UI 优化报告](ui-optimization.md)。会话行由 `sessions/presentation.js` 复用既有分类生成状态文字，未读作为独立提示；`refreshFoldState()` 同步行内状态、隐藏行焦点和项目摘要。项目计数在搜索和已打开筛选前取导航快照，避免把筛选结果当作总数。历史提示使用现有 request/filter generation，重试只执行普通历史刷新，不再次初始化恢复。
+
 ```
 main.go
   └─ frontend/src/main.js
@@ -27,7 +37,7 @@ main.go
 - `internal/notify`：Windows 提示音。
 - `internal/updater`：`v*-wails` Release 检查、下载和自替换。
 
-`frontend/src/workspace/controller.js` 管理侧栏宽度、收起状态、当前工作目录和底部提示。默认均衡布局为 280px 两行会话列表；`sidebar-width` 限制为 220–360，`sidebar-collapsed` 使用 `true/false` 字符串，经共享 preferences 读写。侧栏拖动期间只更新几何与终端 fit，拖动结束、键盘调整和收起操作才保存设置。成功提示短暂显示，警告保持可见。顶部 `workspace-toolbar` 放置布局菜单，底部 `status-bar` 显示提示和存活终端数；窗格只保留产品图标、会话 select、紧凑 Token 按钮和移出按钮。select 显示 Agent、项目文件夹名和会话标题，悬停展示完整项目路径；只有 select 的选择事件传入 swap，选择其他已占用窗格的会话时交换两边的 runtime token 和原有终端 host，保持目标窗格焦点并同步用量与额度。侧栏选择已打开会话仍定位原窗格。
+`frontend/src/workspace/controller.js` 管理侧栏宽度、收起状态、当前工作目录和底部提示。默认侧栏宽度为 242px，会话名称最多两行并附来源、状态及未读信息；`sidebar-width` 限制为 220–360，`sidebar-collapsed` 使用 `true/false` 字符串，经共享 preferences 读写。侧栏拖动期间只更新几何与终端 fit，拖动结束、键盘调整和收起操作才保存设置。成功提示短暂显示，警告保持可见。顶部 `workspace-toolbar` 放置布局菜单，底部 `status-bar` 显示提示、存活终端数、待处理和未读动态；窗格保留产品图标、两行标题/来源项目、原生会话 select、紧凑 Token 按钮和移出按钮。select 覆盖范围仅为 identity 区域，由 focus-within 显示焦点；原生选项按会话标题、Agent、项目文件夹名的顺序显示，悬停展示完整项目路径；只有 select 的选择事件传入 swap，选择其他已占用窗格的会话时交换两边的 runtime token 和原有终端 host，保持目标窗格焦点并同步用量与额度。侧栏选择已打开会话仍定位原窗格。pane footer 复用 sessionPresentation 与 Agent 分类，随窗格变化和状态快照更新；仅在终端未退出时提示 CLI 内处理审批/输入，退出优先显示已退出。
 
 自定义通知由 `internal/notify/program*.go` 管理，`state.Store` 使用独立文档锁和原子替换保存 `notification.json`。Claude watcher 的独立 observer 接收每次成功快照（包括首次空快照和只有 waitingFor 变化的快照），失败读取不送入状态机；fetch/observer 通过 fetchMu 排序。Codex 由后端更新 worker 采集成功状态后独立观察；`GetAgents` 不触发通知调用。各来源独立建立启动基线，等待边沿及成功轮次去重，消失不推断完成；runtime token 优先保证 Codex 原生身份接管不重复通知。单 worker、32 条有界等待队列，配置保存成功后替换并取消旧调用、清空旧队列，基线保持；生命周期更换创建新状态机。shutdown 先非阻塞停止通知，释放 launchMu 后再等待 worker。运行不持有应用生命周期或启动锁，Windows suspended start → Job Object 绑定 → resume 防止派生进程逃离取消范围。stdin JSON、参数数组与工作目录直接交给进程，不经过 Shell；stderr 有界、结果仅内存。公开绑定为 `GetNotificationConfig`、`SetNotificationConfig`、`GetNotificationStatus` 、`TestNotification(event)` 和 `SetNotificationAttention(count, waiting, force)`。前端独立 `notifications/settings.js` 使用 generation 防止关闭或重建后写入旧面板，打开设置期间轮询结果，关闭时停止。协议、观测限制和 Python/Go 示例见 [自定义通知程序](custom-notifications.md)。
 
@@ -35,7 +45,7 @@ main.go
 
 搜索和「已打开」是 session controller 内的临时导航状态，只筛选缓存的历史与临时行，不额外请求历史、不改写 provider 基线，也不减少 pane controller 的运行会话选项。搜索匹配会话名/项目目录，结果强制展开但不改写用户的折叠集合；未匹配的历史仍保留身份和名称，用于恢复与状态通知。归档仍使用原有 hidden 语义，独立 dialog 具有背景 inert、焦点循环、Escape/遮罩关闭和来源按钮焦点恢复，搜索不改变来源筛选后的归档总数。
 
-账户额度圆环位于侧栏底栏，设置按钮靠左，Agent 名称和圆环靠右；详情从底栏左边缘向上展开，更新提示另起一行。侧栏收起时圆环随之隐藏。账户额度是独立可选的 `QuotaProvider.AccountQuota(ctx)` 能力，由 `GetAccountQuota(provider, force)` 暴露；不能混入会话/项目的 `UsageProvider` Token 统计。Go 缓存按 provider 合并并发查询，Claude/Codex 的自动刷新与缓存间隔统一为 15 分钟，失败后的自动重试也是 15 分钟；手动刷新最小间隔仍为 30 秒，前端计时器在当前 Agent 查询完成后重新计时；失败最多保留 1 小时的旧数据并标记 `stale/readAt`，确认非订阅登录或已退出登录时清除旧窗口。缓存只在内存中。前端 `quota/controller.js` 使用 `quota-source` 偏好（`auto/codex/claude`），由现有 `SetPreference` 写入 `preferences.json` 并在启动读取后恢复；缺省或未知值按 `auto` 处理，不自动改写。`auto` 以存活的 `state.activeToken` 对应 terminal.provider 为准，跟随聚焦窗格，临时 Codex token 同样适用；无活动窗格时隐藏圆环并停掉轮询。固定 `codex/claude` 与会话焦点独立，无活动窗格也显示并查询；选择器在详情顶部，选择后立即生效并自动保存，保留弹窗展开和刷新入口。显示名称、详情、刷新与轮询始终使用所选来源，错误或未登录不会切换来源；迟到响应只能填充对应 provider 的缓存。这里只选择本机 CLI 当前登录账户的额度，不识别转换程序内其他账户。圆环彩色弧线使用已用百分比作为 dash 长度，不使用 dash offset，从 12 点方向顺时针增长；灰色轨道表示未使用额度，数字仍显示剩余百分比；均匀使用参考值为 `(resetsAt - now) / windowMinutes` 对应的剩余时间比例，参考刻度位于已流逝比例的位置，对应均匀使用时彩色弧线应到的位置，悬停和详情显示应已用百分比。缺少有效时长/重置时间或窗口已过期时隐藏刻度；每分钟仅在前端更新刻度和参考说明，不额外请求额度，隐藏、API 模式或 view stop 时清理本地计时器。
+账户额度剩余条形位于侧栏底栏，设置和归档位于其下方；Antigravity 的第三方分组仅在详情显示，底部摘要、tooltip 和可访问名称均不展开该分组，未知分组继续保留；详情保留原环图，从底栏左边缘向上展开，更新提示另起一行。fitPanel 按 footer 顶部与侧栏顶部之间的实际空间限制详情高度，并随内容渲染、窗口 resize 和 footer ResizeObserver 更新，stop 负责清理监听。侧栏收起时额度摘要随之隐藏。账户额度是独立可选的 `QuotaProvider.AccountQuota(ctx)` 能力，由 `GetAccountQuota(provider, force)` 暴露；不能混入会话/项目的 `UsageProvider` Token 统计。Go 缓存按 provider 合并并发查询，Claude/Codex 的自动刷新与缓存间隔统一为 15 分钟，失败后的自动重试也是 15 分钟；手动刷新最小间隔仍为 30 秒，前端计时器在当前 Agent 查询完成后重新计时；失败最多保留 1 小时的旧数据并标记 `stale/readAt`，确认非订阅登录或已退出登录时清除旧窗口。缓存只在内存中。前端 `quota/controller.js` 使用 `quota-source` 偏好（`auto/codex/claude`），由现有 `SetPreference` 写入 `preferences.json` 并在启动读取后恢复；缺省或未知值按 `auto` 处理，不自动改写。`auto` 以存活的 `state.activeToken` 对应 terminal.provider 为准，跟随聚焦窗格，临时 Codex token 同样适用；无活动窗格时隐藏额度摘要并停掉轮询。固定 `codex/claude` 与会话焦点独立，无活动窗格也显示并查询；选择器在详情顶部，选择后立即生效并自动保存，保留弹窗展开和刷新入口。显示名称、详情、刷新与轮询始终使用所选来源，错误或未登录不会切换来源；迟到响应只能填充对应 provider 的缓存。这里只选择本机 CLI 当前登录账户的额度，不识别转换程序内其他账户。圆环彩色弧线使用已用百分比作为 dash 长度，不使用 dash offset，从 12 点方向顺时针增长；灰色轨道表示未使用额度，数字仍显示剩余百分比；均匀使用参考值为 `(resetsAt - now) / windowMinutes` 对应的剩余时间比例，参考刻度位于已流逝比例的位置，对应均匀使用时彩色弧线应到的位置，悬停和详情显示应已用百分比。缺少有效时长/重置时间或窗口已过期时隐藏刻度；每分钟仅在前端更新刻度和参考说明，不额外请求额度，隐藏、API 模式或 view stop 时清理本地计时器。
 
 Codex 额度查询复用本实例共享原生 app-server 的短生命周期连接，仅发送 initialize、account/read（不主动刷新令牌）和 account/rateLimits/read；优先多 bucket 响应中的 codex 窗口，缺失时兼容 legacy，额外 bucket 保留 scope 并只出现在详情中。按照 `windowDurationMins` 识别 300/10080 分钟，不猜 primary/secondary 的时长。Claude 使用独立内嵌 SDK quota helper 和用户安装的原生 CLI，只发送 get_usage control，异步输入不 yield 任何用户消息；禁用持久化、项目 settings、用户/项目 hooks 和 MCP，不使用会跳过订阅 OAuth 的 `--bare`，不直接读取认证文件。SDK 固定 0.3.293，实验性接口/响应不兼容时返回不可用，无 slash prompt 或私有 HTTP fallback；helper 源码在 `frontend/src/native/claude-quota*.js`，构建脚本同步生成 `claude_quota_helper.cjs` 及 `docs/claude-quota-third-party-notices.txt`。
 
@@ -67,7 +77,7 @@ Claude `settings.disableAllHooks` 禁止用户/项目/插件 hooks 和 status li
 - `sessions/` 处理项目入口、会话列表目录分组、折叠、归档、恢复和新会话 FIFO 配对；`pairing.js` 和 `view.js` 保持纯逻辑/DOM 边界。
 - `settings/` 管理 UI theme、terminal theme、Shell 和设置菜单异步构建。
 - `updates/` 管理检查/可用/应用状态机、进度和更新菜单。
-- `quota/` 管理可选择来源的账户额度圆环、刷新缓存与详情提示。
+- `quota/` 管理可选择来源的账户额度摘要、详情环图、刷新缓存与详情提示。
 - `state/` 是共享业务 state 的唯一来源；controller 不复制 active token、pending 或各类 Map/Set。
 - `styles/` 按 tokens、base、sidebar、menus、quota、terminal 分层；`style.css` 仅负责导入。
 - `frontend/wailsjs/` 是提交到仓库的 Wails-compatible wrapper，`frontend/src/api/backend.js` 是前端唯一绑定边界。
@@ -95,7 +105,7 @@ update state/progress -> update controller -> settings menu
 
 App 在启动完成、状态更新和关闭前调用 Manager 的原生身份绑定；只有原生保存确认与本地快照保存均成功才发送 `restorable=true`。Manager 保留 PTY token，恢复清单写 canonical `codex:<UUID>`。`/new` 切到未保存线程时，以空绑定显式禁止旧 token 回退进入恢复清单；新的历史确认后再绑定。前端同步正式行和标题，历史尚未返回时使用正式 fallback 行，失败/未保存时保留等待行；状态使用 canonical 行身份，Token 仍按 runtime token 查询。恢复 token 被原生切换后，旧历史的显示、打开、关闭和重命名都检查终端归属，避免作用到新会话。
 
-Claude watcher 与 Codex observer 只向容量为 1 的合并队列发信号，更新循环取得 App launch 锁后重新检查生命周期再推送，避免 watcher.Stop 的锁等待环。Shutdown 在 launch 锁下通过 `RestorationSealer` 固定最后的权威身份快照，然后确认保存、持久化并关闭 PTY；此边界后的协议事件不再改变恢复身份。原生重命名仍使用 `RenameProvider`：Claude 调用内嵌 SDK 的离线 `renameSession`，Codex 调用 `thread/name/set`，成功后刷新缓存。原生名称不被本地 alias 覆盖，删除/归档仍保留 hidden 语义。依赖、打包和独立集成测试见 [原生重命名](native-rename.md)。
+Claude watcher 与 Codex observer 只向容量为 1 的合并队列发信号，更新循环取得 App launch 锁后重新检查生命周期再推送，避免 watcher.Stop 的锁等待环。Shutdown 在 launch 锁下通过 `RestorationSealer` 固定最后的权威身份快照，然后确认保存、持久化并关闭 PTY；此边界后的协议事件不再改变恢复身份。原生重命名仍使用 `RenameProvider`：Claude 调用内嵌 SDK 的离线 `renameSession`，Codex 调用 `thread/name/set`，成功后刷新缓存。原生名称不被本地 alias 覆盖，普通归档仍保留 hidden 语义；审核原生删除使用独立流程。依赖、打包和独立集成测试见 [原生重命名](native-rename.md)。
 
 普通消息保持原始内容与顺序，只添加/去除换行 framing；原生会话宿主仅为托管的初始化、新建和首次恢复请求补充协议能力或项目目录，保留其他字段和工具，接管自有 item/tool/call 并回答；观察器接收副本，不回答审批或用户输入请求。转发器只绑定 `127.0.0.1:0`、使用 256-bit 随机 bearer、拒绝浏览器 Origin 和第二客户端。凭据仅加入该 PTY 环境，大小写不敏感地替换同名环境变量，不写入父进程环境、日志或状态文件。`LaunchSpec.Env` 与 `Close` 将单条上游连接/relay 作为终端专属资源交给 Manager，启动失败时 App 清理，成功后 reader 退出、替换、Kill 和 CloseAll 均由幂等 `ptyRef.Close` 清理。共享 server 的运行期由应用控制，启动 context 不从属于单个等待者或 Wails context；single-flight 合并并发启动，一个查询取消不会杀掉其他终端。Shutdown 先 seal 禁止服务重启、确认并持久化身份，关闭终端后再关闭共享服务；更新走同一顺序，替换失败后允许下次连接重新启动服务。Windows suspended start → Job Object → resume 管理整个进程树。服务退出时旧连接失效，不自动重放 turn/start；新连接可创建新 generation。启动与关闭由 App launch 锁串行。
 
@@ -146,7 +156,7 @@ JSON 格式必须保持：
 
 项目存储和 App 边界必须保持以下语义：缺失 `projects.json` 返回安全空列表，损坏文件返回安全空列表并保留错误；添加、删除和收藏修改在跨进程锁内完成，使用规范化目录 identity，重复目录幂等成功；删除不存在的目录也幂等成功。App 的 `ListProjects`、`ChooseProjectDir`、`AddProject`、`OpenFolder`、`ListProjectFavorites`、`SetProjectFavorite`、`DeleteProject` 分别负责读取、打开原生目录选择器、校验并保存目录、校验目录并启动 Windows 文件资源管理器、读取/更新收藏、移除配置。收藏使用目录规范化值持久化，新收藏置顶，取消收藏幂等；选择取消不保存；打开文件夹只接受存在的目录；删除只移除配置、不删除真实目录、历史会话或终端，并清理对应收藏。
 
-前端启动时先加载项目目录和收藏，再按规范化完整路径把它们合并到会话列表；因此没有会话的目录仍以空分组可见，已保存但后来不存在的目录也保持可见。目录标题默认只显示末级目录名；同名（不区分大小写）时追加最短的可区分父路径，逐级延长直至能区分盘符或 UNC 服务器。标题与新建按钮的无障碍标签共用该显示名，悬停使用已保存目录的完整路径；分组 identity 和新建会话目标始终使用完整目录路径。顶部只显示「项目」和加号，选择成功后空目录分组立即出现，收藏目录分组排在普通目录之前且保持收藏顺序，文件夹图标使用高亮色。项目目录和会话自动生成的目录右键都提供添加/取消收藏和打开文件夹；目录分组的 `+` 直接复用 `StartNew(dir)`，打开文件夹失败时显示状态提示。应用重启后目录和收藏从 `projects.json` 恢复，而会话恢复使用会话记录自身的 `dir`，不从项目目录列表推导。前端不提供删除按钮；`DeleteProject` 仅作为后端/绑定兼容能力保留。
+前端启动时先加载手动导入的项目目录和收藏，导航历史仅匹配 `projects.json` 中规范化后的完整目录 identity，不以路径前缀匹配，不自动包含子目录。未导入且未打开的历史目录不生成分组；归档列表/数量/搜索和项目用量预取同样限制在导入范围。真实 live terminal、当前待恢复 ID 和有效 native/pending 会话保留必要入口，但不放出同目录其他历史、不调用 AddProject；关闭最后一个入口后该外部组消失。原始 lastLoaded/provider cache、身份配对和启动恢复结果保持完整。没有历史的已导入目录仍以空分组可见，已保存但后来不存在的目录也保持可见。目录标题默认只显示末级目录名；同名（不区分大小写）时追加最短的可区分父路径，逐级延长直至能区分盘符或 UNC 服务器。标题与新建按钮的无障碍标签共用该显示名，悬停使用已保存目录的完整路径；分组 identity 和新建会话目标始终使用完整目录路径。顶部只显示「项目」和加号，无导入时提供「导入文件夹」引导，历史 loading/error 不禁用导入。选择成功后空目录分组立即出现并展开，收藏目录分组排在普通目录之前且保持收藏顺序，文件夹图标使用高亮色。已导入项目和仅有打开会话的外部目录右键都提供添加/取消收藏和打开文件夹；目录分组的 `+` 直接复用 `StartNew(dir)`，打开文件夹失败时显示状态提示。应用重启后目录和收藏从 `projects.json` 恢复，而会话恢复使用会话记录自身的 `dir`，不从项目目录列表推导。已导入目录右键提供「移除项目」，session controller 通过 bootstrap 接入已有 `DeleteProject`，成功后按规范化 identity 从内存导入列表和收藏中移除，同步导航、归档数量和项目用量预取；不关闭终端。尚有 live 会话时保留必要外部入口，不再显示移除菜单；最后一个会话关闭后分组消失。保存失败保留原列表，停止后的迟到响应不更新新生命周期。
 
 ### Update 状态机
 
@@ -221,7 +231,7 @@ go test ./internal/state ./internal/app
 git diff --check
 ```
 
-这些测试覆盖项目和收藏保存/重启读取、收藏置顶、缺失或损坏配置、规范化重复目录、单行项目入口、空目录分组、选择取消与添加、目录分组加号、项目及会话自动生成目录的右键收藏、失效目录新建失败，以及 Wails wrapper 方法集合和参数转发。Go/App 测试另外覆盖兼容性 `DeleteProject` 只移除配置、不触碰真实目录和已有会话的边界；前端不提供删除确认或删除按钮。
+这些测试覆盖项目和收藏保存/重启读取、收藏置顶、缺失或损坏配置、规范化重复目录、单行项目入口、空目录分组、选择取消与添加、目录分组加号、已导入项目及 live 外部目录的右键收藏、失效目录新建失败，以及 Wails wrapper 方法集合和参数转发。新增手动导入测试覆盖默认不显示其他历史、目录精确匹配、归档与预取范围、runtime 所有权、历史等待/失败时导入、导入后展开、旧项目读取跨 stop/restart 失效，以及 fresh renderer 读取已保存导入清单并恢复原有外部会话。Go/App 测试另外覆盖兼容性 `DeleteProject` 只移除配置、不触碰真实目录和已有会话的边界；前端验证右键移除的持久化、收藏清理、归档范围、重新导入、live 终端保留、保存失败及 stop/restart 迟到响应隔离。
 
 ## 扩展流程
 

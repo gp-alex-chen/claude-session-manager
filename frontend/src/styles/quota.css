@@ -1,8 +1,16 @@
-#account-quota { position: static; flex: 0 1 auto; margin-left: auto; min-width: 0; max-width: 100%; }
+#account-quota { position: static; flex: 0 0 auto; width: 100%; min-width: 0; max-width: 100%; }
 #account-quota[hidden] { display: none; }
-.quota-ring-button { display: flex; align-items: center; gap: 6px; padding: 0 3px; max-width: 100%; box-sizing: border-box; color: var(--text-dim); background: transparent; border: 0; border-radius: var(--radius-sm); font: inherit; cursor: pointer; }
+.quota-ring-button { display: flex; flex-direction: column; align-items: stretch; gap: 9px; width: 100%; padding: 0; max-height: 190px; overflow-y: auto; box-sizing: border-box; color: var(--text-dim); background: transparent; border: 0; border-radius: var(--radius-sm); font: inherit; text-align: left; cursor: pointer; }
+.quota-summary { display: grid; gap: 9px; }
+.quota-summary-row { display: grid; gap: 6px; }
+.quota-summary-caption { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; }
+.quota-summary-caption > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quota-summary-caption > span:last-child { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.quota-summary-track { display: block; height: 4px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.quota-summary-fill { display: block; height: 100%; border-radius: inherit; background: var(--ok); }
+.quota-summary-message { font-size: 10px; color: var(--text-dim); line-height: 1.5; overflow-wrap: anywhere; }
 .quota-agent-label { font-size: 11px; }
-.quota-meter { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.quota-meter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; margin: 10px 0; }
 .quota-meter svg { display: block; }
 .quota-ring-group { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; min-width: 36px; }
 .quota-ring-group-label { max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; }

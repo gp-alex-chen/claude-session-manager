@@ -2,13 +2,16 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body {
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
   font-size: 13px;
+  line-height: 1.5;
   overflow: hidden;
 }
-#app { display: flex; height: 100vh; }
+#app { display: flex; flex: 1; min-height: 0; }
 
 /* Scrollbars: fine, dark, and low contrast. */
 ::-webkit-scrollbar { width: 9px; height: 9px; }

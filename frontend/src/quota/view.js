@@ -64,7 +64,8 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
   button.setAttribute('aria-expanded', 'false'); button.setAttribute('aria-controls', 'account-quota-details');
   const label = el('span', 'quota-agent-label');
   const meter = el('span', 'quota-meter'); meter.setAttribute('aria-hidden', 'true');
-  button.append(label, meter);
+  const summary = el('span', 'quota-summary');
+  button.append(label, summary);
   const panel = el('section', 'quota-details'); panel.id = 'account-quota-details'; panel.hidden = true;
   panel.setAttribute('aria-label', '订阅额度');
   const sourceField = el('label', 'quota-source-field');
@@ -76,9 +77,14 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
   const sourceNote = el('p', 'quota-source-note', '读取本机所选 CLI 当前登录账户的订阅额度。');
   const content = el('div');
   const resets = el('div', 'quota-reset-credits'); resets.setAttribute('aria-live', 'polite');
-  let confirmation = null; let resetIdentity = ''; let renderedProvider = null;
+  let confirmation = null; let resetIdentity = ''; let renderedProvider = null; let footerObserver = null;
   const refresh = el('button', 'quota-refresh', '刷新额度'); refresh.type = 'button';
-  panel.append(sourceField, sourceNote, content, resets, refresh); root.append(button, panel); root.hidden = true;
+  panel.append(sourceField, sourceNote, meter, content, resets, refresh); root.append(button, panel); root.hidden = true;
+  function fitPanel() {
+    const footerTop = root.parentElement?.getBoundingClientRect?.().top;
+    const sidebarTop = documentRef.getElementById?.('sidebar')?.getBoundingClientRect?.().top || 0;
+    if (Number.isFinite(footerTop)) panel.setAttribute('style', `max-height: ${Math.max(0, Math.floor(footerTop - sidebarTop - 8))}px`);
+  }
   function close() { panel.hidden = true; button.setAttribute('aria-expanded', 'false'); confirmation = null; resets.replaceChildren(); }
   const toggle = () => { if (!panel.hidden) { close(); return; } panel.hidden = false; button.setAttribute('aria-expanded', 'true'); if (lastRender) render(lastRender); if (lastRender?.provider === 'antigravity') onRefresh?.(); };
   const outside = (event) => { if (!root.contains?.(event.target)) close(); };
@@ -111,9 +117,10 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     sourceNote.textContent = provider === 'antigravity'
       ? '收到新的 Antigravity 额度回调后自动刷新。可在终端运行 /usage 获取新额度。'
       : '读取本机所选 CLI 当前登录账户的订阅额度。';
-    label.textContent = name;
+    label.textContent = name + ' · ' + (snapshot?.plan || '订阅额度');
     const windows = snapshot?.status === 'available' ? snapshot.windows || [] : [];
     const groups = quotaRingGroups(windows, { includeScoped: provider === 'antigravity' });
+    const summaryGroups = groups.filter(group => provider !== 'antigravity' || group.id !== '第三方');
     const selected = groups.flatMap(group => group.windows);
     const stale = !!snapshot?.stale || !!error;
     root.classList.toggle('quota-stale', stale);
@@ -156,7 +163,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
         if (window) groupDescriptions.push(`${window.label || '额度'}剩余 ${remaining}%`
           + (expected === null ? '' : ` · 均匀使用应已用 ${Math.round(100 - expected)}%`) + ` · ${resetText(window)}`);
       });
-      descriptions.push(...groupDescriptions);
+      if (summaryGroups.includes(group)) descriptions.push(...groupDescriptions);
       const groupNode = el('span', 'quota-ring-group');
       groupNode.title = [group.label, ...groupDescriptions].filter(Boolean).join('\n');
       groupNode.append(chart);
@@ -165,9 +172,26 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     });
     meter.replaceChildren(...meters);
     let message = error || snapshot?.message || (loading ? '正在查询订阅额度' : '暂无额度数据');
+    const summaryMessage = !stale && groups.length > 0 && !summaryGroups.length
+      ? '暂无主要模型额度，点击查看详情' : message;
+    const bars = summaryGroups.flatMap(group => group.windows.map(window => {
+      const remaining = remainingPercent(window);
+      const row = el('span', 'quota-summary-row');
+      const caption = el('span', 'quota-summary-caption');
+      const period = [group.label, window.label || '额度'].filter(Boolean).join(' · ');
+      caption.append(el('span', '', period), el('span', '', `剩余 ${remaining}%`));
+      const track = el('span', 'quota-summary-track');
+      const fill = el('span', 'quota-summary-fill');
+      fill.setAttribute('style', `width: ${remaining}%`);
+      track.append(fill); row.append(caption, track);
+      return row;
+    }));
+    if (!bars.length) bars.push(el('span', 'quota-summary-message', summaryMessage));
+    else if (stale) bars.push(el('span', 'quota-summary-message', '上次读取 · ' + message));
+    summary.replaceChildren(...bars);
     if (stale) descriptions.push(message || '显示上次读取的额度');
     const tooltip = [name + ' 订阅额度', ...descriptions];
-    if (!selected.length) tooltip.push(message);
+    if (!summaryGroups.length) tooltip.push(summaryMessage);
     button.title = tooltip.join('\n'); button.setAttribute('aria-label', tooltip.join('，'));
     const title = el('div', 'quota-details-title', name + (snapshot?.plan ? ' · ' + snapshot.plan : '') + ' 订阅额度');
     const rows = windows.map(w => {
@@ -183,6 +207,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     content.replaceChildren(title, ...rows);
     refresh.disabled = loading || (provider === 'codex' && (input.resetLoading || input.resetUsing)); refresh.textContent = loading || input.resetLoading ? '查询中…' : provider === 'antigravity' ? '读取终端额度' : '刷新额度';
     renderResets(input);
+    fitPanel();
   }
   function renderResets(input) {
     resets.replaceChildren();
@@ -255,6 +280,12 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     button.addEventListener('click', toggle); refresh.addEventListener('click', refreshClick);
     sourceSelect.addEventListener('change', sourceChange);
     documentRef.addEventListener?.('pointerdown', outside); documentRef.addEventListener?.('keydown', escape);
+    documentRef.defaultView?.addEventListener?.('resize', fitPanel);
+    const ResizeObserverCtor = documentRef.defaultView?.ResizeObserver;
+    if (ResizeObserverCtor && root.parentElement) {
+      footerObserver = new ResizeObserverCtor(fitPanel);
+      footerObserver.observe(root.parentElement);
+    }
     if (lastRender) render(lastRender);
   }
   function stop() {
@@ -263,6 +294,8 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     button.removeEventListener?.('click', toggle); refresh.removeEventListener?.('click', refreshClick);
     sourceSelect.removeEventListener?.('change', sourceChange);
     documentRef.removeEventListener?.('pointerdown', outside); documentRef.removeEventListener?.('keydown', escape);
+    documentRef.defaultView?.removeEventListener?.('resize', fitPanel);
+    footerObserver?.disconnect(); footerObserver = null;
   }
   return { render, close, start, stop };
 }

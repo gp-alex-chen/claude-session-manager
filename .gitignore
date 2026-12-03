@@ -20,6 +20,8 @@ open-sessions.json
 settings.json
 projects.json
 preferences.json
+reviews.json
+review-runtime/
 notification.json
 last-session.json
 codex-native-tools.json

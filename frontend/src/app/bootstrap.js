@@ -14,6 +14,8 @@ import { createWorkspaceController } from '../workspace/controller.js';
 import { createQuotaController } from '../quota/controller.js';
 import { createQuotaView } from '../quota/view.js';
 import { createCompletionController } from '../notifications/controller.js';
+import { createReviewController } from '../reviews/controller.js';
+import { createReviewDeletionController } from '../reviews/deletion.js';
 
 const REQUIRED_IDS = [
   'terminal', 'status-bar', 'status-message', 'project-bar', 'btn-add-project',
@@ -85,7 +87,15 @@ export function createApplication(deps) {
   let usageController;
   let usageView;
   let quotaController;
+  const reviewController = createReviewController({state, backend, documentRef, el, setStatus,
+    workspaceRoot: nodes.app,
+    onStarted: rec => sessionController.openReviewSession(rec),
+    onChange: () => sessionController?.refreshSessionVisibility?.()});
+  const reviewDeletionController = createReviewDeletionController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
+    onDeleted: result => sessionController?.forgetDeletedReview?.(result),
+    onChange: async () => {await reviewController.load();await sessionController?.loadSessions?.({quiet:true});}});
   workspaceController = createWorkspaceController({ state, nodes, storage: preferences, documentRef,
+    classifyAgent: id => agentController?.classifyAgent(id) || 'idle',
     onResize: () => paneController?.resizeVisible?.() });
   agentController = createAgent({
     state,
@@ -98,7 +108,12 @@ export function createApplication(deps) {
     refreshFoldState: () => sessionController?.refreshFoldState(),
     onAgents: (list) => sessionController?.handleAgentIdentities?.(list),
     onTaskCompleted: completionController.complete,
-    onUnreadChange: completionController.sync,
+    onUnreadChange: () => {
+      completionController.sync();
+      sessionController?.refreshFoldState();
+      workspaceController.refreshContext();
+      paneController?.view?.updateStatuses?.(state, id => agentController.classifyAgent?.(id) || 'idle');
+    },
   });
   const terminalController = createTerminal({
     state,
@@ -163,6 +178,7 @@ export function createApplication(deps) {
       quotaController?.sync();
     },
     onChange: () => {
+      paneController?.view?.updateStatuses?.(state, id => agentController.classifyAgent?.(id) || 'idle');
       usageView?.render(state);
       void usageController?.refreshVisible?.({ force: false });
       workspaceController.refreshContext();
@@ -219,12 +235,14 @@ export function createApplication(deps) {
       SetProjectFavorite: backend.SetProjectFavorite,
       ChooseProjectDir: backend.ChooseProjectDir,
       AddProject: backend.AddProject,
+      DeleteProject: backend.DeleteProject,
     },
     terminalController,
     paneController,
     agentController,
     listRoot: nodes['session-list'],
     filterRoot: nodes['provider-filters'],
+    historyNotice: documentRef.getElementById('history-notice'),
     storageRef: preferences,
     addProjectButton: nodes['btn-add-project'],
     hiddenPanel: nodes['hidden-panel'],
@@ -244,10 +262,14 @@ export function createApplication(deps) {
     setStatus,
     onProjects: usageController.prefetchProjects,
     onVisibilityChange: workspaceController.refreshContext,
+    onReview: reviewController.open,
+    onDeleteReview: reviewDeletionController.open,
+    loadReviews: reviewController.load,
     onPair: (pendingItem) => {
       completionController.activate(pendingItem.token);
       usageController.refreshToken?.(pendingItem.token, { force: true });
       quotaController.sync();
+      if (state.reviewSessions.some(rec => rec.runtimeToken === pendingItem.token)) void reviewController.load();
     },
   });
   const updateController = createUpdate({
@@ -275,6 +297,7 @@ export function createApplication(deps) {
     onNotificationSaved: () => completionController.sync(true),
     themes,
     settingsButton: nodes['btn-settings'],
+    themeButton: documentRef.getElementById('btn-theme-toggle'),
     settingsMenu: nodes['settings-menu'],
     settingsDialog: nodes['settings-dialog'],
     settingsClose: nodes['settings-close'],
@@ -302,7 +325,7 @@ export function createApplication(deps) {
 
   const controllers = { agent: agentController, terminal: terminalController, panes: paneController, session: sessionController,
     settings: settingsController, update: updateController, usage: usageController, workspace: workspaceController, quota: quotaController,
-    completion: completionController };
+    completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController };
   const subscriptions = [];
   let resizeHandler = null;
   let started = false;
@@ -387,6 +410,8 @@ export function createApplication(deps) {
       else runtime.EventsOff?.(name);
     }
     settingsController.stop();
+    reviewController.stop();
+    reviewDeletionController.stop();
     completionController.stop();
     quotaController.stop();
     workspaceController.stop();

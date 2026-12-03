@@ -49,7 +49,7 @@ function fixture() {
   const button = root.children[0];
   const panel = root.children[1];
   const allCharts = node => [...(node.tag === 'svg' ? [node] : []), ...node.children.flatMap(allCharts)];
-  const charts = () => allCharts(button);
+  const charts = () => allCharts(panel);
   const chart = () => charts()[0];
   const byClass = name => chart().children.filter(node => node.getAttribute('class') === name);
   return { root, documentRef, view, button, panel, timers, intervals, chart, charts, byClass, sources, uses,
@@ -136,7 +136,7 @@ test('invalid or expired windows and unavailable snapshots show no reference', (
     assert.equal(f.timers.size, 0);
   }
   f.view.render({ provider: 'codex', snapshot: null, loading: true });
-  assert.match(textOf(f.button), /…/);
+  assert.match(textOf(f.button), /正在查询订阅额度/);
   assert.equal(f.byClass('quota-pace-marker').length, 0);
   f.view.stop();
 });
@@ -222,6 +222,35 @@ test('quota popup exposes persistent source selector independent of refresh and 
 
 const findNodes = (node, name) => [ ...(node.className === name ? [node] : []), ...node.children.flatMap(child => findNodes(child, name)) ];
 
+test('footer bars show independent remaining windows while rich charts stay in details', () => {
+  const f = fixture();
+  f.view.render(input([windowAt(300, 0.5, 32), windowAt(10080, 0.6, 18)]));
+  assert.equal(findNodes(f.button, 'quota-summary-row').length, 2);
+  assert.deepEqual(findNodes(f.button, 'quota-summary-fill').map(n => n.getAttribute('style')), ['width: 68%', 'width: 82%']);
+  assert.match(textOf(f.button), /5 小时.*剩余 68%.*周.*剩余 82%/);
+  assert.equal(f.charts().length, 1);
+  assert.equal(findNodes(f.button, 'quota-meter').length, 0);
+  f.view.render({ provider: 'codex', snapshot: null, loading: true });
+  assert.equal(findNodes(f.button, 'quota-summary-fill').length, 0);
+  assert.match(textOf(f.button), /正在查询/);
+  f.view.render({ provider: 'codex', snapshot: { status: 'available', stale: true, windows: [windowAt(300, 0.5, 32)] }, error: '读取失败' });
+  assert.match(textOf(f.button), /上次读取.*读取失败/);
+});
+
+test('quota popup is constrained to the space above the taller sidebar footer', () => {
+  const f = fixture();
+  f.root.parentElement = { getBoundingClientRect: () => ({ top: 400 }) };
+  f.documentRef.getElementById = id => id === 'sidebar' ? { getBoundingClientRect: () => ({ top: 0 }) } : null;
+  f.view.start();
+  f.view.render(input([windowAt(300, 0.5)]));
+  f.button.dispatch('click');
+  assert.equal(f.panel.getAttribute('style'), 'max-height: 392px');
+  f.documentRef.getElementById = id => id === 'sidebar' ? { getBoundingClientRect: () => ({ top: 20 }) } : null;
+  f.view.render(input([windowAt(300, 0.5)]));
+  assert.equal(f.panel.getAttribute('style'), 'max-height: 372px');
+  f.view.stop();
+});
+
 test('Antigravity renders two adaptive double rings and removes absent groups and layers', () => {
   const f = fixture(); f.view.start();
   const windows = [
@@ -239,8 +268,11 @@ test('Antigravity renders two adaptive double rings and removes absent groups an
     assert.deepEqual(chart.children.filter(n => n.getAttribute('class') === 'quota-track').map(n => n.getAttribute('r')), ['25', '20']);
     assert.equal(chart.children.filter(n => n.getAttribute('class') === 'quota-pace-marker').length, 2);
   }
-  assert.match(textOf(f.button), /Gemini/); assert.match(textOf(f.button), /第三方/);
-  assert.match(textOf(f.button), /80%/); assert.match(textOf(f.button), /100%/); assert.match(textOf(f.button), /0%/);
+  assert.match(textOf(f.button), /Gemini/); assert.doesNotMatch(textOf(f.button), /第三方/);
+  assert.doesNotMatch(f.button.getAttribute('aria-label'), /第三方/);
+  assert.equal(findNodes(f.button, 'quota-summary-row').length, 2);
+  assert.match(textOf(f.button), /80%/); assert.match(textOf(f.button), /100%/);
+  assert.match(textOf(f.panel), /第三方/); assert.match(textOf(f.panel), /0%/);
   assert.equal(findNodes(f.panel, 'quota-bucket-select').length, 0);
   assert.match(textOf(f.panel), /最近.*终端回调/);
   assert.doesNotMatch(textOf(f.panel), /当前登录账户/);
@@ -254,6 +286,22 @@ test('Antigravity renders two adaptive double rings and removes absent groups an
   f.button.dispatch('click');
   assert.equal(f.refreshes(), 1, 'opening the popup reads the latest local callback');
   assert.equal(findNodes(f.panel, 'quota-credit-view').length, 0);
+  f.view.stop();
+});
+
+test('third-party-only Antigravity quota stays available in details without footer bars', () => {
+  const f = fixture(); f.view.start();
+  f.view.render({ provider: 'antigravity', snapshot: { status: 'available', windows: [
+    { ...windowAt(300, 0.5, 90), id: '3p-5h', scope: '第三方', label: '第三方 · 5 小时' },
+  ] } });
+  assert.equal(f.root.hidden, false);
+  assert.equal(findNodes(f.button, 'quota-summary-row').length, 0);
+  assert.match(textOf(f.button), /暂无主要模型额度.*详情/);
+  assert.doesNotMatch(textOf(f.button), /第三方|10%/);
+  f.button.dispatch('click');
+  assert.equal(f.panel.hidden, false);
+  assert.match(textOf(f.panel), /第三方.*10%/);
+  assert.equal(f.charts().length, 1);
   f.view.stop();
 });
 

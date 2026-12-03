@@ -19,6 +19,8 @@ export function createAppState() {
     panes: createPanes(),
     focusedPaneId: 'pane-0',
     pendingNew: [],
+    reviewSessions: [],
+    reviewDeletions: [],
     realToNew: new Map(),
     newToReal: new Map(),
     sessionDirs: new Map(),

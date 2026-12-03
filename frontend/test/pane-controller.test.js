@@ -160,6 +160,17 @@ function paneDrag(fixture, source = 'pane-0') {
   return { icon, event, dataTransfer };
 }
 
+test('divider drag uses content size after the approved terminal card inset', () => {
+  const f = makeFixture();
+  f.documentRef.defaultView = { getComputedStyle: () => ({ paddingLeft: '14px', paddingRight: '14px', paddingTop: '14px', paddingBottom: '14px' }) };
+  f.controller.setLayout('split-cols-2');
+  const divider = f.controller.view.divider('vertical');
+  divider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 50, currentTarget: divider });
+  f.documentRef.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 62.8 });
+  assert.ok(Math.abs(parseFloat(f.terminalRoot.style.getPropertyValue('--terminal-split-columns-first')) - 0.7) < 1e-9);
+  f.documentRef.dispatchEvent({ type: 'pointerup', pointerId: 1 });
+});
+
 test('dragging the provider icon swaps occupied panes and focuses the moved session', () => {
   const fixture = makeFixture();
   fixture.controller.setLayout('split-cols-2');
@@ -404,7 +415,7 @@ test('pane headers use provider, session, usage, and clear slots without a curre
 
   assert.deepEqual(firstHeader.children.map((child) => child.className), [
     'terminal-pane-provider',
-    'terminal-pane-session',
+    'terminal-pane-identity',
     'terminal-pane-usage-summary',
     'terminal-pane-clear',
   ]);
@@ -440,6 +451,25 @@ test('pane product icon follows the assigned terminal and clearing preserves the
   surface.clear.click();
   assert.equal(f.state.terminals.has('b'),true);
   assert.equal(surface.providerIcon.hidden,true);
+});
+
+test('pane footer follows actual waiting state and keeps CLI approval in the terminal', () => {
+  const f = makeFixture();
+  f.controller.showSession('a', { paneId: 'pane-0' });
+  f.state.runningAgents.set('a', { waitingFor: 'approval' });
+  f.controller.view.updateStatuses(f.state, () => 'blocked');
+  const footer = f.controller.view.paneRoot('pane-0').children[3];
+  assert.equal(footer.className, 'terminal-pane-footer');
+  assert.equal(footer.children[0].textContent, '待审批');
+  assert.equal(footer.children[1].textContent, '在 CLI 中处理审批');
+  f.controller.view.updateStatuses(f.state, () => 'working');
+  assert.equal(footer.children[0].textContent, '执行中');
+  f.state.terminals.get('a').exited = true;
+  f.controller.view.updateStatuses(f.state, () => 'blocked');
+  assert.equal(footer.children[0].textContent, '会话已退出');
+  assert.doesNotMatch(footer.children[1].textContent, /CLI/);
+  f.controller.clearPane('pane-0');
+  assert.equal(footer.hidden, true);
 });
 
 test('pane mutations notify the usage surface after DOM state is synchronized', () => {
@@ -719,5 +749,5 @@ test('an exited assigned session keeps its pane label and disabled selector opti
   const selected = selector.children.find((option) => option.value === 'a');
   assert.equal(selector.value, 'a');
   assert.equal(selected.disabled, true);
-  assert.equal(selected.textContent, 'Claude · 未指定项目 · Session a（已退出）');
+  assert.equal(selected.textContent, 'Session a（已退出） · Claude · 未指定项目');
 });

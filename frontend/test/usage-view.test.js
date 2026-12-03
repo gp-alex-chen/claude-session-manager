@@ -110,6 +110,7 @@ test('per-pane view renders each session usage independently', () => {
   });
 
   assert.equal(fixture.surfaces[0].usageSummary.children[0].textContent, '100');
+  assert.ok(fixture.surfaces[0].usageSummary.children.some(child => child.textContent === '会话累计'));
   assert.equal(fixture.surfaces[1].usageSummary.children[0].textContent, '8');
   assert.match(fixture.surfaces[0].usageSummary.getAttribute('aria-label'), /窗格 1：会话累计 100 Token/);
   assert.match(fixture.surfaces[1].usageSummary.getAttribute('aria-label'), /窗格 2：会话累计 8 Token/);

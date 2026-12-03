@@ -58,10 +58,10 @@ test('sidebar drag clamps dimensions and persists once when the owning pointer r
   const writes=[];
   const f=fixture({getItem:()=>null,setItem:(k,v)=>writes.push([k,v])});
   const divider=f.nodes['sidebar-divider'];
-  assert.equal(divider.attributes.get('aria-valuenow'),'280');
+  assert.equal(divider.attributes.get('aria-valuenow'),'242');
   divider.emit('pointerdown',{button:0,pointerId:7,clientX:280});
   f.documentRef.emit('pointermove',{pointerId:8,clientX:900});
-  assert.equal(f.nodes.app.styles.get('--sidebar-width'),'280px');
+  assert.equal(f.nodes.app.styles.get('--sidebar-width'),'242px');
   f.documentRef.emit('pointermove',{pointerId:7,clientX:900});
   assert.equal(f.nodes.app.styles.get('--sidebar-width'),'360px');
   assert.deepEqual(writes,[]);
@@ -83,7 +83,7 @@ test('toolbar follows focused session paths and counts only live terminals', () 
   f.state.activeToken='two';f.controller.refreshContext();
   assert.equal(f.nodes['workspace-project'].textContent,'beta');
   assert.equal(f.nodes['workspace-directory'].textContent,'C:/work/beta');
-  assert.equal(f.nodes['workspace-summary'].textContent,'2 个会话已打开');
+  assert.equal(f.nodes['workspace-summary'].textContent,'全部项目 · 2 已打开');
 });
 
 test('success timeout cannot clear a later warning and stop releases timers and drag listeners', () => {

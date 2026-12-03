@@ -151,3 +151,11 @@ test('unread marks stop a rotating icon and clearing unread restores the current
   assert.match(f.badge.innerHTML, /<svg/);
   assert.ok(f.badge.classList.contains('working'));
 });
+
+test('ordinary session end does not describe its unread marker as successful completion', () => {
+  const f = fixture('claude');
+  f.controller.markEnded('session', 'Title', false);
+  f.timeouts.at(-1)();
+  assert.match(f.badge.title, /未读动态/);
+  assert.doesNotMatch(f.badge.attributes.get('aria-label'), /已完成/);
+});

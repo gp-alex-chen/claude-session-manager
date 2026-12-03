@@ -232,7 +232,12 @@ export function createPaneController(deps) {
     if (event.button !== undefined && event.button !== 0) return;
 
     const rect = terminalRoot.getBoundingClientRect?.();
-    const dimension = axis === 'vertical' ? rect?.width : rect?.height;
+    const style = documentRef.defaultView?.getComputedStyle?.(terminalRoot);
+    const padding = (value) => Number.parseFloat(value) || 0;
+    const inset = axis === 'vertical'
+      ? padding(style?.paddingLeft) + padding(style?.paddingRight)
+      : padding(style?.paddingTop) + padding(style?.paddingBottom);
+    const dimension = (axis === 'vertical' ? rect?.width : rect?.height) - inset;
     const point = axis === 'vertical' ? event.clientX : event.clientY;
     if (!Number.isFinite(dimension) || dimension <= SPLIT_DIVIDER_TRACK_SIZE
       || !Number.isFinite(point)) return;

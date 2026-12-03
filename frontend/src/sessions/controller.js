@@ -1,7 +1,9 @@
 import { leafOf } from '../utils.js';
 import { listSig, pairPendingSessions, terminalForSession } from './pairing.js';
-import { dirIdentity, renderHiddenSessions, renderSessionList, updateProjectUsageLabels } from './view.js';
+import { dirIdentity, renderHiddenSessions, renderSessionList, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
+import { projectNavigationStats } from './presentation.js';
 import { renderProviderBadge } from './provider-icons.js';
+import { reviewHierarchy, retainReviewParents } from '../reviews/hierarchy.js';
 
 export function createSessionController(deps) {
   const {
@@ -12,6 +14,7 @@ export function createSessionController(deps) {
     agentController,
     listRoot,
     filterRoot = null,
+    historyNotice = null,
     storageRef = null,
     addProjectButton = null,
     hiddenPanel,
@@ -30,6 +33,9 @@ export function createSessionController(deps) {
     el,
     setStatus,
     onPair,
+    onReview,
+    onDeleteReview,
+    loadReviews,
     onProjects,
     onVisibilityChange,
     setIntervalFn = setInterval,
@@ -64,9 +70,68 @@ export function createSessionController(deps) {
   const archiveByProvider = new Map();
   let lastArchiveSignature = '';
   const nativeSessions = new Map();
+  const deletedReviewTargets = new Set();
   const antigravityAliases = new Map();
   let latestAgentIdentities = [];
   let identitiesEnabled = true;
+  let historyLoading = false;
+  let historyWarnings = [];
+  let navigationEmpty = false;
+  let emptySignature = '';
+  const historyMessage = historyNotice ? el('p', 'history-message') : null;
+  const historyRetry = historyNotice ? el('button', 'history-retry', '重试历史加载') : null;
+  if (historyNotice) {
+    historyNotice.hidden = true;
+    historyMessage.setAttribute('role', 'status');
+    historyRetry.type = 'button';
+    historyNotice.append(historyMessage, historyRetry);
+    historyRetry.addEventListener('click', async () => {
+      if (historyLoading) return;
+      try {
+        if (await loadSessions({ quiet: true }) === true) setStatus('历史已刷新', 'ok');
+      } catch { /* The local notice retains the failure. */ }
+    });
+  }
+
+  function renderHistoryNotice() {
+    if (historyNotice) {
+      historyNotice.hidden = !historyWarnings.length;
+      historyMessage.textContent = historyWarnings.length
+        ? '历史暂未完整载入，已打开的终端可继续使用。' + historyWarnings.join('；') : '';
+      historyRetry.disabled = historyLoading;
+      historyRetry.textContent = historyLoading ? '正在刷新…' : '重试历史加载';
+    }
+    if (navigationEmpty || !listRoot.children.length) renderEmptyNavigation();
+    refreshFoldState();
+  }
+
+  function renderEmptyNavigation() {
+    const needsImport = !state.projects.length && !searchQuery && !openedOnly;
+    const message = needsImport ? '导入文件夹以开始'
+      : searchQuery ? '没有匹配的项目或会话' : openedOnly ? '尚无已打开的会话'
+      : historyWarnings.length ? '暂时无法读取完整历史'
+        : historyLoading && !sessionsLoaded ? '正在读取会话…' : '添加项目或新建会话以开始';
+    const hint = needsImport ? '选择项目文件夹后，只显示该目录的会话。'
+      : searchQuery ? '调整搜索词或来源筛选后重试。'
+      : openedOnly ? '关闭“已打开”筛选可浏览历史。'
+        : historyWarnings.length ? '可在上方重试；历史暂不可用不代表没有会话。'
+          : historyLoading && !sessionsLoaded ? '各来源会陆续显示，工作区仍可使用。' : '添加工作目录后，从项目行的 + 选择 Agent。';
+    const canAdd = !searchQuery && !openedOnly && (needsImport || ((!historyLoading || sessionsLoaded) && !historyWarnings.length)) && Boolean(addProjectButton);
+    const signature = [message, hint, canAdd].join('|');
+    if (navigationEmpty && emptySignature === signature && listRoot.children.length) return;
+    emptySignature = signature;
+    listRoot.innerHTML = '';
+    navigationEmpty = true;
+    const empty = el('div', 'session-list-empty', message);
+    empty.appendChild(el('p', 'session-list-hint', hint));
+    if (canAdd) {
+      const add = el('button', 'empty-add-project', '导入文件夹');
+      add.type = 'button';
+      add.addEventListener('click', () => addProjectButton.click());
+      empty.appendChild(add);
+    }
+    listRoot.appendChild(empty);
+  }
 
   function providerForID(id) {
     return state.sessionProviders.get(id) || 'claude';
@@ -87,10 +152,15 @@ export function createSessionController(deps) {
     return [...ids].sort();
   }
 
+  function importedDirectories() {
+    return new Set(state.projects.map(dirIdentity).filter(Boolean));
+  }
+
   function visibleHistory(list) {
-    return list.filter((item) => state.selectedProviders.has(item.provider || 'claude')
-      || restoringIDs.has(item.id)
-      || Boolean(terminalForSession(state, item.id)));
+    const imported = importedDirectories();
+    return list.filter((item) => (imported.has(dirIdentity(item.dir)) || restoringIDs.has(item.id) || isOpened(item))
+      && (state.selectedProviders.has(item.provider || 'claude')
+        || restoringIDs.has(item.id) || Boolean(terminalForSession(state, item.id))));
   }
 
   function renderProviderFilters() {
@@ -148,6 +218,7 @@ export function createSessionController(deps) {
       const token = state.realToNew.get(item.dataset.id) || item.dataset.id;
       const ownsToken = !state.newToReal.has(token) || state.newToReal.get(token) === item.dataset.id;
       item.classList.toggle('active', ownsToken && token === state.activeToken);
+      item.setAttribute('aria-current', String(ownsToken && token === state.activeToken));
     }
   }
 
@@ -176,16 +247,25 @@ export function createSessionController(deps) {
   }
 
   function refreshFoldState() {
-    for (const item of listRoot.querySelectorAll('.group .session-item')) {
+    const rows = [...listRoot.querySelectorAll('.group .session-item')];
+    for (const item of rows) {
       const id = item.dataset.id;
       const dir = dirIdentity(item.dataset.dir);
       const kind = agentController.classifyAgent(id);
       const hidden = !searchQuery && !openedOnly && state.collapsedDirs.has(dir) && (state.eyeGlobalOff || kind === 'idle');
       item.classList.toggle('fold-hidden', hidden);
     }
+    const parents = new Set(rows.filter(item => item.dataset.reviewParentId && !item.classList.contains('fold-hidden'))
+      .map(item => item.dataset.reviewParentId));
+    for (const item of rows) if (parents.has(item.dataset.id)) item.classList.remove('fold-hidden');
+    updateNavigationPresentation({ listRoot, state, agentController,
+      projectStats: projectNavigationStats(navigationSessions(), state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
+      historyIncomplete: Boolean(historyWarnings.length) });
   }
 
   async function openFromList(sessionInfo, options = {}) {
+    if (deletedReviewTargets.has(sessionInfo.id)) {setStatus('该审核会话已原生删除', 'warn');return false;}
+    if (sessionInfo.deletionPending) {onDeleteReview?.(sessionInfo);return false;}
     sessionInfo = withAntigravityAlias(sessionInfo);
     const token = state.realToNew.get(sessionInfo.id) || sessionInfo.id;
     const currentID = state.newToReal.get(token);
@@ -342,6 +422,8 @@ export function createSessionController(deps) {
       if (info?.provider === 'antigravity' && terminal && !terminal.exited && !state.closedTokens.has(token)) {
         const pending = state.pendingNew.find(item => item.token === token && item.provider === 'antigravity');
         const renameID = info.identityConfirmed && id?.startsWith('antigravity:') ? id : '';
+        const review = state.reviewSessions?.find(rec => rec.runtimeToken === token && !rec.childId);
+        if (review && renameID) { review.childId = renameID; changed = true; }
         if (pending && (pending.renameID || '') !== renameID) {
           pending.renameID = renameID;
           changed = true;
@@ -413,6 +495,8 @@ export function createSessionController(deps) {
       state.sessionDirs.set(id, dir);
       state.sessionProviders.set(id, 'codex');
       nativeSessions.set(token, { id, dir, name, provider: 'codex', time: '已打开' });
+      const review = state.reviewSessions?.find(rec => rec.runtimeToken === token && !rec.childId);
+      if (review) review.childId = id;
       changed = true;
       onPair?.({ token, dir, provider: 'codex' }, id, nativeSessions.get(token));
     }
@@ -492,7 +576,7 @@ export function createSessionController(deps) {
 
   function replaceProviderRows(cache, rows, succeededProviders) {
     for (const id of succeededProviders) {
-      const incoming = rows.filter(row => (row.provider || 'claude') === id);
+      const incoming = rows.filter(row => (row.provider || 'claude') === id && !deletedReviewTargets.has(row.id));
       if (id === 'antigravity') {
         for (const row of incoming) if (row.alias) antigravityAliases.set(row.id, row.alias);
       }
@@ -513,7 +597,7 @@ export function createSessionController(deps) {
   async function commitHistory(result, request, selection, isCurrent = () => true) {
     if (!isCurrent() || request !== requestGeneration || selection !== filterGeneration) return false;
     if (result.succeededProviders.includes('claude')) {
-      await pairNewSessions(result.sessions.filter((item) => (item.provider || 'claude') === 'claude'));
+      await pairNewSessions(result.sessions.filter((item) => (item.provider || 'claude') === 'claude' && !deletedReviewTargets.has(item.id)));
     }
     if (!isCurrent() || request !== requestGeneration || selection !== filterGeneration) return false;
     replaceProviderRows(historyByProvider, result.sessions, result.succeededProviders);
@@ -527,11 +611,19 @@ export function createSessionController(deps) {
     const archiveRequest = ++hiddenRequestGeneration;
     const selection = filterGeneration;
     const current = () => isCurrent() && request === requestGeneration && selection === filterGeneration;
+    historyLoading = true;
+    renderHistoryNotice();
+    const warnings = [];
     let result = null;
     let needsLegacyArchive = false;
     try {
       result = await readHistory(historyProviders(), restoreBatches, async partial => {
         if (!isCurrent()) return;
+        if (current() && partial.warnings?.length) {
+          warnings.push(...partial.warnings);
+          historyWarnings = [...warnings];
+          renderHistoryNotice();
+        }
         if (await commitHistory(partial, request, selection, isCurrent) && current()) {
           const list = cachedProviderRows(historyByProvider);
           sessionsLoaded = true;
@@ -553,11 +645,17 @@ export function createSessionController(deps) {
       });
       if (!isCurrent()) return { status: null, result: null };
       if (!current()) return { status: null, result };
+      historyLoading = false;
+      historyWarnings = result.warnings || [];
+      renderHistoryNotice();
       if (needsLegacyArchive && archiveRequest === hiddenRequestGeneration) void refreshHidden(true);
       return { status: !result.warnings?.length, result };
     } catch (error) {
       if (!isCurrent()) return { status: null, result: null };
       if (request !== requestGeneration || selection !== filterGeneration) return { status: null, result };
+      historyLoading = false;
+      historyWarnings = [String(error)];
+      renderHistoryNotice();
       if (quiet) throw error;
       setStatus('加载会话失败: ' + error, 'warn');
       return { status: false, result };
@@ -565,6 +663,9 @@ export function createSessionController(deps) {
   }
 
   async function loadSessions(options) {
+    const lifecycle = adoptionGeneration;
+    if (loadReviews) await loadReviews();
+    if (lifecycle !== adoptionGeneration) return null;
     return (await loadHistorySnapshot(options)).status;
   }
 
@@ -576,7 +677,7 @@ export function createSessionController(deps) {
   }
 
   function renderSessions(list) {
-    list = list.map(withAntigravityAlias);
+    list = list.filter(row => !deletedReviewTargets.has(row.id)).map(withAntigravityAlias);
     lastLoaded = list;
     lastListSignature = listSig(list);
     let antigravityTitleChanged = false;
@@ -604,7 +705,8 @@ export function createSessionController(deps) {
       if (syncAntigravityHistoryTitle(pending)) antigravityTitleChanged = true;
     }
     renderNavigation();
-    onProjects?.(visibleHistory(list));
+    const imported = importedDirectories();
+    onProjects?.(visibleHistory(list).filter(item => imported.has(dirIdentity(item.dir))));
     agentController.refreshAgents();
     paneController?.setSessionOptions?.(navigationSessions());
     if (antigravityTitleChanged) paneController?.refresh?.();
@@ -620,15 +722,17 @@ export function createSessionController(deps) {
     const native = [...nativeSessions.values()].filter(item => !historyIDs.has(item.id)).map(withAntigravityAlias);
     const temporarySessions = state.pendingNew
       .filter((item) => item.provider && item.provider !== 'claude')
+      .filter((item) => isOpened({ id: item.token, temporary: true }))
       .map((item) => ({ id: item.token, dir: item.dir, name: item.name, provider: item.provider,
         temporary: true, time: item.provider === 'antigravity' ? '退出时确认保存 · 下次启动恢复'
           : item.identityKnown ? '等待 Codex 保存会话 · 暂不恢复' : '正在建立 Codex 会话' }));
-    return [...visibleHistory(lastLoaded).filter(item => !pendingTokens.has(item.id) && !observedAntigravity.has(item.id)), ...native, ...temporarySessions];
+    return reviewHierarchy([...visibleHistory(lastLoaded).filter(item => !pendingTokens.has(item.id) && !observedAntigravity.has(item.id)), ...native, ...temporarySessions], state.reviewSessions, state, lastLoaded);
   }
 
   function isOpened(session) {
     const terminal = session.temporary ? state.terminals.get(session.id) : terminalForSession(state, session.id);
-    return Boolean(terminal && !terminal.exited);
+    const token = state.realToNew.get(session.id) || session.id;
+    return Boolean(terminal && !terminal.exited && !state.closedTokens.has(session.id) && !state.closedTokens.has(token));
   }
 
   function matchesSearch(session, query = searchQuery) {
@@ -637,12 +741,15 @@ export function createSessionController(deps) {
   }
 
   function renderNavigation() {
-    const visibleList = navigationSessions().filter(item => (!openedOnly || isOpened(item)) && matchesSearch(item));
+    navigationEmpty = false;
+    const snapshot = navigationSessions();
+    const projectStats = projectNavigationStats(snapshot, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) });
+    const visibleList = retainReviewParents(snapshot, snapshot.filter(item => (!openedOnly || isOpened(item)) && matchesSearch(item)));
     const projectDirs = state.projects.filter(dir => (!searchQuery || dir.toLocaleLowerCase().includes(searchQuery))
       && (!openedOnly || visibleList.some(item => dirIdentity(item.dir) === dirIdentity(dir))));
     if (!state.collapseAllDone && lastLoaded.length) {
       state.collapseAllDone = true;
-      for (const session of lastLoaded) state.collapsedDirs.add(dirIdentity(session.dir));
+      for (const session of snapshot) state.collapsedDirs.add(dirIdentity(session.dir));
     }
 
     renderSessionList({
@@ -667,13 +774,13 @@ export function createSessionController(deps) {
       onContextMenu: showContextMenu,
       favoriteProjects: state.projectFavorites,
       usageByProject: state.usageByProject,
+      projectStats,
     });
-    if (!listRoot.children.length) listRoot.appendChild(el('div', 'session-list-empty',
-      searchQuery ? '没有匹配的项目或会话' : openedOnly ? '尚无已打开的会话' : '添加项目或新建会话以开始'));
+    if (!listRoot.children.length) renderEmptyNavigation();
     if (openedButton) {
       openedButton.textContent = '已打开 ' + [...state.terminals.values()].filter(item => item && !item.exited).length;
       openedButton.setAttribute('aria-pressed', String(openedOnly));
-      openedButton.title = openedOnly ? '显示全部历史会话' : '只显示已打开的会话';
+      openedButton.title = openedOnly ? '显示已导入项目的历史会话' : '只显示已打开的会话';
     }
     refreshFoldState();
     agentController.renderUnreadMarks();
@@ -728,6 +835,24 @@ export function createSessionController(deps) {
     }
   }
 
+  function openReviewSession(rec) {
+    const token = rec.runtimeToken;
+    const label = '审核 · ' + (rec.parentName || '原会话');
+    state.reviewSessions = [...(state.reviewSessions || []).filter(v => v.id !== rec.id), rec];
+    state.sessionProviders.set(token, rec.provider);
+    state.sessionNames.set(token, label);
+    state.sessionDirs.set(token, rec.dir);
+    terminalController.openTab(token, label);
+    const terminal = state.terminals.get(token);
+    if (terminal) { terminal.dir = rec.dir; terminal.provider = rec.provider; }
+    if (rec.provider !== 'claude') state.pendingNew.push({token, dir: rec.dir, provider: rec.provider, name: label});
+    state.collapsedDirs.delete(dirIdentity(rec.dir));
+    if (rec.provider === 'codex') handleAgentIdentities(latestAgentIdentities);
+    renderNavigation();
+    paneController?.setSessionOptions?.(navigationSessions());
+    showTerminal(token);
+  }
+
   async function loadAgentProviders(isCurrent) {
     if (typeof backend.ListAgentProviders !== 'function') return;
     try {
@@ -754,20 +879,28 @@ export function createSessionController(deps) {
     contextMenu.style.display = 'block';
   }
 
-  async function loadProjects() {
+  async function loadProjects(isCurrent = () => true) {
     if (typeof backend?.ListProjects !== 'function') {
       state.projects = [];
       if (sessionsLoaded) renderSessions(lastLoaded);
+      else renderNavigation();
+      syncArchiveView();
       return true;
     }
     try {
       const projects = await backend.ListProjects();
+      if (!isCurrent()) return false;
       state.projects = Array.isArray(projects) ? projects : [];
       if (sessionsLoaded) renderSessions(lastLoaded);
+      else renderNavigation();
+      syncArchiveView();
       return true;
     } catch (error) {
+      if (!isCurrent()) return false;
       state.projects = [];
       if (sessionsLoaded) renderSessions(lastLoaded);
+      else renderNavigation();
+      syncArchiveView();
       setStatus('加载项目失败: ' + error, 'warn');
       return false;
     }
@@ -794,10 +927,13 @@ export function createSessionController(deps) {
 
   async function addProjectFromChooser() {
     if (typeof backend?.ChooseProjectDir !== 'function') return;
+    const lifecycle = adoptionGeneration;
     let dir;
     try {
       dir = await backend.ChooseProjectDir();
+      if (lifecycle !== adoptionGeneration) return;
     } catch (error) {
+      if (lifecycle !== adoptionGeneration) return;
       setStatus('选择项目目录失败: ' + error, 'warn');
       return;
     }
@@ -805,8 +941,15 @@ export function createSessionController(deps) {
     if (typeof backend?.AddProject !== 'function') return;
     try {
       await backend.AddProject(dir);
-      await loadProjects();
+      if (lifecycle !== adoptionGeneration) return;
+      if (await loadProjects(() => lifecycle === adoptionGeneration)) {
+        state.collapseAllDone = true;
+        state.collapsedDirs.delete(dirIdentity(dir));
+        renderNavigation();
+        setStatus('已导入文件夹: ' + leafOf(dir), 'ok');
+      }
     } catch (error) {
+      if (lifecycle !== adoptionGeneration) return;
       setStatus('添加项目失败: ' + error, 'warn');
     }
   }
@@ -815,6 +958,31 @@ export function createSessionController(deps) {
     if (addProjectBound || !addProjectButton || typeof addProjectButton.addEventListener !== 'function') return;
     addProjectBound = true;
     addProjectButton.addEventListener('click', addProjectFromChooser);
+  }
+
+  async function removeProject(target) {
+    const identity = dirIdentity(target.dir);
+    if (!importedDirectories().has(identity)) return false;
+    if (typeof backend.DeleteProject !== 'function') {
+      setStatus('移除项目功能不可用', 'warn');
+      return false;
+    }
+    const lifecycle = adoptionGeneration;
+    try {
+      await backend.DeleteProject(target.dir);
+      if (lifecycle !== adoptionGeneration) return false;
+      state.projects = state.projects.filter(dir => dirIdentity(dir) !== identity);
+      state.projectFavorites = state.projectFavorites.filter(dir => dirIdentity(dir) !== identity);
+      renderSessions(lastLoaded);
+      syncArchiveView();
+      const hasOpenSession = navigationSessions().some(item => dirIdentity(item.dir) === identity && isOpened(item));
+      setStatus('已移除项目: ' + leafOf(target.dir)
+        + (hasOpenSession ? '（文件和已打开会话保留）' : '（文件保留）'), 'ok');
+      return true;
+    } catch (error) {
+      if (lifecycle === adoptionGeneration) setStatus('移除项目失败: ' + error, 'warn');
+      return false;
+    }
   }
 
   function addContextItem(label, callback, danger) {
@@ -831,14 +999,19 @@ export function createSessionController(deps) {
     if (target.type === 'directory') {
       addContextItem(target.favorite ? '取消收藏' : '添加收藏', () => toggleProjectFavorite(target));
       addContextItem('打开文件夹', () => openFolder(target));
+      if (importedDirectories().has(dirIdentity(target.dir))) {
+        addContextItem('移除项目', () => removeProject(target), true);
+      }
     } else if (target.type === 'session') {
       const provider = state.agentProviders?.get(target.provider || 'claude');
+      if (target.reviewId && onDeleteReview) addContextItem('删除会话（Agent 原生）…', () => onDeleteReview(target), true);
+      if (!target.temporary && !target.reviewParentId && !target.reviewContext && onReview) addContextItem('审核…', () => onReview(target));
       if (target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target))) {
         hideContextMenu();
         return;
       }
-      if (provider?.hasLocalRename || provider?.hasRename !== false) addContextItem('重命名…', () => renameSession(target));
-      if (!target.temporary) addContextItem('归档（不再显示）', () => deleteSession(target), true);
+      if (!target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false)) addContextItem('重命名…', () => renameSession(target));
+      if (!target.temporary && !target.deletionPending) addContextItem('归档（不再显示）', () => deleteSession(target), true);
     }
     contextMenu.style.left = Math.min(x, windowRef.innerWidth - 160) + 'px';
     contextMenu.style.top = Math.min(y, windowRef.innerHeight - 140) + 'px';
@@ -952,6 +1125,23 @@ export function createSessionController(deps) {
     setStatus('已归档（不再显示）: ' + target.name, 'warn');
   }
 
+  function forgetDeletedReview({reviewId, targetId}) {
+    // A query started before native deletion can still return its old snapshot.
+    // Keep that confirmed target out of this renderer's caches and navigation.
+    deletedReviewTargets.add(targetId);
+    const token = state.realToNew.get(targetId) || targetId;
+    if (state.terminals.has(token) && (!state.newToReal.has(token) || state.newToReal.get(token) === targetId)) terminalController.disposeSession(token);
+    state.reviewSessions = (state.reviewSessions || []).filter(rec => rec.id !== reviewId);
+    state.reviewDeletions = (state.reviewDeletions || []).filter(op => op.reviewId !== reviewId);
+    lastLoaded = lastLoaded.filter(row => row.id !== targetId);
+    for (const cache of [historyByProvider, archiveByProvider]) for (const [provider,rows] of cache) cache.set(provider, rows.filter(row => row.id !== targetId));
+    for (const [runtime,row] of nativeSessions) if (row.id === targetId) nativeSessions.delete(runtime);
+    state.sessionNames.delete(targetId);state.sessionProviders.delete(targetId);state.sessionDirs.delete(targetId);state.unreadSessions.delete(targetId);
+    state.realToNew.delete(targetId);if (state.newToReal.get(token) === targetId) state.newToReal.delete(token);
+    state.closedTokens.add(targetId);
+    renderSessions(lastLoaded);syncArchiveView();
+  }
+
   async function refreshHidden(silent) {
     const generation = filterGeneration;
     const request = ++hiddenRequestGeneration;
@@ -977,7 +1167,9 @@ export function createSessionController(deps) {
   }
 
   function visibleArchivedSessions() {
-    return cachedProviderRows(archiveByProvider).filter(item => state.selectedProviders.has(item.provider || 'claude'));
+    const imported = importedDirectories();
+    return cachedProviderRows(archiveByProvider).filter(item => imported.has(dirIdentity(item.dir))
+      && state.selectedProviders.has(item.provider || 'claude'));
   }
 
   function syncArchiveView() {
@@ -1080,9 +1272,11 @@ export function createSessionController(deps) {
     try {
       await loadAgentProviders(isCurrent);
       if (!isCurrent()) return;
+      await loadReviews?.();
+      if (!isCurrent()) return;
       restoreProviderFilter();
       filterReady = true;
-      await loadProjects();
+      await loadProjects(isCurrent);
       if (!isCurrent()) return;
       await loadProjectFavorites();
       if (!isCurrent()) return;
@@ -1246,6 +1440,8 @@ export function createSessionController(deps) {
     renameSession,
     start,
     startNew,
+    openReviewSession,
+    forgetDeletedReview,
     chooseNewAgent,
     toggleProjectFavorite,
     stop,

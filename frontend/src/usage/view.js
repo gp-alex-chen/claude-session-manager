@@ -126,6 +126,7 @@ function renderSummary(documentRef, button, token, entry) {
     description = '当前会话暂无 Token 用量';
   }
   addText(documentRef, button, 'span', 'usage-pane-label', label);
+  if (token) addText(documentRef, button, 'span', 'usage-pane-scope', '会话累计');
   button.disabled = disabled;
   button.title = description;
   button.setAttribute?.('aria-busy', String(Boolean(entry?.loading)));

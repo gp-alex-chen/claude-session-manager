@@ -2,6 +2,7 @@ import { leafOf } from '../utils.js';
 import { formatProjectUsage, formatProjectUsageTitle } from '../usage/format.js';
 import { paintProviderStatusIcon, renderProviderBadge } from './provider-icons.js';
 import { beginReferenceDrag, endReferenceDrag } from './reference-drag.js';
+import { sessionPresentation, projectNavigationStats } from './presentation.js';
 
 export function dirIdentity(dir) {
   if (typeof dir !== 'string') return '';
@@ -80,6 +81,7 @@ export function renderSessionList({
   onContextMenu,
   usageByProject = new Map(),
   forceExpanded = false,
+  projectStats = projectNavigationStats(list, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
 }) {
   const groups = new Map();
   for (const session of list) {
@@ -139,6 +141,9 @@ export function renderSessionList({
     if (!forceExpanded && state.collapsedDirs.has(identity)) group.classList.add('collapsed');
     const head = el('div', 'group-head');
     head.dataset.dir = identity;
+    head.tabIndex = 0;
+    head.setAttribute('role', 'button');
+    head.setAttribute('aria-expanded', String(!group.classList.contains('collapsed')));
     const folder = el('span', 'folder-icon');
     folder.classList.toggle('favorite', isFavorite);
     folder.title = isFavorite ? '已收藏项目' : (isProject ? '项目文件夹' : '会话目录');
@@ -185,7 +190,10 @@ export function renderSessionList({
         type: 'directory', dir: startDir, favorite: isFavorite,
       });
     });
-    head.append(folder, name, usage, plus);
+    const count = el('span', 'group-count');
+    const navigation = projectStats.get(identity) || { total: 0, opened: 0, attention: 0, unread: 0 };
+    count.textContent = navigation.opened + '/' + navigation.total + ' 打开';
+    head.append(folder, name, count, usage, plus);
     group.appendChild(head);
 
     const body = el('div', 'group-body');
@@ -202,7 +210,54 @@ export function renderSessionList({
       }));
     }
     group.appendChild(body);
+    const attention = el('div', 'group-attention');
+    attention.textContent = [navigation.attention ? navigation.attention + ' 待处理' : '', navigation.unread ? navigation.unread + ' 未读' : ''].filter(Boolean).join(' · ');
+    attention.hidden = !group.classList.contains('collapsed') || (!navigation.attention && !navigation.unread);
+    group.appendChild(attention);
+    head.addEventListener('keydown', event => {
+      if (event.target !== head || !['Enter', ' '].includes(event.key)) return;
+      event.preventDefault();
+      onToggleGroup(identity, group, folder);
+    });
     listRoot.appendChild(group);
+  }
+  updateNavigationPresentation({ listRoot, state, agentController, projectStats });
+}
+
+export function updateNavigationPresentation({ listRoot, state, agentController, projectStats, historyIncomplete = false }) {
+  for (const item of listRoot.querySelectorAll('.session-item')) {
+    const info = sessionPresentation(state, item.dataset.id, agentController.classifyAgent(item.dataset.id));
+    const status = item.querySelector('.s-status');
+    if (status) { status.textContent = item.dataset.deletionPending === 'true' ? '删除待核验' : info.label; status.dataset.status = item.dataset.deletionPending === 'true' ? 'pending' : info.kind; }
+    const unread = item.querySelector('.s-unread');
+    if (unread) unread.hidden = !info.unread;
+    const time = item.querySelector('.s-time-value');
+    if (time) time.hidden = info.hideTime && item.dataset.temporary !== 'true';
+    item.classList.toggle('has-unread', info.unread);
+    const folded = item.classList.contains('fold-hidden');
+    item.tabIndex = folded ? -1 : 0;
+    item.inert = folded;
+    const close = item.querySelector('.s-close');
+    if (close) close.tabIndex = folded ? -1 : 0;
+    item.setAttribute('aria-hidden', String(folded));
+    item.setAttribute('aria-current', String(item.classList.contains('active')));
+  }
+  for (const head of listRoot.querySelectorAll('.group-head')) {
+    const group = head.parentNode;
+    const info = projectStats.get(dirIdentity(head.dataset.dir)) || { total: 0, opened: 0, attention: 0, unread: 0 };
+    const count = head.querySelector('.group-count');
+    if (count) {
+      count.textContent = historyIncomplete ? info.opened + ' 打开' : info.opened + '/' + info.total + ' 打开';
+      count.title = historyIncomplete ? '历史未完整载入；当前已打开 ' + info.opened + ' 个会话'
+        : '已打开 ' + info.opened + ' / 已知会话 ' + info.total + '（当前来源及保留的已打开会话，不含归档；不随搜索变化）';
+    }
+    const collapsed = group.classList.contains('collapsed');
+    head.setAttribute('aria-expanded', String(!collapsed));
+    const attention = group.querySelector('.group-attention');
+    if (attention) {
+      attention.textContent = [info.attention ? info.attention + ' 待处理' : '', info.unread ? info.unread + ' 未读' : ''].filter(Boolean).join(' · ');
+      attention.hidden = !collapsed || (!info.attention && !info.unread);
+    }
   }
 }
 
@@ -230,6 +285,15 @@ function renderSessionRow({
   const item = el('div', 'session-item');
   item.dataset.id = session.id;
   item.dataset.provider = session.provider || 'claude';
+  item.dataset.temporary = String(Boolean(session.temporary));
+  item.dataset.deletionPending = String(Boolean(session.deletionPending));
+  if (session.reviewParentId) {
+    item.classList.add('review-session');
+    item.dataset.reviewParentId = session.reviewParentId;
+  }
+  if (session.reviewContext) item.classList.add('review-context');
+  item.tabIndex = 0;
+  item.setAttribute('role', 'button');
   item.dataset.dir = dirIdentity(session.dir);
   item.title = session.name + '\n' + session.dir + '\n' + session.time;
   if (!forceVisible && state.collapsedDirs.has(dirIdentity(session.dir))
@@ -241,7 +305,7 @@ function renderSessionRow({
   const badge = el('span', 'badge idle', '●');
   badge.dataset.id = session.id;
   const provider = session.provider || 'claude';
-  item.draggable = provider === 'codex' && !session.temporary;
+  item.draggable = provider === 'codex' && !session.temporary && !session.deletionPending;
   if (item.draggable) {
     item.title += '\n拖到另一个 Codex 终端：引用此会话，允许读取并按指令发送消息';
     item.addEventListener('dragstart', event => beginReferenceDrag(session, event));
@@ -268,13 +332,34 @@ function renderSessionRow({
   });
   nameRow.appendChild(closeButton);
   item.appendChild(nameRow);
-  item.appendChild(el('div', 's-time', session.time));
-  item.addEventListener('click', () => onOpen(session));
+  const info = sessionPresentation(state, session.id, agentController.classifyAgent(session.id));
+  const metadata = el('div', 's-time');
+  const status = el('span', 's-status', info.label);
+  status.dataset.status = info.kind;
+  const unread = el('span', 's-unread', '未读');
+  unread.hidden = !info.unread;
+  unread.title = '有未读动态（任务完成或会话结束），点击查看';
+  const time = el('span', 's-time-value', session.time);
+  time.hidden = info.hideTime && !session.temporary;
+  time.title = session.temporary ? session.time : '历史最近活动：' + session.time;
+  metadata.append(el('span', 's-provider-name', providerName), status, unread, time);
+  if (session.reviewParentId) metadata.prepend?.(el('span', 's-review-tag', '审核'));
+  item.appendChild(metadata);
+  item.addEventListener('click', () => { if (!session.reviewContext) onOpen(session); });
+  item.addEventListener('keydown', event => {
+    if (event.target !== item || !['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    if (!session.reviewContext) onOpen(session);
+  });
   item.addEventListener('contextmenu', (event) => {
     event.preventDefault();
+    if (session.reviewContext) return;
     if (session.temporary && provider !== 'antigravity') return;
     onContextMenu(event.clientX, event.clientY, {
       type: 'session', id: session.id, dir: session.dir, name: session.name, provider,
+      ...(session.reviewParentId ? {reviewParentId: session.reviewParentId} : {}),
+      ...(session.reviewId ? {reviewId: session.reviewId} : {}),
+      ...(session.deletionPending ? {deletionPending: true} : {}),
       ...(session.temporary ? { temporary: true } : {}),
     });
   });

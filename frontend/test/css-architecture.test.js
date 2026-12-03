@@ -12,10 +12,10 @@ const splitBlock = (source, selector) => {
   return match ? match[1] : '';
 };
 
-test('account quota sits immediately after settings in the sidebar footer', () => {
+test('account quota sits above settings and archive in the sidebar footer', () => {
   const html = fs.readFileSync(path.join(sourceDir, 'index.html'), 'utf8');
   const footer = html.match(/<div id="sidebar-footer">([\s\S]*?)<\/aside>/)?.[1] || '';
-  assert.match(footer, /id="btn-settings"[^>]*>[\s\S]*?<\/button>\s*<div id="account-quota" hidden><\/div>/);
+  assert.match(footer, /id="account-quota" hidden><\/div>[\s\S]*?id="btn-settings"[\s\S]*?id="btn-hidden"/);
   assert.equal([...html.matchAll(/id="account-quota"/g)].length, 1);
   const toolbar = html.match(/<div id="workspace-toolbar">([\s\S]*?)<div id="terminal">/)?.[1] || '';
   assert.doesNotMatch(toolbar, /id="account-quota"/);
@@ -25,7 +25,7 @@ test('footer quota details open upwards from the sidebar left edge', () => {
   const footer = splitBlock(read('sidebar.css'), '#sidebar-footer');
   assert.match(footer, /position:\s*relative/);
   assert.match(footer, /flex:\s*0 0 auto/);
-  assert.match(footer, /flex-wrap:\s*wrap/);
+  assert.match(footer, /flex-direction:\s*column/);
   const quota = read('quota.css');
   assert.match(splitBlock(quota, '#account-quota'), /position:\s*static/);
   const details = splitBlock(quota, '\\.quota-details');
@@ -34,8 +34,9 @@ test('footer quota details open upwards from the sidebar left edge', () => {
   assert.doesNotMatch(details, /(?:^|;)\s*(?:top|right):/);
 });
 
-test('footer balances settings on the left with quota on the right', () => {
-  assert.match(splitBlock(read('quota.css'), '#account-quota'), /margin-left:\s*auto/);
+test('footer balances settings and archive below the full-width quota', () => {
+  assert.match(splitBlock(read('quota.css'), '#account-quota'), /width:\s*100%/);
+  assert.match(splitBlock(read('sidebar.css'), '\\.sidebar-footer-actions'), /justify-content:\s*space-between/);
   assert.match(splitBlock(read('sidebar.css'), '\\.update-notice'), /flex-basis:\s*100%/);
 });
 
@@ -137,7 +138,7 @@ test('terminal styles define adjustable pane geometries and divider tracks', () 
   assert.match(terminal, /terminal-pane-divider\.is-dragging::before/);
   assert.match(terminal, /--terminal-split-columns-first/);
   assert.match(terminal, /--terminal-split-rows-first/);
-  assert.match(terminal, /terminal-pane-slot[\s\S]*border:\s*1px solid transparent/);
+  assert.match(terminal, /terminal-pane-slot[\s\S]*border:\s*1px solid var\(--border\)/);
   assert.match(terminal, /terminal-pane-slot::after[\s\S]*z-index:\s*10/);
   assert.match(terminal, /terminal-pane-slot::after[\s\S]*pointer-events:\s*none/);
   assert.match(terminal, /terminal-pane-slot\.is-focused::after\s*\{\s*border-color:\s*var\(--accent\)/);
@@ -242,7 +243,7 @@ test('token usage surface owns accessible popover, compact groups, and responsiv
   const sidebar = read('sidebar.css');
   assert.match(terminal, /#status-message/);
   assert.match(terminal, /\.terminal-pane-usage-details[^{}]*\{[\s\S]*?transition:[^;]*180ms[^;]*cubic-bezier\(\.2,0,0,1\)/);
-  assert.match(terminal, /\.terminal-pane-usage-details[\s\S]*?max-height:\s*calc\(100% - 41px\)/);
+  assert.match(terminal, /\.terminal-pane-usage-details[\s\S]*?max-height:\s*calc\(100% - 65px\)/);
   assert.match(terminal, /terminal-pane-usage-summary[\s\S]*?border-radius:\s*var\(--radius-sm\)[\s\S]*?background:/);
   assert.match(terminal, /\.usage-hero-grid[\s\S]*?display:\s*grid/);
   assert.match(terminal, /\.usage-compare-table/);

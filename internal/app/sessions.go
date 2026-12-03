@@ -107,6 +107,10 @@ func (a *App) GetOpenSessionRefs() []OpenSessionRef {
 	}
 	out := []OpenSessionRef{}
 	for _, key := range keys {
+		if err := a.reviewDeletionError(key); err != nil {
+			a.log("暂不恢复: " + err.Error())
+			continue
+		}
 		ref, err := provider.DecodeKey(key)
 		if err == nil {
 			_, err = a.providers.Lookup(ref.Provider)

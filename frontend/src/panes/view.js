@@ -6,13 +6,14 @@ import {
 } from './presets.js';
 import { renderProviderBadge } from '../sessions/provider-icons.js';
 import { leafOf } from '../utils.js';
+import { sessionPresentation } from '../sessions/presentation.js';
 
 function sessionOptionLabel(option, fullPath = false) {
   if (!option.token) return option.label;
   const provider = option.provider || 'claude';
   const agent = provider[0].toUpperCase() + provider.slice(1);
   const project = option.dir ? (fullPath ? option.dir : leafOf(option.dir.replace(/[\\/]+$/, ''))) : '未指定项目';
-  return agent + ' · ' + project + ' · ' + option.label;
+  return option.label + ' · ' + agent + ' · ' + project;
 }
 
 function defaultElement(documentRef, tag, className, text) {
@@ -61,6 +62,12 @@ export function createPaneView(deps) {
     const providerIcon = el('span', 'terminal-pane-provider');
     providerIcon.setAttribute?.('aria-hidden', 'true');
     const selector = el('select', 'terminal-pane-session');
+    const identity = el('div', 'terminal-pane-identity');
+    const title = el('span', 'terminal-pane-title');
+    const context = el('span', 'terminal-pane-context');
+    title.setAttribute?.('aria-hidden', 'true');
+    context.setAttribute?.('aria-hidden', 'true');
+    identity.append(title, context, selector);
     selector.dataset.paneId = paneId;
     selector.setAttribute?.('aria-label', '终端窗格 ' + paneNumber + '会话');
     const usageSummary = el('button', 'terminal-pane-usage-summary', '用量 —');
@@ -79,11 +86,19 @@ export function createPaneView(deps) {
     clear.dataset.paneId = paneId;
     clear.title = '移出窗格并收缩布局（会话保持打开）';
     clear.setAttribute?.('aria-label', clear.title);
-    header.append(providerIcon, selector, usageSummary, clear);
+    header.append(providerIcon, identity, usageSummary, clear);
 
     const body = el('div', 'terminal-pane-body');
     body.dataset.paneId = paneId;
-    root.append(header, usageDetails, body);
+    const empty = el('div', 'terminal-pane-empty');
+    empty.append(el('strong', '', '终端工作区'), el('span', '', '选择左侧会话，或从项目行的 + 新建。'));
+    body.appendChild(empty);
+    const footer = el('footer', 'terminal-pane-footer');
+    const status = el('span', 'terminal-pane-status');
+    const note = el('span', 'terminal-pane-note');
+    footer.append(status, note);
+    setHidden(footer, true);
+    root.append(header, usageDetails, body, footer);
     terminalRoot.appendChild(root);
     panes.set(paneId, {
       id: paneId,
@@ -91,10 +106,16 @@ export function createPaneView(deps) {
       header,
       providerIcon,
       selector,
+      title,
+      context,
       usageSummary,
       usageDetails,
       clear,
       body,
+      empty,
+      footer,
+      status,
+      note,
     });
 
     body.addEventListener?.('click', () => onPaneFocus?.(paneId));
@@ -270,6 +291,11 @@ export function createPaneView(deps) {
       }
       pane.selector.value = paneStateItem.token || '';
       const selected = sessionOptions.find((item) => item.token === paneStateItem.token);
+      pane.title.textContent = selected?.label || '选择运行中的会话';
+      pane.context.textContent = selected ? sessionOptionLabel({ ...selected, label: '' }).replace(/^ · /, '') : '从左侧选择会话或通过项目 + 新建';
+      pane.context.title = selected?.dir || '';
+      setHidden(pane.empty, Boolean(paneStateItem.token));
+      setHidden(pane.footer, !paneStateItem.token);
       pane.providerIcon.draggable = Boolean(selected && !selected.disabled);
       pane.providerIcon.replaceChildren?.();
       setHidden(pane.providerIcon, !selected);
@@ -296,6 +322,22 @@ export function createPaneView(deps) {
       const focused = id === paneId;
       pane.root.classList?.toggle('is-focused', focused);
       pane.root.setAttribute?.('aria-label', '终端窗格 ' + (Number(id.slice(-1)) + 1) + (focused ? '（当前焦点）' : ''));
+    }
+  }
+
+  function updateStatuses(state, classify = () => 'idle') {
+    for (const pane of panes.values()) {
+      const token = pane.selector.value;
+      if (!token) continue;
+      const id = state.newToReal.get(token) || token;
+      const current = sessionPresentation(state, id, classify(id));
+      const terminal = state.terminals.get(token);
+      pane.status.textContent = terminal?.exited ? '会话已退出' : current.label;
+      pane.status.dataset.status = terminal?.exited ? 'idle' : current.kind;
+      pane.note.textContent = !terminal?.exited && current.kind === 'blocked'
+        ? current.label === '待审批' ? '在 CLI 中处理审批' : '在 CLI 中处理输入'
+        : terminal?.dir ? leafOf(terminal.dir.replace(/[\\/]+$/, '')) : '';
+      pane.note.title = terminal?.dir || '';
     }
   }
 
@@ -361,5 +403,6 @@ export function createPaneView(deps) {
     start,
     stop,
     updatePanes,
+    updateStatuses,
   };
 }

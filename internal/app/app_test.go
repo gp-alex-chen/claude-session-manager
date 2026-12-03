@@ -664,6 +664,8 @@ func TestSessionListLogsCatalogReadWarnings(t *testing.T) {
 func TestFrontendBindingMethodsRemainPresent(t *testing.T) {
 	typ := reflect.TypeOf(&App{})
 	want := []string{
+		"LoadReviewState", "ListReviewModels", "SaveReviewRule", "DeleteReviewRule", "StartReviewSession",
+		"GetReviewDeleteInfo", "DeleteNativeReview", "CheckReviewDeletion",
 		"CheckForUpdate", "UpdateToLatest", "RenameSession", "DeleteSession", "UnhideSession",
 		"GetOpenSessions", "GetShell", "ShellInstalled", "SetShell", "ListSessions", "ListHiddenSessions",
 		"StartSession", "StartNew", "AdoptSession", "TermWrite", "TermResize", "TermKill", "NotifyBeep", "DebugLog",

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"strings"
 )
 
 type antigravityRestoreSource interface {
@@ -24,6 +25,14 @@ func (a *App) antigravityRestoreReferences() map[string]string {
 	refs, err := source.RestoreReferences(context.Background())
 	if err != nil {
 		a.log("保存 Antigravity 恢复引用失败: " + err.Error())
+	}
+	for token, key := range refs {
+		if strings.HasPrefix(token, "new-antigravity-review-") {
+			if err := a.store.BindReviewRuntime(token, key); err != nil {
+				a.log("保存审核关联失败: " + err.Error())
+				delete(refs, token)
+			}
+		}
 	}
 	return refs
 }

@@ -1,0 +1,39 @@
+import { terminalForSession } from './pairing.js';
+
+// Presentation only: the agent controller remains the owner of classification.
+export function sessionPresentation(state, id, classification = 'idle') {
+  const terminal = terminalForSession(state, id);
+  const token = state.realToNew.get(id) || id;
+  const agent = state.runningAgents.get(id) || state.runningAgents.get(token);
+  const live = Boolean(terminal && !terminal.exited);
+  const kind = classification === 'idle' && live ? 'unknown-open' : classification;
+  const labels = {
+    working: '执行中', open: '等待输入', 'unknown-open': '状态未知',
+    failed: '任务失败', interrupted: '已中断', bg: '后台待命', idle: '未打开',
+  };
+  const label = kind === 'blocked'
+    ? agent?.waitingFor === 'userInput' ? '等待回答' : agent?.waitingFor === 'approval' ? '待审批' : '等待处理'
+    : labels[kind] || '状态未知';
+  return {
+    kind, label, unread: state.unreadSessions.has(id),
+    hideTime: ['working', 'open', 'unknown-open', 'blocked', 'bg'].includes(kind),
+  };
+}
+
+export function projectNavigationStats(list, state, { identify = dir => dir, classify = () => 'idle' } = {}) {
+  const stats = new Map();
+  const seen = new Set();
+  for (const session of list) {
+    if (seen.has(session.id)) continue;
+    seen.add(session.id);
+    const identity = identify(session.dir);
+    if (!stats.has(identity)) stats.set(identity, { total: 0, opened: 0, attention: 0, unread: 0 });
+    const row = stats.get(identity);
+    const terminal = terminalForSession(state, session.id);
+    row.total++;
+    if (terminal && !terminal.exited) row.opened++;
+    if (classify(session.id) === 'blocked') row.attention++;
+    if (state.unreadSessions.has(session.id)) row.unread++;
+  }
+  return stats;
+}

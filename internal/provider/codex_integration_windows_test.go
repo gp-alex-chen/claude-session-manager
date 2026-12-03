@@ -67,8 +67,8 @@ func codexIntegrationFixture(t *testing.T) (bin, home, project, id string, env [
 		t.Fatal(err)
 	}
 	cliVersion := strings.TrimPrefix(strings.TrimSpace(string(version)), "codex-cli ")
-	if cliVersion != "0.161.0" && cliVersion != "0.162.0" {
-		t.Skip("synthetic rollout fixture supports codex-cli 0.161.0/0.162.0; actual " + strings.TrimSpace(string(version)))
+	if cliVersion != "0.161.0" && cliVersion != "0.162.0" && cliVersion != "0.166.0" {
+		t.Skip("synthetic rollout fixture supports codex-cli 0.161.0/0.162.0/0.166.0; actual " + strings.TrimSpace(string(version)))
 	}
 	root := t.TempDir()
 	home, project = filepath.Join(root, "home"), filepath.Join(root, "project")

@@ -34,24 +34,34 @@ type ptyRef struct {
 	pty           Pty
 	closed        bool
 	resourceClose func()
+	closeErr      error
 }
 
 func (r *ptyRef) Close() {
+	_ = r.closeWithError()
+}
+
+func (r *ptyRef) closeWithError() error {
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.Lock()
 	if r.closed || r.pty == nil {
+		err := r.closeErr
 		r.mu.Unlock()
-		return
+		return err
 	}
 	r.closed = true
 	p := r.pty
 	cleanup := r.resourceClose
 	r.mu.Unlock()
-	_ = p.Close()
+	err := p.Close()
 	if cleanup != nil {
 		cleanup()
 	}
+	r.mu.Lock()
+	r.closeErr = err
+	r.mu.Unlock()
+	return err
 }
 
 func (r *ptyRef) Closed() bool {
@@ -331,6 +341,18 @@ func (m *Manager) BindCodexSession(token, key string) error {
 		}
 	}
 	return m.bindIdentity(token, key, true)
+}
+
+// Only the app's exact native-history check may confirm a preallocated Claude
+// review ID. An allocated UUID alone must not enter the restore manifest.
+func (m *Manager) ConfirmClaudeSession(token string) error {
+	if strings.Contains(token, ":") || strings.HasPrefix(token, "new-") {
+		return errors.New("invalid Claude review token")
+	}
+	if err := session.ValidateID(token); err != nil {
+		return err
+	}
+	return m.bindIdentity(token, token, false)
 }
 
 // An explicit empty binding suppresses even a restored codex:<old-id> token

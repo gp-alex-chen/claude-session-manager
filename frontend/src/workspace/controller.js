@@ -1,16 +1,17 @@
 import { leafOf } from '../utils.js';
+import { terminalForSession } from '../sessions/pairing.js';
 
 const WIDTH_KEY = 'sidebar-width';
 const COLLAPSED_KEY = 'sidebar-collapsed';
 export function sidebarWidth(value) {
   const number = Number(value);
   return Number.isFinite(number) && value !== null && value !== ''
-    ? Math.round(Math.max(220, Math.min(360, number))) : 280;
+    ? Math.round(Math.max(220, Math.min(360, number))) : 242;
 }
 
 export function createWorkspaceController({ state, nodes, storage, documentRef,
-  onResize, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout }) {
-  let width = 280;
+  onResize, classifyAgent = () => 'idle', setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout }) {
+  let width = 242;
   let collapsed = false;
   let started = false;
   let drag = null;
@@ -41,7 +42,18 @@ export function createWorkspaceController({ state, nodes, storage, documentRef,
     nodes['workspace-directory'].textContent = dir;
     nodes['workspace-directory'].title = dir;
     const opened = [...state.terminals.values()].filter((item) => item && !item.exited).length;
-    nodes['workspace-summary'].textContent = opened + ' 个会话已打开';
+    const waiting = new Set();
+    for (const [id, agent] of state.runningAgents) {
+      const terminal = terminalForSession(state, id);
+      const token = agent.runtimeToken || state.realToNew.get(id) || id;
+      if (state.closedTokens.has(id) || state.closedTokens.has(token) || terminal?.exited || (agent.runtimeToken && !terminal)) continue;
+      if (classifyAgent(id) === 'blocked') waiting.add(token);
+    }
+    const summary = ['全部项目 · ' + opened + ' 已打开'];
+    if (waiting.size) summary.push(waiting.size + ' 待处理');
+    if (state.unreadSessions.size) summary.push(state.unreadSessions.size + ' 未读动态');
+    nodes['workspace-summary'].textContent = summary.join(' · ');
+    nodes['workspace-summary'].title = '全部项目中仍存活的终端，以及当前待处理和未读动态；不随导航筛选变化';
   }
 
   function setWidth(value, persist = true) {

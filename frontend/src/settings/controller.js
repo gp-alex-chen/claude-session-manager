@@ -14,6 +14,7 @@ export function createSettingsController(deps) {
     terminalController,
     themes,
     settingsButton,
+    themeButton,
     settingsMenu,
     settingsDialog,
     settingsClose,
@@ -54,6 +55,11 @@ export function createSettingsController(deps) {
     state.uiTheme = theme;
     documentRef.documentElement.dataset.theme = theme;
     writeStorage('ui-theme', theme);
+    if (themeButton) {
+      themeButton.title = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
+      themeButton.setAttribute('aria-label', themeButton.title);
+      themeButton.setAttribute('aria-pressed', String(theme === 'dark'));
+    }
   }
 
   function setCategory(category) {
@@ -274,10 +280,13 @@ export function createSettingsController(deps) {
     if (generation !== buildGeneration) return;
   }
 
+  const toggleTheme = () => { applyUiTheme(state.uiTheme === 'dark' ? 'light' : 'dark'); if (isOpen()) build(); };
+
   function start() {
     if (started) return;
     started = true;
     settingsButton.addEventListener('click', onSettingsClick);
+    themeButton?.addEventListener('click', toggleTheme);
     settingsMenu.addEventListener('click', onOverlayClick);
     settingsDialog.addEventListener('click', onDialogClick);
     settingsClose?.addEventListener('click', close);
@@ -297,6 +306,7 @@ export function createSettingsController(deps) {
     if (!started) return;
     started = false;
     settingsButton.removeEventListener?.('click', onSettingsClick);
+    themeButton?.removeEventListener?.('click', toggleTheme);
     settingsMenu.removeEventListener?.('click', onOverlayClick);
     settingsDialog.removeEventListener?.('click', onDialogClick);
     settingsClose?.removeEventListener?.('click', close);
