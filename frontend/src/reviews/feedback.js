@@ -2,7 +2,7 @@ const DEFAULT_INSTRUCTION = '请读取这份审核报告，并在当前会话反
 
 export function createReviewFeedbackController({backend, documentRef, el, setStatus, workspaceRoot, onOpenParent, onFocusParent, onFileFeedback, setIntervalFn = setInterval, clearIntervalFn = clearInterval}) {
   let overlay, dialog, body, reportPreview, meta, reportLocation, message, history, send, closeButton, refreshButton, parentButton;
-  let target = null, view = null, generation = 0, busy = false, loading = false, timer = null, previousFocus;
+  let target = null, view = null, generation = 0, busy = false, loading = null, timer = null, previousFocus;
 
   function button(text, cls, action) {
     const node = el('button', cls, text);node.type = 'button';node.addEventListener('click', action);return node;
@@ -43,10 +43,11 @@ export function createReviewFeedbackController({backend, documentRef, el, setSta
   }
   function update() {
     if (!overlay) return;
-    send.disabled = busy || loading || !view?.report;
+    const readingReport = loading === 'report';
+    send.disabled = busy || readingReport || !view?.report;
     send.textContent = busy ? '正在准备…' : view?.canSendFile && onFileFeedback ? body.value.trim() ? '回传报告与意见…' : '回传审核报告…' : view?.canAutoSend ? '确认发送给原会话' : '保存反馈（待发送）';
-    closeButton.disabled = busy;refreshButton.disabled = busy || loading;parentButton.disabled = busy || !view;
-    body.disabled = busy || loading;
+    closeButton.disabled = busy;refreshButton.disabled = busy || readingReport;parentButton.disabled = busy || !view;
+    body.disabled = busy || readingReport;
   }
   function renderHistory() {
     history.innerHTML = '';
@@ -66,37 +67,43 @@ export function createReviewFeedbackController({backend, documentRef, el, setSta
   }
   async function load(capture = false, keepBody = false) {
     if(!target || (busy && !keepBody)) return;
-    const selected = target, request = ++generation;loading = true;update();
+    const selected = target, request = ++generation;
+    loading = keepBody ? 'status' : 'report';update();
     try {
       const capturedReport = capture ? await backend.CaptureReviewReport(selected.reviewId) : null;
       let result = await backend.GetReviewFeedbackView(selected.reviewId);
       if(request !== generation || target !== selected || overlay.hidden) return;
       if(!result?.review || !Array.isArray(result.feedback)) throw Error('审核结果格式无效');
+      const updateMessage = !keepBody || !view || (!view.report && result.report);
       const pinnedReport = keepBody ? view?.report : null;
       view = capturedReport || pinnedReport ? {...result, report:capturedReport || pinnedReport} : result;
       reportPreview.textContent = view.report?.body || '尚无已保存的审核报告。';
       meta.textContent = '原会话 · ' + result.review.parentName + (view.report ? ' · 报告 ' + view.report.hash.slice(0,8) : ' · 暂无报告');
       meta.title = result.reportPath || result.review.dir;
       reportLocation.textContent = result.reportPath ? '原始报告位置：' + result.reportPath : '';
-      message.textContent = result.canSendFile ? '留空只回传审核报告；填写后会附上补充意见。最终确认后发送到已打开的原会话。' : result.capabilityNote || '';
+      if (updateMessage) {
+        message.textContent = result.canSendFile ? '留空只回传审核报告；填写后会附上补充意见。最终确认后发送到已打开的原会话。' : result.capabilityNote || '';
+      }
       renderHistory();
       if(!result.report && !capture && !keepBody) {
-        try {if(request === generation && target === selected) {loading = false;return load(true);}}
+        try {if(request === generation && target === selected) {loading = null;return load(true);}}
         catch(error) {if(request === generation) message.textContent = '尚无已保存的报告。可在审核结束后点击“读取最新报告”。';}
       }
-    } catch(error) {if(request === generation && !overlay.hidden) message.textContent = '读取失败：' + error;}
-    finally {if(request === generation) {loading = false;update();}}
+    } catch(error) {
+      if(request === generation && !overlay.hidden && (!keepBody || !view)) message.textContent = '读取失败：' + error;
+    }
+    finally {if(request === generation) {loading = null;update();}}
   }
   async function queue() {
     if(send.disabled || busy || !view?.report) return;
-    const selected = target, reportID = view.report.id;
+    const selected = target, reviewed = view, reportID = reviewed.report.id;
     busy = true;update();
     try {
-      if (view.canSendFile && onFileFeedback) {
+      if (reviewed.canSendFile && onFileFeedback) {
         const hasOpinions = Boolean(body.value.trim());
         const file = await backend.SaveReviewFeedbackFile({reviewId:selected.reviewId,reportId:reportID,body:body.value,instruction:''});
         if (target !== selected || overlay.hidden) return;
-        const rec = view.review;
+        const rec = reviewed.review;
         const session = {id:rec.parentId,name:rec.parentName,dir:rec.dir,provider:rec.parentId.startsWith('codex:')?'codex':'antigravity'};
         busy = false;close();
         const message = hasOpinions ? '补充意见已保存，尚未投递。' : '审核报告已准备，尚未投递。';
@@ -105,11 +112,11 @@ export function createReviewFeedbackController({backend, documentRef, el, setSta
         catch (error) {setStatus('文件已准备于 ' + file.path + '，尚未投递；打开发送面板失败：' + error, 'warn');}
         return;
       }
-      const result = await backend.QueueReviewFeedback({reviewId:selected.reviewId, reportId:reportID, body:view.report.body, instruction:body.value.trim() || DEFAULT_INSTRUCTION});
+      const result = await backend.QueueReviewFeedback({reviewId:selected.reviewId, reportId:reportID, body:reviewed.report.body, instruction:body.value.trim() || DEFAULT_INSTRUCTION});
       if(target !== selected || overlay.hidden) return;
       message.textContent = result.message || '反馈已保存';
-      if(view.canAutoSend && result.stage === 'queued') {
-        const rec = view.review;
+      if(reviewed.canAutoSend && result.stage === 'queued') {
+        const rec = reviewed.review;
         // Focus is presentation-only. Automatic native restoration belongs
         // exclusively to the backend's verified, one-shot dispatcher.
         onFocusParent?.(rec.parentId);
@@ -138,7 +145,7 @@ export function createReviewFeedbackController({backend, documentRef, el, setSta
   }
   function close() {
     if(busy || !overlay) return;
-    generation++;overlay.hidden = true;target = null;loading = false;
+    generation++;overlay.hidden = true;target = null;loading = null;
     if(timer !== null) {clearIntervalFn(timer);timer = null;}
     if(workspaceRoot) workspaceRoot.inert = false;
     previousFocus?.focus?.();

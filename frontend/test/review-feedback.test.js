@@ -124,3 +124,52 @@ test('idempotent accepted and unknown responses never reopen the parent or claim
     assert.match(f.statuses.at(-1)[0],stage==='accepted'?/已被原会话接收/:/不会自动发送|不会自动重发/);f.controller.stop();
   }
 });
+
+test('a pending status poll keeps the opinion field focused and lets the user prepare the pinned report', async () => {
+  const saved = [], handoff = [];
+  const f = fixture({
+    SaveReviewFeedbackFile: async request => {
+      saved.push(request);
+      return {path: 'project/report.md', hash: 'report-hash'};
+    },
+  }, {onFileFeedback: async value => handoff.push(value)});
+  const original = f.backend.GetReviewFeedbackView;
+  f.backend.GetReviewFeedbackView = async id => ({...await original(id), canSendFile: true});
+  await f.controller.open({reviewId: 'review'});
+  const body = f.q('#review-feedback-body');
+  const send = f.q('#review-feedback-send');
+  assert.equal(f.documentRef.activeElement, body);
+  body.value = '请核对本轮修复';
+  const pending = Promise.withResolvers();
+  f.backend.GetReviewFeedbackView = () => pending.promise;
+  const polling = f.tick();
+  f.setReport({id: 'report-2', body: 'new version', hash: '87654321'});
+  try {
+    assert.equal(body.disabled, false);
+    assert.equal(f.documentRef.activeElement, body);
+    assert.equal(send.disabled, false);
+    await send.click();
+  } finally {
+    pending.resolve({...await original('review'), canSendFile: true});
+    await polling;
+  }
+  assert.deepEqual(saved, [{reviewId: 'review', reportId: 'report-1', body: '请核对本轮修复', instruction: ''}]);
+  assert.equal(handoff.length, 1);
+});
+
+test('status refreshes keep the report-version error visible until the user reloads the report', async () => {
+  const f = fixture({
+    SaveReviewFeedbackFile: async () => {throw Error('审核报告文件已变化，请点击“读取最新报告”后再回传');},
+  }, {onFileFeedback: () => assert.fail('the stale report must not reach confirmation')});
+  const original = f.backend.GetReviewFeedbackView;
+  f.backend.GetReviewFeedbackView = async id => ({...await original(id), canSendFile: true});
+  await f.controller.open({reviewId: 'review'});
+  await f.q('#review-feedback-send').click();
+  const message = f.q('.review-feedback-dialog').children.find(node => node.textContent.includes('审核报告文件已变化'));
+  assert.ok(message);
+  await f.tick();
+  assert.match(message.textContent, /请点击“读取最新报告”后再回传/);
+  await f.q('#review-feedback-refresh').click();
+  assert.match(message.textContent, /留空只回传审核报告/);
+  f.controller.stop();
+});
