@@ -5,6 +5,9 @@ import { join } from 'node:path';
 const options = {
   entryPoints: ['src/native/claude-rename.js'],
   bundle: true, platform: 'node', format: 'cjs', target: 'node18', minify: true,
+  // Escape SDK template strings without changing their values, keeping the
+  // generated embedded helper free of incidental trailing whitespace.
+  supported: { 'template-literal': false },
   outfile: '../internal/provider/claude_rename_helper.cjs',
   define: { 'import.meta.url': '__helperModuleURL' },
   // The SDK initializes createRequire even for its offline mutation API.

@@ -233,6 +233,8 @@ function makeFixture(options = {}) {
     setStatus: (message, kind) => statuses.push({ message, kind }),
     onProjects: (list) => projectCalls.push(list),
     loadReviews: options.loadReviews,
+    onReview: options.onReview,
+    onFileInstruction: options.onFileInstruction,
     onDeleteReview: options.onDeleteReview,
     setIntervalFn: (callback, delay) => {
       const timer = { callback, delay };
@@ -1447,6 +1449,22 @@ test('project plus offers registered agents and routes Codex to its backend', as
   assert.deepEqual(menu.children.map((node) => node.textContent), ['新建 Claude 会话', '新建 Codex 会话']);
   await menu.children[1].click();
   assert.deepEqual(calls, [['codex', 'C:/work']]);
+});
+
+test('opened Codex and AG session menus keep review actions without a standalone file sender', async () => {
+  for (const provider of ['codex', 'antigravity']) {
+    const reviews=[];
+    const f=makeFixture({onReview:target=>reviews.push(target.id),onFileInstruction:()=>assert.fail('standalone sender must not open')});
+    const target={...session(provider+':existing'),provider};
+    f.state.projects=['work'];f.state.selectedProviders.add(provider);
+    f.state.terminals.set(target.id,{token:target.id,provider,exited:false});
+    f.controller.renderSessions([target]);
+    const row=f.listRoot.children[0].children[1].children[0];
+    row.listeners.get('contextmenu')({clientX:12,clientY:34,preventDefault(){}});
+    const menu=f.documentRef.body.children.find(node=>node.id==='ctx-menu');
+    assert.deepEqual(menu.children.map(node=>node.textContent),['审核…','重命名…','归档（不再显示）']);
+    await menu.children[0].click();assert.deepEqual(reviews,[target.id]);
+  }
 });
 
 test('session rows keep their custom context menu and prevent the native menu', () => {

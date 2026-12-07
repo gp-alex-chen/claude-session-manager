@@ -16,6 +16,8 @@ import { createQuotaView } from '../quota/view.js';
 import { createCompletionController } from '../notifications/controller.js';
 import { createReviewController } from '../reviews/controller.js';
 import { createReviewDeletionController } from '../reviews/deletion.js';
+import { createReviewFeedbackController } from '../reviews/feedback.js';
+import { createFileInstructionController } from '../sessions/file-instructions.js';
 
 const REQUIRED_IDS = [
   'terminal', 'status-bar', 'status-message', 'project-bar', 'btn-add-project',
@@ -90,10 +92,24 @@ export function createApplication(deps) {
   const reviewController = createReviewController({state, backend, documentRef, el, setStatus,
     workspaceRoot: nodes.app,
     onStarted: rec => sessionController.openReviewSession(rec),
+    onResumeReview: session => sessionController.openFromList(session, {show: false, focus: false}),
+    onContinueReview: (session, preset) => fileInstructionController.open(session, preset),
     onChange: () => sessionController?.refreshSessionVisibility?.()});
   const reviewDeletionController = createReviewDeletionController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     onDeleted: result => sessionController?.forgetDeletedReview?.(result),
     onChange: async () => {await reviewController.load();await sessionController?.loadSessions?.({quiet:true});}});
+  const reviewFeedbackController = createReviewFeedbackController({backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
+    onFileFeedback: ({session,file,instruction,message}) => fileInstructionController.open(session,{file,instruction,message}),
+    onFocusParent: id => {const token=state.realToNew.get(id)||id;if(state.terminals.has(token)&&!state.terminals.get(token).exited)paneController?.showSession(token);},
+    onOpenParent: session => sessionController.openFromList(session)});
+  const fileInstructionController = createFileInstructionController({backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
+    writeClipboard: text => runtime.ClipboardSetText(text),
+    onFocusTarget: (id, runtimeToken) => {
+      const token = runtimeToken || state.realToNew.get(id) || id;
+      const terminal = state.terminals.get(token);
+      if (terminal && !terminal.exited && !state.closedTokens.has(token)
+        && (!state.newToReal.has(token) || state.newToReal.get(token) === id)) paneController?.showSession(token);
+    }});
   workspaceController = createWorkspaceController({ state, nodes, storage: preferences, documentRef,
     classifyAgent: id => agentController?.classifyAgent(id) || 'idle',
     onResize: () => paneController?.resizeVisible?.() });
@@ -106,7 +122,10 @@ export function createApplication(deps) {
     listRoot: nodes['session-list'],
     documentRef,
     refreshFoldState: () => sessionController?.refreshFoldState(),
-    onAgents: (list) => sessionController?.handleAgentIdentities?.(list),
+    onAgents: (list) => {
+      sessionController?.handleAgentIdentities?.(list);
+      reviewController.refreshReuse();
+    },
     onTaskCompleted: completionController.complete,
     onUnreadChange: () => {
       completionController.sync();
@@ -146,6 +165,7 @@ export function createApplication(deps) {
     onExit: (token) => {
       completionController.sync();
       sessionController?.handleTerminalExit(token);
+      reviewController.refreshReuse();
       paneController?.handleTerminalExit(token);
       sessionController?.refreshSessionVisibility?.();
       workspaceController.refreshContext();
@@ -263,6 +283,7 @@ export function createApplication(deps) {
     onProjects: usageController.prefetchProjects,
     onVisibilityChange: workspaceController.refreshContext,
     onReview: reviewController.open,
+    onReviewFeedback: reviewFeedbackController.open,
     onDeleteReview: reviewDeletionController.open,
     loadReviews: reviewController.load,
     onPair: (pendingItem) => {
@@ -325,7 +346,7 @@ export function createApplication(deps) {
 
   const controllers = { agent: agentController, terminal: terminalController, panes: paneController, session: sessionController,
     settings: settingsController, update: updateController, usage: usageController, workspace: workspaceController, quota: quotaController,
-    completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController };
+    completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController, reviewFeedback: reviewFeedbackController, fileInstruction: fileInstructionController };
   const subscriptions = [];
   let resizeHandler = null;
   let started = false;
@@ -412,6 +433,8 @@ export function createApplication(deps) {
     settingsController.stop();
     reviewController.stop();
     reviewDeletionController.stop();
+    reviewFeedbackController.stop();
+    fileInstructionController.stop();
     completionController.stop();
     quotaController.stop();
     workspaceController.stop();

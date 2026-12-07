@@ -34,6 +34,7 @@ export function createSessionController(deps) {
     setStatus,
     onPair,
     onReview,
+    onReviewFeedback,
     onDeleteReview,
     loadReviews,
     onProjects,
@@ -1004,13 +1005,15 @@ export function createSessionController(deps) {
       }
     } else if (target.type === 'session') {
       const provider = state.agentProviders?.get(target.provider || 'claude');
-      if (target.reviewId && onDeleteReview) addContextItem('删除会话（Agent 原生）…', () => onDeleteReview(target), true);
+      if (target.reviewId && !target.deletionPending && onReviewFeedback) addContextItem('审核结果与反馈…', () => onReviewFeedback(target));
+      if (target.reviewId && !target.temporary && onDeleteReview) addContextItem('删除会话（Agent 原生）…', () => onDeleteReview(target), true);
       if (!target.temporary && !target.reviewParentId && !target.reviewContext && onReview) addContextItem('审核…', () => onReview(target));
-      if (target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target))) {
+      const restrictedTemporary = target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target));
+      if (restrictedTemporary && !target.reviewId) {
         hideContextMenu();
         return;
       }
-      if (!target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false)) addContextItem('重命名…', () => renameSession(target));
+      if (!restrictedTemporary && !target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false)) addContextItem('重命名…', () => renameSession(target));
       if (!target.temporary && !target.deletionPending) addContextItem('归档（不再显示）', () => deleteSession(target), true);
     }
     contextMenu.style.left = Math.min(x, windowRef.innerWidth - 160) + 'px';

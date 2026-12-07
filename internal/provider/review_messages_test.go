@@ -1,0 +1,116 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+)
+
+func TestReviewMessagePersistsBeforeNativeWriteAndReturnsReceipt(t *testing.T) {
+	p, _, target := referenceFixture(t)
+	relay, native := testRelay(t)
+	dialRelay(t, relay)
+	target.relay = relay
+	journal := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		receipt, err := p.SendReviewMessage(context.Background(), target.id, target.dir, "approved report", func() error { close(journal); return nil })
+		if err == nil && receipt.TurnID != "review-turn" {
+			err = errors.New("wrong receipt")
+		}
+		done <- err
+	}()
+	request := <-native.requests
+	select {
+	case <-journal:
+	default:
+		t.Fatal("native mutation preceded durable claim")
+	}
+	var body map[string]json.RawMessage
+	json.Unmarshal([]byte(request), &body)
+	go native.output.Write([]byte(`{"id":` + string(body["id"]) + `,"result":{"turn":{"id":"review-turn"}}}` + "\n"))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewMessageNeverClaimsBusyChangedAmbiguousOrDisconnectedTarget(t *testing.T) {
+	for _, scenario := range []string{"working", "blocked", "unknown", "directory", "pending", "duplicate", "disconnected"} {
+		t.Run(scenario, func(t *testing.T) {
+			p, _, target := referenceFixture(t)
+			dir := target.dir
+			switch scenario {
+			case "working", "blocked", "unknown":
+				target.state = scenario
+			case "directory":
+				dir += "-other"
+			case "pending":
+				target.client([]byte(`{"id":41,"method":"thread/resume","params":{"threadId":"` + target.id + `"}}`))
+			case "duplicate":
+				other := p.observe("duplicate", dir)
+				other.id, other.active, other.connected = target.id, true, true
+			case "disconnected":
+				target.connected = false
+			}
+			claimed := false
+			if _, err := p.SendReviewMessage(context.Background(), telemetryID, dir, "report", func() error { claimed = true; return nil }); err == nil || claimed {
+				t.Fatalf("scenario=%s claim=%v err=%v", scenario, claimed, err)
+			}
+		})
+	}
+}
+
+func TestReviewMessageJournalFailureWritesNothing(t *testing.T) {
+	p, _, target := referenceFixture(t)
+	relay, native := testRelay(t)
+	dialRelay(t, relay)
+	target.relay = relay
+	if _, err := p.SendReviewMessage(context.Background(), target.id, target.dir, "report", func() error { return errors.New("disk failure") }); err == nil {
+		t.Fatal("journal failure ignored")
+	}
+	select {
+	case value := <-native.requests:
+		t.Fatal("sent without journal:", value)
+	default:
+	}
+	if target.state != "idle" || target.internalSend {
+		t.Fatal("failed journal reserved the target")
+	}
+}
+
+type reviewResumeHistory struct {
+	row   Session
+	found bool
+	err   error
+}
+
+func (h reviewResumeHistory) ListSessions(context.Context) ([]Session, error) {
+	return []Session{h.row}, h.err
+}
+func (h reviewResumeHistory) FindNativeSessionForDelete(context.Context, string) (Session, bool, error) {
+	return h.row, h.found, h.err
+}
+
+func TestReviewResumeRequiresFreshNativeIdentityAndDirectory(t *testing.T) {
+	for _, scenario := range []string{"valid", "missing", "directory", "identity", "unavailable"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := reviewResumeHistory{row: Session{Ref: SessionRef{Codex, telemetryID}, Dir: `C:\fixture`}, found: true}
+			switch scenario {
+			case "missing":
+				h.found = false
+			case "directory":
+				h.row.Dir = `C:\other`
+			case "identity":
+				h.row.Ref.ID = "other"
+			case "unavailable":
+				h.err = errors.New("history failed")
+			}
+			p := NewCodexLive(NewCodex(h), nil, nil)
+			err := p.VerifyReviewResume(context.Background(), telemetryID, `C:\fixture`)
+			if (err == nil) != (scenario == "valid") {
+				t.Fatalf("scenario=%s err=%v", scenario, err)
+			}
+		})
+	}
+}

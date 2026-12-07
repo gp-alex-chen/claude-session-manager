@@ -43,6 +43,10 @@ func TestReviewLaunchPersistsSnapshotAndRestoresWithoutResending(t *testing.T) {
 	if launch.Executable != `C:\fixture\claude.exe` || !strings.Contains(launch.Args[len(launch.Args)-1], req.Requirement) {
 		t.Fatal(launch)
 	}
+	expectedReport := filepath.Join(root, ".theone", "reviews", rec.ID, "report.md")
+	if !strings.Contains(launch.Args[len(launch.Args)-1], expectedReport) {
+		t.Fatal("review report must be in the project work directory", launch.Args[len(launch.Args)-1])
+	}
 	if err := a.store.PutReviewRule(state.ReviewRule{ID: "one", Name: "规则", Text: "不同内容"}); err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +58,9 @@ func TestReviewLaunchPersistsSnapshotAndRestoresWithoutResending(t *testing.T) {
 	doc, err := restored.LoadReviewState()
 	if err != nil || len(doc.Sessions) != 1 || doc.Sessions[0].Requirement != req.Requirement {
 		t.Fatal(doc, err)
+	}
+	if doc.Sessions[0].ReportPath != expectedReport {
+		t.Fatal("project report path lost on restart", doc.Sessions[0])
 	}
 	var command string
 	restored.lookPath = a.lookPath

@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createReviewFeedbackController} from '../src/reviews/feedback.js';
+
+function fixture(overrides = {}, options = {}) {
+  let documentRef, tick;
+  class Node {
+    constructor(tag, cls = '', text = '') {Object.assign(this,{tag,className:cls,textContent:text,children:[],value:'',dataset:{},listeners:new Map(),hidden:false});}
+    set innerHTML(value) {this.children = [];}
+    append(...nodes) {this.children.push(...nodes);}
+    appendChild(node) {this.children.push(node);return node;}
+    setAttribute() {}
+    addEventListener(type, fn) {this.listeners.set(type,fn);}
+    click() {return this.listeners.get('click')?.({target:this});}
+    focus() {documentRef.activeElement=this;}
+    querySelectorAll(selector) {const nodes=this.children.flatMap(node=>[node,...node.querySelectorAll('*')]);return nodes.filter(node=>selector.split(',').some(value=>{const s=value.trim();return s==='*'||s.startsWith('#')&&node.id===s.slice(1)||s.startsWith('.')&&node.className.split(' ').includes(s.slice(1))||node.tag===s;}));}
+    querySelector(selector) {return this.querySelectorAll(selector)[0];}
+  }
+  documentRef={body:new Node('body')};
+  const workspaceRoot=new Node('main'),queued=[],opened=[],statuses=[];
+  let report={id:'report-1',body:'original audit',hash:'abcdef123456'},feedback=[];
+  const backend={
+    GetReviewFeedbackView:async id=>({review:{id,parentId:'codex:parent',parentName:'A',dir:'project'},report,feedback:[...feedback],canAutoSend:true,capabilityNote:'wait for idle'}),
+    CaptureReviewReport:async()=>report,
+    QueueReviewFeedback:async req=>{queued.push(req);const item={id:'delivery',stage:'queued',message:'waiting'};feedback=[item];return item;},
+    CancelReviewFeedback:async()=>{feedback=feedback.map(item=>({...item,stage:'canceled'}));},
+    ...overrides,
+  };
+  const controller=createReviewFeedbackController({backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),setStatus:(...args)=>statuses.push(args),onOpenParent:async parent=>opened.push(parent),onFileFeedback:options.onFileFeedback,setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;}});
+  return {controller,backend,documentRef,workspaceRoot,queued,opened,statuses,q:s=>documentRef.body.querySelector(s),tick:()=>tick?.(),hasTimer:()=>Boolean(tick),setReport:value=>{report=value;},setFeedback:value=>{feedback=value;}};
+}
+
+test('feedback pins the reviewed version, preserves optional opinions during polling and confirms one delivery', async()=>{
+  const f=fixture();await f.controller.open({reviewId:'review'});
+  assert.equal(f.queued.length,0);assert.equal(f.workspaceRoot.inert,true);
+  f.q('#review-feedback-body').value='user approved subset';
+  f.setReport({id:'report-2',body:'later output',hash:'99999999'});
+  await f.tick();
+  assert.equal(f.q('#review-feedback-body').value,'user approved subset');
+  await f.q('#review-feedback-send').click();
+  assert.deepEqual(f.queued,[{reviewId:'review',reportId:'report-1',body:'original audit',instruction:'user approved subset'}]);
+  assert.equal(f.opened.length,0,'queue must not bypass backend restoration by opening a native session');
+  assert.match(f.q('.review-feedback-history').children[0].children[0].textContent,/待发送/);
+  await f.q('#review-feedback-refresh').click();
+  assert.equal(f.q('#review-feedback-body').value,'user approved subset');
+  assert.equal(f.q('#review-report-preview').textContent,'later output');
+  await f.q('#review-feedback-parent').click();assert.equal(f.opened[0].id,'codex:parent','explicit parent button remains available');
+  f.controller.close();assert.equal(f.workspaceRoot.inert,false);assert.equal(f.hasTimer(),false);
+});
+
+test('duplicate confirm does not start a second in-flight request and unknown delivery offers no retry', async()=>{
+  let finish;
+  const f=fixture({QueueReviewFeedback:request=>{f.queued.push(request);return new Promise(resolve=>{finish=resolve;});}});
+  await f.controller.open({reviewId:'review'});
+  const first=f.q('#review-feedback-send').click();await f.q('#review-feedback-send').click();
+  assert.equal(f.queued.length,1);
+  finish({id:'delivery',stage:'unknown'});await first;
+  f.setFeedback([{id:'delivery',stage:'unknown',message:'do not retry'}]);await f.tick();
+  const row=f.q('.review-feedback-record');assert.equal(row.children[0].textContent,'结果未知');assert.equal(row.children.length,2);
+  f.controller.stop();
+});
+
+test('unsupported sender saves feedback without opening or writing to a native terminal', async()=>{
+  const f=fixture();const original=f.backend.GetReviewFeedbackView;
+  f.backend.GetReviewFeedbackView=async id=>({...await original(id),canAutoSend:false,capabilityNote:'no native receipt'});
+  await f.controller.open({reviewId:'review'});
+  assert.equal(f.q('#review-feedback-send').textContent,'保存反馈（待发送）');
+  await f.q('#review-feedback-send').click();assert.equal(f.queued.length,1);assert.equal(f.opened.length,0);
+  const row=f.q('.review-feedback-record');await row.children[2].click();
+  assert.equal(f.q('.review-feedback-record').children[0].textContent,'已取消');
+  f.controller.stop();
+});
+
+test('a closed panel ignores late data and does not restart its timer', async()=>{
+  let finish;
+  const f=fixture({GetReviewFeedbackView:()=>new Promise(resolve=>{finish=resolve;})});
+  const opening=f.controller.open({reviewId:'old'});f.controller.close();
+  finish({review:{parentName:'old'},report:null,feedback:[],canAutoSend:true});await opening;
+  assert.equal(f.q('#review-feedback-overlay').hidden,true);assert.equal(f.workspaceRoot.inert,false);assert.equal(f.hasTimer(),false);
+});
+
+test('capture pins its returned version even when another capture changed the server current report', async()=>{
+  const f=fixture({CaptureReviewReport:async()=>({id:'v1',body:'captured v1',hash:'11111111'})});
+  await f.controller.open({reviewId:'review'});f.setReport({id:'v2',body:'other capture',hash:'22222222'});
+  await f.q('#review-feedback-refresh').click();assert.equal(f.q('#review-feedback-body').value,'');assert.equal(f.q('#review-report-preview').textContent,'captured v1');
+  await f.q('#review-feedback-send').click();assert.equal(f.queued[0].reportId,'v1');f.controller.stop();
+});
+
+test('file feedback saves optional opinions separately and hands off without queuing the legacy sender',async()=>{
+  const saved=[],handoff=[];
+  const f=fixture({GetReviewFeedbackView:async()=>({review:{id:'review',parentId:'antigravity:parent',parentName:'A',dir:'project'},report:{id:'v1',body:'report',hash:'12345678'},reportPath:'project/.theone/reviews/review/report.md',feedback:[],fileTasks:[],canSendFile:true}),SaveReviewFeedbackFile:async req=>{saved.push(req);return{path:'project/.theone/reviews/review/feedback-hash.md',hash:'hash',size:10};}}, {onFileFeedback:async value=>handoff.push(value)});
+  await f.controller.open({reviewId:'review'});f.q('#review-feedback-body').value='只核对第一个问题，暂不修改代码';
+  await f.q('#review-feedback-send').click();
+  assert.deepEqual(saved,[{reviewId:'review',reportId:'v1',body:'只核对第一个问题，暂不修改代码',instruction:''}]);
+  assert.equal(f.queued.length,0);assert.equal(handoff.length,1);assert.equal(handoff[0].session.id,'antigravity:parent');assert.equal(handoff[0].file.hash,'hash');
+  assert.equal(f.q('#review-feedback-overlay').hidden,true);assert.equal(f.hasTimer(),false);
+});
+
+test('file feedback defaults to empty optional opinions and sends the original report without special requirements',async()=>{
+  const saved=[],handoff=[];
+  const f=fixture({GetReviewFeedbackView:async()=>({review:{id:'review',parentId:'antigravity:parent',parentName:'A',dir:'project'},report:{id:'v1',body:'original audit',hash:'12345678'},reportPath:'project/report.md',feedback:[],fileTasks:[],canSendFile:true}),SaveReviewFeedbackFile:async req=>{saved.push(req);return{path:'project/report.md',hash:'report-hash',size:14};}}, {onFileFeedback:async value=>handoff.push(value)});
+  await f.controller.open({reviewId:'review'});
+  assert.equal(f.q('#review-feedback-body').value,'');
+  assert.equal(f.q('#review-report-preview').textContent,'original audit');
+  assert.equal(f.q('#review-feedback-send').disabled,false);
+  await f.q('#review-feedback-send').click();
+  assert.deepEqual(saved,[{reviewId:'review',reportId:'v1',body:'',instruction:''}]);
+  assert.equal(handoff[0].file.path,'project/report.md');
+  assert.equal(handoff[0].instruction,'请读取这份审核报告，并在当前会话反馈核对结果。');
+  assert.equal(f.queued.length,0);f.controller.stop();
+});
+
+test('legacy pending feedback stays visible after many file deliveries',async()=>{
+  const f=fixture({GetReviewFeedbackView:async()=>({review:{id:'review',parentId:'codex:parent',parentName:'A',dir:'project'},report:{id:'v1',body:'report',hash:'12345678'},feedback:[{id:'old-queued',stage:'queued',message:'旧反馈仍待发送'}],fileTasks:Array.from({length:12},(_,i)=>({id:'file-'+i,stage:'accepted',message:'已接收'})),canSendFile:true})});
+  await f.controller.open({reviewId:'review'});
+  const pending=f.q('.review-feedback-history').children.find(row=>row.dataset.feedbackId==='old-queued');
+  assert.ok(pending);assert.equal(pending.children.at(-1).textContent,'取消发送');f.controller.stop();
+});
+
+test('idempotent accepted and unknown responses never reopen the parent or claim a new queued send', async()=>{
+  for(const stage of ['accepted','unknown']){
+    const f=fixture({QueueReviewFeedback:async()=>({id:'existing',stage})});await f.controller.open({reviewId:'review'});
+    await f.q('#review-feedback-send').click();assert.equal(f.opened.length,0);
+    assert.match(f.statuses.at(-1)[0],stage==='accepted'?/已被原会话接收/:/不会自动发送|不会自动重发/);f.controller.stop();
+  }
+});

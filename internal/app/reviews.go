@@ -21,6 +21,7 @@ type ReviewRequest struct {
 	Model       string `json:"model"`
 	Effort      string `json:"effort"`
 	Requirement string `json:"requirement"`
+	Handoff     string `json:"handoff"`
 }
 
 func (a *App) LoadReviewState() (state.ReviewState, error) {
@@ -87,8 +88,23 @@ func (a *App) StartReviewSession(req ReviewRequest) (state.ReviewSession, error)
 		token = uid
 		child = uid
 	}
-	rec := state.ReviewSession{ID: uid, ParentID: req.ParentID, ParentName: req.ParentName, RuntimeToken: token, ChildID: child, Dir: dir, Provider: req.Provider, Model: strings.TrimSpace(req.Model), Effort: req.Effort, Requirement: req.Requirement, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	if len(req.Handoff) > 8<<10 || strings.ContainsRune(req.Handoff, 0) {
+		return empty, errors.New("交付说明最多8 KiB，请精简后重试")
+	}
+	rec := state.ReviewSession{ID: uid, ParentID: req.ParentID, ParentName: req.ParentName, RuntimeToken: token, ChildID: child, Dir: dir, Provider: req.Provider, Model: strings.TrimSpace(req.Model), Effort: req.Effort, Requirement: req.Requirement, Handoff: req.Handoff, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	prompt := fmt.Sprintf("请开始一次独立审核。\n原会话：%s\n原会话 ID：%s\n工作目录：%s\n这里只提供原会话标识和工作目录，未附带原会话对话全文；若要求依赖缺失的信息，请向用户说明。\n\n用户的审核要求：\n%s", req.ParentName, req.ParentID, dir, req.Requirement)
+	if strings.TrimSpace(req.Handoff) != "" {
+		prompt += "\n\n本次交付说明（用户已确认的摘录，不是原会话全文）：\n" + req.Handoff
+	}
+	reportPath, err := projectReviewFile(rec, "report.md")
+	if err != nil {
+		return empty, err
+	}
+	if err = ensureProjectReviewDir(rec, true); err != nil {
+		return empty, err
+	}
+	rec.ReportPath = reportPath
+	prompt += "\n\n请独立核对实际成果，不必读取原会话的完整历史。交付说明若含文件摘要，请先核对版本，变化时明确说明。\n完成后在对话里给出结论，并将完整审核报告保存为 UTF-8 Markdown 文件：\n" + reportPath + "\n报告应包含审核范围、发现及依据、建议、验证和未验证事项。该文件只用于本次审核报告，不代表用户已授权回传或执行修复。若写入权限不足，请明确说明，不要声称已保存。"
 	if _, err = provider.ReviewArguments(id, nil, rec.Model, rec.Effort, prompt, child); err != nil {
 		return empty, err
 	}

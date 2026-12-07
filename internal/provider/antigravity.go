@@ -49,6 +49,8 @@ type antigravitySnapshot struct {
 	Quota               json.RawMessage `json:"quota,omitempty"`
 	PlanTier            string          `json:"plan_tier,omitempty"`
 	QuotaObservedAt     int64           `json:"quota_observed_at,omitempty"`
+	NativePID           uint32          `json:"native_pid,omitempty"`
+	NativeStarted       uint64          `json:"native_started,omitempty"`
 }
 
 // Only documented display fields cross this boundary. Credentials, email,
@@ -69,6 +71,7 @@ func WriteAntigravitySnapshot(input io.Reader, path string) error {
 		return err
 	}
 	snapshot.Quota = sanitizeAntigravityQuota(snapshot.Quota)
+	snapshot.NativePID, snapshot.NativeStarted = observeFileProcess()
 	snapshot.PlanTier = antigravityTitle(snapshot.PlanTier)
 	// Never accept a timestamp supplied in the CLI's payload.
 	snapshot.QuotaObservedAt = time.Now().UnixMilli()

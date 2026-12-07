@@ -55,6 +55,10 @@ type App struct {
 	renameMu               sync.Mutex
 	reviewDeleteMu         sync.Mutex
 	reviewCloseTasks       sync.Map
+	reviewWorkflowMu       sync.Mutex
+	fileTasksMu            sync.Mutex
+	fileTaskTargets        map[string]*fileTaskTarget
+	chooseFileFn           func(context.Context, runtime.OpenDialogOptions) (string, error)
 	lifecycleMu            sync.Mutex
 	notificationMu         sync.Mutex
 	adoptionMu             sync.Mutex
@@ -195,6 +199,12 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.lifecycleMu.Unlock()
 	a.notificationMu.Unlock()
+	if current {
+		a.recoverReviewFeedback()
+		if a.reviewFeedbackCurrent(ctx) {
+			go a.runReviewFeedback(ctx)
+		}
+	}
 	if !current {
 		cancel()
 	}

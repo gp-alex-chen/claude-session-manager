@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createReviewController, reviewEfforts} from '../src/reviews/controller.js';
 import {createAppState} from '../src/state/app-state.js';
 
-function fixture(overrides = {}) {
+function fixture(overrides = {}, actions = {}) {
   let documentRef;
   class Node {
     constructor(tag, cls, text) {this.tag = tag;this.className = cls || '';this.textContent = text || '';this.children = [];this.value = '';this.dataset = {};this.listeners = new Map();}
@@ -24,7 +24,7 @@ function fixture(overrides = {}) {
   }
   documentRef = {body: new Node('body')};
   const state = createAppState();state.agentProviders.set('claude', {id: 'claude', name: 'Claude'});state.agentProviders.set('codex', {id: 'codex', name: 'Codex'});
-  const rules = [], calls = [], started = [], statuses = [];
+  const rules = [], calls = [], started = [], statuses = [], confirmations = [];
   const backend = {
     ListReviewModels: async provider => provider === 'codex'
       ? [{id: 'native-codex', name: 'Native Codex', efforts: ['low', 'high']}]
@@ -36,8 +36,9 @@ function fixture(overrides = {}) {
     ...overrides,
   };
   const workspaceRoot = new Node('main');
-  const controller = createReviewController({state, backend, documentRef, workspaceRoot, el: (tag,cls,text) => new Node(tag,cls,text), setStatus: (...args) => statuses.push(args), onStarted: rec => started.push(rec)});
-  return {controller, state, rules, calls, started, statuses, workspaceRoot, q: s => documentRef.body.querySelector(s)};
+  const controller = createReviewController({state, backend, documentRef, workspaceRoot, el: (tag,cls,text) => new Node(tag,cls,text), setStatus: (...args) => statuses.push(args), onStarted: rec => started.push(rec),
+    onResumeReview: actions.onResumeReview, onContinueReview: (session, preset) => confirmations.push({session, preset})});
+  return {controller, state, rules, calls, started, statuses, confirmations, workspaceRoot, q: s => documentRef.body.querySelector(s)};
 }
 const parent = {id: 'parent', name: '原会话', dir: 'work', provider: 'claude'};
 
@@ -83,7 +84,7 @@ test('review submit forwards exact free text and selected configuration and stay
   await Promise.resolve();await Promise.resolve();
   ok.q('#review-model').value = 'native-codex';ok.q('#review-model').listeners.get('change')();ok.q('#review-effort').value = 'high';
   await ok.q('.review-primary').click();
-  assert.deepEqual(ok.calls[0], {parentId: 'parent', parentName: '原会话', dir: 'work', provider: 'codex', model: 'native-codex', effort: 'high', requirement: '审核 & %PATH%\n中文'});
+  assert.deepEqual(ok.calls[0], {parentId: 'parent', parentName: '原会话', dir: 'work', provider: 'codex', model: 'native-codex', effort: 'high', requirement: '审核 & %PATH%\n中文', handoff:''});
   assert.equal(ok.started.length, 1);assert.equal(ok.q('#review-overlay').hidden, true);assert.equal(ok.workspaceRoot.inert, false);
   assert.ok(reviewEfforts('claude').includes('max'));
 });
@@ -142,4 +143,136 @@ test('Antigravity group selection shows the exact preset budget before submittin
     f.q('#review-requirement').value = '检查';await f.q('.review-primary').click();
     assert.equal(f.calls[0].model, 'gemini-native-'+preset);assert.equal(f.calls[0].effort, preset);
   }
+});
+
+test('late delivery extraction cannot change the handoff after review submission starts', async()=>{
+  let resolveText,resolveLaunch;
+  const f=fixture({GetReviewHandoff:()=>new Promise(resolve=>{resolveText=resolve;}),StartReviewSession:request=>{f.calls.push(request);return new Promise(resolve=>{resolveLaunch=resolve;});}});
+  f.controller.open(parent);await Promise.resolve();await Promise.resolve();
+  f.q('#review-requirement').value='check delivery';
+  const launching=f.q('.review-primary').click();
+  resolveText({text:'late answer',source:'native'});await Promise.resolve();
+  assert.equal(f.calls[0].handoff,'');assert.equal(f.q('#review-handoff').value,'');
+  resolveLaunch({id:'review',runtimeToken:'child'});await launching;
+});
+
+test('manual recent-result failure shows the actual reason and preserves edits', async()=>{
+  const f=fixture({GetReviewHandoff:async()=>{throw Error('Antigravity 会话日志尚未保存');}});
+  f.controller.open(parent);await Promise.resolve();await Promise.resolve();
+  f.q('#review-handoff').value='用户已写的交付说明';await f.q('.review-handoff-read').click();
+  const notes=f.q('#review-overlay').querySelectorAll('.review-note').map(node=>node.textContent);
+  assert.ok(notes.some(text=>text.includes('Antigravity 会话日志尚未保存')));
+  assert.equal(f.q('#review-handoff').value,'用户已写的交付说明');
+});
+
+test('manual recent-result read fills AG text and empty responses remain actionable', async()=>{
+  let empty=false;
+  const f=fixture({GetReviewHandoff:async()=>empty?{text:''}:{text:'AG 最新结果',source:'Antigravity 最近回复'}});
+  f.controller.open(parent);await Promise.resolve();await Promise.resolve();await f.q('.review-handoff-read').click();
+  assert.equal(f.q('#review-handoff').value,'AG 最新结果');empty=true;await f.q('.review-handoff-read').click();
+  const notes=f.q('#review-overlay').querySelectorAll('.review-note').map(node=>node.textContent);
+  assert.ok(notes.some(text=>text.includes('暂无可读取的回复')));
+});
+
+const savedReview = {
+  id: 'saved-review', parentId: parent.id, parentName: parent.name, dir: parent.dir,
+  childId: 'codex:child', runtimeToken: 'original-runtime', provider: 'codex', createdAt: '2026-12-06T06:20:00Z',
+};
+
+function savedContinuation(review) {
+  return {targetId: review.childId, provider: review.provider, dir: review.dir,
+    file: {path: 'work/continue.md', hash: 'fixture-hash', size: 12}, body: '本轮复审材料'};
+}
+
+test('the review form reuses only reviews linked to this original session and keeps the same draft on return', async () => {
+  const materialRequests = [], handoffSources = [];
+  const f = fixture({
+    LoadReviewState: async () => ({rules: [], sessions: [
+      savedReview,
+      {...savedReview, id: 'different-parent', parentId: 'other', childId: 'codex:other'},
+      {...savedReview, id: 'different-directory', dir: 'other', childId: 'codex:other'},
+      {...savedReview, id: 'unconfirmed', childId: ''},
+      {...savedReview, id: 'deleting', childId: 'codex:deleting'},
+      {...savedReview, id: 'mismatched-provider', childId: 'antigravity:other'},
+    ], deletions: [{reviewId: 'deleting'}]}),
+    GetReviewHandoff: async (id, dir) => {
+      handoffSources.push({id, dir});return {text: '原会话的修复说明'};
+    },
+    ChooseReviewArtifact: async () => ({text: '交付文件：work/fixes.md'}),
+    SaveReviewContinuationFile: async request => {materialRequests.push(request);return savedContinuation(savedReview);},
+  }, {onResumeReview: () => assert.fail('the existing terminal must be reused')});
+  f.state.terminals.set(savedReview.childId, {labelText: '首轮审核'});
+  await f.controller.load();
+  f.controller.open(parent);
+  await Promise.resolve();
+  f.q('#review-requirement').value = '复核下载重试';
+  await f.q('.review-handoff-file').click();
+  f.q('#review-mode-reuse').click();
+  assert.deepEqual(f.q('#review-existing-session').options.map(item => item.value).filter(Boolean), [savedReview.id]);
+  assert.equal(f.q('#review-model-config').hidden, true);
+  f.q('#review-mode-new').click();
+  assert.equal(f.q('#review-model-config').hidden, false);
+  f.q('#review-mode-reuse').click();
+  await f.q('.review-primary').click();
+  assert.deepEqual(handoffSources, [{id: parent.id, dir: parent.dir}]);
+  assert.deepEqual(materialRequests, [{reviewId: savedReview.id, parentId: parent.id,
+    requirement: '复核下载重试', handoff: '原会话的修复说明\n\n交付文件：work/fixes.md'}]);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.confirmations[0].session.id, savedReview.childId);
+  assert.equal(f.confirmations[0].preset.continuation.reviewId, savedReview.id);
+  assert.equal(f.q('#review-overlay').hidden, true);
+  f.confirmations[0].preset.continuation.onDismiss(true);
+  assert.equal(f.q('#review-overlay').hidden, false);
+  assert.equal(f.q('#review-existing-session').value, savedReview.id);
+  assert.equal(f.q('#review-requirement').value, '复核下载重试');
+  assert.equal(f.workspaceRoot.inert, true);
+});
+
+test('opening a closed review keeps the draft and waits for a second explicit action to prepare continuation', async () => {
+  const resumed = [], prepared = [];
+  const f = fixture({
+    LoadReviewState: async () => ({rules: [], sessions: [savedReview]}),
+    SaveReviewContinuationFile: async request => {prepared.push(request);return savedContinuation(savedReview);},
+  }, {onResumeReview: async session => {
+    resumed.push(session.id);
+    f.state.terminals.set(session.id, {});
+    return true;
+  }});
+  await f.controller.load();
+  f.controller.open(parent);
+  f.q('#review-mode-reuse').click();
+  f.q('#review-requirement').value = '保留本轮草稿';
+  await f.q('.review-primary').click();
+  assert.deepEqual(resumed, [savedReview.childId]);
+  assert.equal(prepared.length, 0);
+  assert.equal(f.confirmations.length, 0);
+  assert.equal(f.q('#review-requirement').value, '保留本轮草稿');
+  await f.q('.review-primary').click();
+  assert.equal(prepared.length, 1);
+  assert.equal(f.confirmations.length, 1);
+});
+
+test('an active Antigravity review waits for confirmation and reuses its observed terminal without another start', async () => {
+  const review = {...savedReview, childId: 'antigravity:child', runtimeToken: 'new-antigravity-review-fixture', provider: 'antigravity'};
+  const f = fixture({
+    LoadReviewState: async () => ({rules: [], sessions: [{...review}]}),
+    SaveReviewContinuationFile: async () => savedContinuation(review),
+  }, {onResumeReview: () => assert.fail('an active AG review must not start again')});
+  const pending = {token: review.runtimeToken, provider: 'antigravity', observedID: review.childId, renameID: ''};
+  f.state.pendingNew.push(pending);
+  f.state.terminals.set(review.runtimeToken, {});
+  await f.controller.load();
+  f.controller.open(parent);
+  f.q('#review-mode-reuse').click();
+  f.q('#review-requirement').value = '复核 AG';
+  f.q('#review-requirement').listeners.get('input')();
+  assert.equal(f.q('.review-primary').disabled, true);
+  await f.q('.review-primary').click();
+  assert.equal(f.confirmations.length, 0);
+  pending.renameID = review.childId;
+  await f.controller.load();
+  assert.equal(f.q('.review-primary').disabled, false);
+  await f.q('.review-primary').click();
+  assert.equal(f.confirmations[0].session.id, review.childId);
+  assert.equal(f.confirmations[0].session.runtimeToken, review.runtimeToken);
 });

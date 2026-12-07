@@ -1,8 +1,15 @@
 import { renameSession, deleteSession } from '@anthropic-ai/claude-agent-sdk/core';
+import { getSessionMessages } from '@anthropic-ai/claude-agent-sdk';
+import { latestAssistantExcerpt } from './review-excerpt.js';
 
-// This helper calls the official offline mutation API; it never creates a query.
+// Official offline session APIs only; reading, rename and delete never create a query.
 async function main() {
   const { operation = 'rename', sessionId, title, dir } = JSON.parse(process.argv[2]);
+  if (operation === 'read') {
+    const messages = await getSessionMessages(sessionId, { dir });
+    process.stdout.write(JSON.stringify(latestAssistantExcerpt(messages)) + '\n');
+    return;
+  }
   if (operation === 'delete') {
     await deleteSession(sessionId, { dir });
     process.stdout.write(JSON.stringify({ sessionId, deleted: true }) + '\n');

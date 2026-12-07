@@ -19,6 +19,14 @@ type ClaudeAdapter struct {
 	GetUsage     func(string, string) usage.Summary
 	RenameNative func(context.Context, string, string, string) error
 	GetQuota     func(context.Context) (QuotaSnapshot, error)
+	ReadText     func(context.Context, string, string) (ReviewText, error)
+}
+
+func (p *ClaudeAdapter) ReadReviewText(ctx context.Context, id, dir string) (ReviewText, error) {
+	if p.ReadText == nil {
+		return ReviewText{}, errors.New("Claude 会话内容读取不可用")
+	}
+	return p.ReadText(ctx, id, dir)
 }
 
 func (p *ClaudeAdapter) AccountQuota(ctx context.Context) (QuotaSnapshot, error) {

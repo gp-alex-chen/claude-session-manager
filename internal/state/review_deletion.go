@@ -72,6 +72,7 @@ func (s *Store) FinishReviewDeletion(id, target string) error {
 			}
 		}
 		doc.Sessions = records
+		cancelQueuedReviewFeedback(doc, id)
 		ops := doc.Deletions[:0]
 		for _, op := range doc.Deletions {
 			if op.ReviewID != id {

@@ -1,7 +1,10 @@
 // Single boundary for Wails-generated bindings. Keeping this import isolated
 // lets the rest of the UI remain usable with a mock backend in tests.
 export {
-  LoadReviewState, ListReviewModels, SaveReviewRule, DeleteReviewRule, StartReviewSession,
+  ChooseInstructionFile, PrepareFileInstruction, SendFileInstruction, ListFileInstructions,
+  SaveReviewFeedbackFile,
+  LoadReviewState, ListReviewModels, SaveReviewRule, DeleteReviewRule, StartReviewSession, SaveReviewContinuationFile,
+  GetReviewHandoff, ChooseReviewArtifact, GetReviewFeedbackView, CaptureReviewReport, QueueReviewFeedback, CancelReviewFeedback,
   GetReviewDeleteInfo, DeleteNativeReview, CheckReviewDeletion,
   ReferenceCodexSession,
   GetAgents, GetOpenSessions, GetOpenSessionRefs, GetShell, ShellInstalled, SetShell, NotifyBeep, SetCompletionBadge, SetTaskbarStatus, SetNotificationAttention,

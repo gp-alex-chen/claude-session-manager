@@ -23,6 +23,9 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 		DeleteNative: func(ctx context.Context, id, dir string) error {
 			return provider.DeleteClaude(ctx, a.lookPath, id, dir)
 		},
+		ReadText: func(ctx context.Context, id, dir string) (provider.ReviewText, error) {
+			return provider.ReadClaudeReviewText(ctx, a.lookPath, id, dir)
+		},
 		GetQuota: func(ctx context.Context) (provider.QuotaSnapshot, error) {
 			return provider.ReadClaudeQuota(ctx, a.lookPath)
 		},

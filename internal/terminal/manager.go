@@ -35,6 +35,7 @@ type ptyRef struct {
 	closed        bool
 	resourceClose func()
 	closeErr      error
+	inputRevision uint64 // protected by opMu, includes manual and file-task input.
 }
 
 func (r *ptyRef) Close() {
@@ -79,6 +80,7 @@ func (r *ptyRef) Write(p []byte) (int, error) {
 	if pty == nil || closed {
 		return 0, nil
 	}
+	r.inputRevision++
 	return pty.Write(p)
 }
 

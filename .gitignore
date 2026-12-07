@@ -21,6 +21,10 @@ settings.json
 projects.json
 preferences.json
 reviews.json
+file-tasks.json
+.file-tasks.lock
+.file-task-dispatch.lock
+.theone/reviews/
 review-runtime/
 notification.json
 last-session.json

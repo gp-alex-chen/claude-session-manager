@@ -10,6 +10,13 @@ export function ListReviewModels(provider) { return window['go']['app']['App']['
 export function SaveReviewRule(rule) { return window['go']['app']['App']['SaveReviewRule'](rule); }
 export function DeleteReviewRule(id) { return window['go']['app']['App']['DeleteReviewRule'](id); }
 export function StartReviewSession(request) { return window['go']['app']['App']['StartReviewSession'](request); }
+export function SaveReviewContinuationFile(request) { return window['go']['app']['App']['SaveReviewContinuationFile'](request); }
+export function GetReviewHandoff(key, dir) { return window['go']['app']['App']['GetReviewHandoff'](key, dir); }
+export function ChooseReviewArtifact() { return window['go']['app']['App']['ChooseReviewArtifact'](); }
+export function GetReviewFeedbackView(id) { return window['go']['app']['App']['GetReviewFeedbackView'](id); }
+export function CaptureReviewReport(id) { return window['go']['app']['App']['CaptureReviewReport'](id); }
+export function QueueReviewFeedback(request) { return window['go']['app']['App']['QueueReviewFeedback'](request); }
+export function CancelReviewFeedback(id) { return window['go']['app']['App']['CancelReviewFeedback'](id); }
 export function GetNotificationConfig() { return window['go']['app']['App']['GetNotificationConfig'](); }
 export function SetNotificationConfig(config) { return window['go']['app']['App']['SetNotificationConfig'](config); }
 export function GetNotificationStatus() { return window['go']['app']['App']['GetNotificationStatus'](); }
@@ -60,3 +67,8 @@ export function SetNotificationAttention(count, waiting, force) { return window[
 export function ReferenceCodexSession(token, key) { return window['go']['app']['App']['ReferenceCodexSession'](token, key); }
 export function GetCodexResetCredits() { return window['go']['app']['App']['GetCodexResetCredits'](); }
 export function ConsumeCodexResetCredit(offerToken, creditId) { return window['go']['app']['App']['ConsumeCodexResetCredit'](offerToken, creditId); }
+export function ChooseInstructionFile() { return window['go']['app']['App']['ChooseInstructionFile'](); }
+export function PrepareFileInstruction(request) { return window['go']['app']['App']['PrepareFileInstruction'](request); }
+export function SendFileInstruction(id, inputReady) { return window['go']['app']['App']['SendFileInstruction'](id, inputReady); }
+export function ListFileInstructions(key) { return window['go']['app']['App']['ListFileInstructions'](key); }
+export function SaveReviewFeedbackFile(request) { return window['go']['app']['App']['SaveReviewFeedbackFile'](request); }

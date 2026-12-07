@@ -24,12 +24,17 @@ type ReviewSession struct {
 	Model        string `json:"model"`
 	Effort       string `json:"effort"`
 	Requirement  string `json:"requirement"`
+	Handoff      string `json:"handoff,omitempty"`
+	ReportID     string `json:"reportId,omitempty"`
+	ReportPath   string `json:"reportPath,omitempty"`
 	CreatedAt    string `json:"createdAt"`
 }
 type ReviewState struct {
 	Rules     []ReviewRule     `json:"rules"`
 	Sessions  []ReviewSession  `json:"sessions"`
 	Deletions []ReviewDeletion `json:"deletions,omitempty"`
+	Reports   []ReviewReport   `json:"reports,omitempty"`
+	Feedback  []ReviewFeedback `json:"feedback,omitempty"`
 }
 
 var reviewID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -100,7 +105,7 @@ func (s *Store) DeleteReviewRule(id string) error {
 	})
 }
 func (s *Store) PutReviewSession(rec ReviewSession) error {
-	if !reviewID.MatchString(rec.ID) || rec.ParentID == "" || rec.RuntimeToken == "" || rec.Dir == "" || strings.TrimSpace(rec.Requirement) == "" || len(rec.Requirement) > 16<<10 || strings.ContainsRune(rec.Requirement, 0) {
+	if !reviewID.MatchString(rec.ID) || rec.ParentID == "" || rec.RuntimeToken == "" || rec.Dir == "" || strings.TrimSpace(rec.Requirement) == "" || len(rec.Requirement) > 16<<10 || strings.ContainsRune(rec.Requirement, 0) || len(rec.Handoff) > 32<<10 || strings.ContainsRune(rec.Handoff, 0) {
 		return errors.New("审核会话记录无效")
 	}
 	return s.mutateReviews(func(doc *ReviewState) error {
@@ -127,6 +132,7 @@ func (s *Store) DeleteReviewSession(id string) error {
 			}
 		}
 		doc.Sessions = records
+		cancelQueuedReviewFeedback(doc, id)
 		return nil
 	})
 }
