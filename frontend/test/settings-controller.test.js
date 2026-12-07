@@ -6,6 +6,7 @@ import { normalizeTerminalFontSize } from '../src/terminal/options.js';
 import { THEMES } from '../src/themes/catalog.js';
 import { createSettingsController } from '../src/settings/controller.js';
 import { createUpdateController } from '../src/updates/controller.js';
+import { createPreferenceStorage } from '../src/settings/storage.js';
 
 class FakeClassList {
   constructor() { this.values = new Set(); }
@@ -91,7 +92,7 @@ function fixture(options = {}) {
     removeEventListener(name) { this.listeners.delete(name); },
   };
   const storageValues = new Map(Object.entries(options.storage || {}));
-  const storage = {
+  const storage = options.preferenceStorage || {
     getItem: (key) => {
       if (options.storageGetError) throw new Error('storage unavailable');
       return storageValues.get(key) || null;
@@ -178,6 +179,56 @@ test('toolbar theme toggle persists UI mode without changing the saved terminal 
   assert.equal(f.themeButton.listenerAdds.get('click'), 1);
   f.controller.stop();
   assert.equal(f.themeButton.listeners.has('click'), false);
+});
+
+test('animation preference defaults on without overwriting absent or invalid values', async () => {
+  for (const stored of [undefined, '', 'invalid', 'true', 'false']) {
+    const f = fixture({ storage: stored === undefined ? {} : { 'ui-animations': stored } });
+    await f.controller.initialize();
+    await f.controller.build();
+    const toggle = childWith(f.panels.appearance, 'setting', 'ui-animations');
+    const enabled = stored !== 'false';
+    assert.ok(toggle, 'appearance contains the animation switch');
+    assert.equal(toggle.getAttribute('role'), 'switch');
+    assert.equal(toggle.getAttribute('aria-checked'), String(enabled));
+    assert.equal(f.documentRef.documentElement.dataset.motion, enabled ? 'on' : 'off');
+    assert.equal(f.storage.getItem('ui-animations'), stored || null);
+  }
+});
+
+test('animation switch applies immediately and restores through fresh controllers and JSON preference caches', async () => {
+  const saved = { 'ui-theme': 'dark', 'term-theme': 'nord' };
+  const backend = {
+    LoadPreferences: async () => ({ ...saved }),
+    SetPreference: async (key, value) => { saved[key] = value; },
+  };
+  for (const enabled of [false, true]) {
+    const storage = createPreferenceStorage({ backend });
+    await storage.initialize();
+    const f = fixture({ preferenceStorage: storage });
+    await f.controller.initialize();
+    f.controller.start();
+    f.controller.open();
+    const toggle = childWith(f.panels.appearance, 'setting', 'ui-animations');
+    assert.ok(toggle, 'appearance contains the animation switch');
+    toggle.listeners.get('click')();
+    assert.equal(toggle.getAttribute('aria-checked'), String(enabled));
+    assert.equal(f.documentRef.documentElement.dataset.motion, enabled ? 'on' : 'off');
+    assert.equal(f.settingsMenu.hidden, false);
+    f.controller.stop();
+    await storage.flush();
+
+    const restartedStorage = createPreferenceStorage({ backend });
+    await restartedStorage.initialize();
+    const restarted = fixture({ preferenceStorage: restartedStorage });
+    await restarted.controller.initialize();
+    await restarted.controller.build();
+    assert.equal(restarted.documentRef.documentElement.dataset.motion, enabled ? 'on' : 'off');
+    assert.equal(childWith(restarted.panels.appearance, 'setting', 'ui-animations').getAttribute('aria-checked'), String(enabled));
+    assert.equal(restartedStorage.getItem('ui-animations'), String(enabled));
+    assert.equal(restarted.state.uiTheme, 'dark');
+    assert.equal(restarted.state.currentTheme, 'nord');
+  }
 });
 
 function makeDialogDeps(settingsMenu, documentRef) {

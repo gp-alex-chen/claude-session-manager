@@ -58,7 +58,6 @@ test('group session folding uses a transitionable hidden state', () => {
   assert.match(sidebarCSS, /\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{[^}]*max-height:\s*0/);
   assert.match(sidebarCSS, /\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{[^}]*opacity:\s*0/);
   assert.match(sidebarCSS, /\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{[^}]*pointer-events:\s*none/);
-  assert.match(sidebarCSS, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.session-item\s*\{?\s*transition:\s*none/);
 });
 
 test('project bar is positioned above the existing session list', () => {

@@ -4,6 +4,7 @@ import { dirIdentity, renderHiddenSessions, renderSessionList, updateProjectUsag
 import { projectNavigationStats } from './presentation.js';
 import { renderProviderBadge } from './provider-icons.js';
 import { reviewHierarchy, retainReviewParents } from '../reviews/hierarchy.js';
+import { createAgentRing } from './agent-ring.js';
 
 export function createSessionController(deps) {
   const {
@@ -213,6 +214,7 @@ export function createSessionController(deps) {
   const contextMenu = documentRef.createElement('div');
   contextMenu.id = 'ctx-menu';
   documentRef.body.appendChild(contextMenu);
+  const agentRing = createAgentRing({ documentRef, windowRef, el, onSelect: startNew });
 
   function syncActiveHighlight() {
     for (const item of listRoot.querySelectorAll('.session-item')) {
@@ -742,6 +744,7 @@ export function createSessionController(deps) {
   }
 
   function renderNavigation() {
+    agentRing.close();
     navigationEmpty = false;
     const snapshot = navigationSessions();
     const projectStats = projectNavigationStats(snapshot, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) });
@@ -870,14 +873,9 @@ export function createSessionController(deps) {
   }
 
   function chooseNewAgent(dir, event) {
-    if (providers.length === 1) return startNew(dir, providers[0].id);
-    contextMenu.innerHTML = '';
-    for (const provider of providers) {
-      addContextItem('新建 ' + provider.name + ' 会话', () => startNew(dir, provider.id));
-    }
-    contextMenu.style.left = Math.min(event?.clientX || 20, windowRef.innerWidth - 180) + 'px';
-    contextMenu.style.top = Math.min(event?.clientY || 20, windowRef.innerHeight - 120) + 'px';
-    contextMenu.style.display = 'block';
+    hideContextMenu();
+    if (providers.length === 1) { agentRing.close();return startNew(dir, providers[0].id); }
+    agentRing.open(dir, providers, event);
   }
 
   async function loadProjects(isCurrent = () => true) {
@@ -996,6 +994,7 @@ export function createSessionController(deps) {
   }
 
   function showContextMenu(x, y, target) {
+    agentRing.close();
     contextMenu.innerHTML = '';
     if (target.type === 'directory') {
       addContextItem(target.favorite ? '取消收藏' : '添加收藏', () => toggleProjectFavorite(target));
@@ -1380,6 +1379,7 @@ export function createSessionController(deps) {
   }
 
   function stop() {
+    agentRing.stop();
     identitiesEnabled = false;
     latestAgentIdentities = [];
     setArchiveOpen(false, false);

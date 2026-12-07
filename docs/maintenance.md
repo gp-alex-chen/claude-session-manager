@@ -4,6 +4,8 @@
 
 ## 架构与数据流
 
+项目新建入口由 `sessions/agent-ring.js` 管理，以项目行 `+` 为锚点展开环形 Agent 菜单，复用 `provider-icons.js` 内置图标；选择后仍调用现有 `startNew(dir, provider)`，不改变后端启动协议。模块负责方向键/Home/End、Esc 焦点归还、外部点击、锚点滚动、窗口变化和 stop 清理。普通终端输出的滚动不应收起菜单。菜单范围为 160px，圆环直径为 132px，Agent 中心半径为 56px，保持 44px 点击区域。圆环、中心按钮和名称同步淡入，三个图标使用 150ms ease 同步淡入并仅向上轻移 4px；无错峰、旋转、缩放或悬停放大。动效由应用「启用界面动画」开关控制，不跟随系统减少动态效果设置；位置变量 `--agent-ring-x/y` 由该模块持有。`agent-ring.test.js` 覆盖精确目录/Agent 路由、重复和迟到点击、键盘/焦点、边缘定位及滚动边界。
+
 Antigravity 原生删除能力检测必须同时读取 stdout 和 stderr：1.5.22 的 `conversations clean --help` 退出成功但帮助位于 stderr。合并输出仍限制 1 MiB，只向 os/exec 暴露 Write，防止 Buffer 的 ReadFrom 绕过限制；精确命令/ID/`--yes` 匹配与退出码校验继续保留。`native_delete_probe_test.go` 用合成子进程验证输出流及失败边界；真实 1.5.22 的只读帮助验证使用 integration tag，不依赖用户历史。
 
 会话审核第一版的使用、数据和恢复约定见 [会话审核](session-review.md)。`reviews/controller.js` 管理空文本框、输入框下方的常用要求、模型下拉与面板焦点；`reviews/hierarchy.js` 只组织导航关系；`reviews/deletion.js` 管理原生删除确认及只读核验。`reviews/feedback.js` 管理不可变报告预览、用户编辑的反馈、投递历史与状态轮询；轮询不替换当前报告版本或草稿。后端 `internal/app/reviews.go`、`review_models.go` 、`review_delete.go`、`review_workflow.go` 和 `review_continuation.go` 提供审核绑定，`internal/state/reviews.go` 持久化模板和不可变要求快照，`review_deletion.go` 保存删除阶段与精确清理本地引用。`internal/provider/review_models.go` 提供模型目录：Claude 官方别名，Codex 原生 `model/list`，Antigravity 原生 `agy models` 及确切预算变体。模型目录影响新建选择，不改变旧审核或原生恢复；前端按请求代次忽略旧目录，AG 预算预设明确显示，不能把目录第一条预算变体隐含为 CLI 默认。新增绑定同时维护 Go 方法存在性测试、Wails wrapper、前端 API 和 binding 测试。Claude 审核预分配 ID 但先不持久化恢复权限；Codex 先核验原生保存；Antigravity 观察身份和退出恢复授权分开。`ChildID` 是已分配或观察到的审核身份，单凭它不能恢复终端。规则保存、关系记录和普通历史刷新不能重发审核初始消息。
@@ -85,12 +87,14 @@ Claude `settings.disableAllHooks` 禁止用户/项目/插件 hooks 和 status li
 - `terminal/` 处理 xterm、输入、粘贴、resize、主题和 terminal token。
 - `agents/` 处理状态分类、完成边沿、未读徽标和提示动画。
 - `sessions/` 处理项目入口、会话列表目录分组、折叠、归档、恢复和新会话 FIFO 配对；`pairing.js` 和 `view.js` 保持纯逻辑/DOM 边界。
-- `settings/` 管理 UI theme、terminal theme、Shell 和设置菜单异步构建。
+- `settings/` 管理 UI theme、界面动画、terminal theme、Shell 和设置菜单异步构建。
 - `updates/` 管理检查/可用/应用状态机、进度和更新菜单。
 - `quota/` 管理可选择来源的账户额度摘要、详情环图、刷新缓存与详情提示。
 - `state/` 是共享业务 state 的唯一来源；controller 不复制 active token、pending 或各类 Map/Set。
 - `styles/` 按 tokens、base、sidebar、menus、quota、terminal 分层；`style.css` 仅负责导入。
 - `frontend/wailsjs/` 是提交到仓库的 Wails-compatible wrapper，`frontend/src/api/backend.js` 是前端唯一绑定边界。
+
+「设置 → 外观」的动画开关使用 `ui-animations` 偏好（`true/false` 字符串，缺省开启），沿用共享缓存与 Go 校验后写入 `preferences.json`。初始化时仅恢复，不回写缺省或未知值；切换后立即更新根节点 `data-motion`。`styles/base.css` 对应用界面及挂在 body 下的浮层统一停用 CSS animation/transition，应用开关是唯一依据，不读取或跟随系统减少动态效果设置；xterm 内部的原生终端内容与光标仍由 xterm 控制。关闭动效不改变菜单定位、焦点、选择和状态文字。前端设置测试覆盖切换、停止/保存与全新缓存/控制器恢复，Go 测试覆盖布尔值校验及完整 shutdown/startup 配置恢复。
 
 事件路径：
 

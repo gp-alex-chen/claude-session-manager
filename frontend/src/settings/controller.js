@@ -62,6 +62,12 @@ export function createSettingsController(deps) {
     }
   }
 
+  function applyUiAnimations(enabled, persist = true) {
+    state.uiAnimations = enabled;
+    documentRef.documentElement.dataset.motion = enabled ? 'on' : 'off';
+    if (persist) writeStorage('ui-animations', String(enabled));
+  }
+
   function setCategory(category) {
     if (!panels[category]) return;
     activeCategory = category;
@@ -144,6 +150,8 @@ export function createSettingsController(deps) {
     }
     panel.appendChild(modeGroup);
 
+    addMotionGroup(panel);
+
     addHeading(panel, '终端配色', '为新建和已有终端选择配色方案。');
     const themeGrid = el('div', 'settings-theme-grid');
     for (const [key, theme] of Object.entries(themes)) {
@@ -168,6 +176,31 @@ export function createSettingsController(deps) {
       themeGrid.appendChild(item);
     }
     panel.appendChild(themeGrid);
+  }
+
+  function addMotionGroup(panel) {
+    const row = el('div', 'settings-motion-control');
+    const text = el('div');
+    const label = el('label', 'settings-motion-label', '启用界面动画');
+    label.id = 'settings-motion-label';
+    label.htmlFor = 'settings-motion-toggle';
+    const description = el('p', 'settings-motion-description', '独立控制界面动画，不受系统设置影响。');
+    description.id = 'settings-motion-description';
+    text.append(label, description);
+
+    const toggle = makeButton('settings-motion-switch');
+    toggle.id = 'settings-motion-toggle';
+    toggle.dataset.setting = 'ui-animations';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-labelledby', label.id);
+    toggle.setAttribute('aria-describedby', description.id);
+    toggle.setAttribute('aria-checked', String(state.uiAnimations));
+    toggle.addEventListener('click', () => {
+      applyUiAnimations(!state.uiAnimations);
+      toggle.setAttribute('aria-checked', String(state.uiAnimations));
+    });
+    row.append(text, toggle);
+    panel.appendChild(row);
   }
 
   function addFontSizeGroup(panel) {
@@ -320,6 +353,7 @@ export function createSettingsController(deps) {
 
   async function initialize() {
     applyUiTheme(readStorage('ui-theme'));
+    applyUiAnimations(readStorage('ui-animations') !== 'false', false);
     const savedTerminalTheme = readStorage('term-theme');
     state.currentTheme = themes[savedTerminalTheme] ? savedTerminalTheme : 'claude';
     terminalController.applyTheme(state.currentTheme, false);

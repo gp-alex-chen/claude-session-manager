@@ -2,6 +2,8 @@
 
 会话来源图标内置在 `frontend/src/sessions/provider-icons.js`，离线可用。
 
+项目行新建会话的环形选择器复用这些内置标识。图标颜色用于区别 Agent，不表示任务状态；悬停或键盘聚焦时显示名称，按钮的可访问名称包含对应 Agent。
+
 - **Claude**：取自 [Claude 官方网站](https://claude.com/) 的 Claude wordmark 中独立星形符号；保留原始路径、比例及橙色 `#D97757`。图标属于 Anthropic。
 - **Codex**：取自 OpenAI 官方 Windows 应用包 `OpenAI.Codex` 版本 `26.1002.7124.0` 的 `webview/assets/codex_new-f14177b03534.svg`。保留原始路径和比例，单色使用 `currentColor` 适配应用主题。图标属于 OpenAI，参见 [OpenAI 品牌指引](https://openai.com/brand/)。
 
@@ -14,7 +16,7 @@
 `#3B82F6`。状态图标使用 `currentColor`，右侧重复来源图标已移除，18px 固定占位
 避免切换到警告、完成或未读动画时文字跳动。执行中使用对应产品的绿色图标，
 每 6 秒顺时针匀速旋转一圈；状态刷新保留 SVG 节点，离开执行状态停止旋转。
-系统启用 `prefers-reduced-motion: reduce` 时图标保持静止。任务判断与其他状态的
+关闭「设置 → 外观 → 启用界面动画」时图标保持静止；开启后不受系统减少动态效果设置影响。任务判断与其他状态的
 符号、颜色、动画保持原有行为；悬停和可访问名称包含产品、状态及临时终端提示。
 没有内置图标的 provider 在状态位置使用原来的圆点，并通过提示显示名称。
 顶部筛选与归档列表仍使用原来的独立产品图标。

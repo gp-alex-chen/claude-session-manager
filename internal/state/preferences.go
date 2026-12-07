@@ -13,7 +13,7 @@ import (
 )
 
 var preferenceKeys = map[string]bool{
-	"ui-theme": true, "term-theme": true, "term-font-size": true,
+	"ui-theme": true, "ui-animations": true, "term-theme": true, "term-font-size": true,
 	"terminal-layout-mode": true, "terminal-layout-split-ratios": true,
 	"update-last-check-date":  true,
 	"session-provider-filter": true, "quota-source": true,
@@ -32,7 +32,7 @@ func normalizePreference(key, value string) (string, bool) {
 			return "", false
 		}
 		return strconv.Itoa(int(math.Max(220, math.Min(360, math.Floor(n+0.5))))), true
-	case "sidebar-collapsed":
+	case "sidebar-collapsed", "ui-animations":
 		return value, value == "true" || value == "false"
 	case "quota-source":
 		return value, value == "auto" || value == "codex" || value == "claude"

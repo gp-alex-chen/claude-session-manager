@@ -219,12 +219,12 @@
   background: transparent;
   border: none;
   color: var(--text-faint);
-  width: 28px;
+  width: 24px;
   height: 24px;
   font-size: 0;
   line-height: 1;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 50%;
   cursor: pointer;
   opacity: 1;
   pointer-events: auto;
@@ -232,6 +232,8 @@
 }
 .plus svg { display: block; }
 .plus:hover { color: var(--accent); background: var(--accent-soft); }
+.plus[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
+.plus:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Fold filter toggle. */
 #btn-eye {
@@ -254,9 +256,6 @@
 }
 #btn-eye.off { color: var(--text-faint); opacity: .45; }
 #btn-eye svg { display: block; }
-@media (prefers-reduced-motion: reduce) {
-  .project-bar-actions, .plus, .session-item { transition: none; }
-}
 
 .session-item {
   max-height: 96px;
@@ -372,9 +371,6 @@
   animation: provider-spin 6s linear infinite;
 }
 @keyframes provider-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .badge.working.provider-status-icon svg { animation: none; }
-}
 .badge.ended-anim {
   color: var(--idle);
   text-shadow: none;

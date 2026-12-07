@@ -74,6 +74,7 @@ test('all CSS variable references have a token declaration or dynamic ownership'
     'terminal-split-columns-first', 'terminal-split-columns-second',
     'terminal-split-rows-first', 'terminal-split-rows-second',
     'sidebar-width',
+    'agent-ring-x', 'agent-ring-y',
   ]);
   for (const file of fs.readdirSync(stylesDir).filter((name) => name.endsWith('.css'))) {
     const source = read(file);
@@ -97,13 +98,21 @@ test('controller-driven classes and states remain represented in split styles', 
   }
 });
 
-test('working provider icons rotate slowly and respect reduced motion', () => {
+test('working provider icons rotate slowly under the app animation setting', () => {
   const sidebar = read('sidebar.css');
   const rotation = splitBlock(sidebar, '\\.badge\\.working\\.provider-status-icon svg');
   assert.match(rotation, /animation:\s*provider-spin 6s linear infinite/);
   assert.match(rotation, /transform-origin:\s*50% 50%/);
   assert.match(sidebar, /@keyframes provider-spin\s*\{\s*to\s*\{\s*transform:\s*rotate\(360deg\)/);
-  assert.match(sidebar, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.badge\.working\.provider-status-icon svg\s*\{\s*animation:\s*none/);
+});
+
+test('the app animation switch is authoritative over system reduced-motion preferences', () => {
+  const styles = fs.readdirSync(stylesDir).filter((name) => name.endsWith('.css'));
+  const systemOverrides = styles.filter((name) => /prefers-reduced-motion/.test(read(name)));
+  assert.deepEqual(systemOverrides, [], 'system media queries must not disable explicitly enabled app motion');
+  const base = read('base.css');
+  assert.match(base, /html\[data-motion="off"\][\s\S]*?animation:\s*none\s*!important/);
+  assert.match(base, /html\[data-motion="off"\][\s\S]*?transition:\s*none\s*!important/);
 });
 
 test('terminal styles define adjustable pane geometries and divider tracks', () => {
@@ -198,7 +207,7 @@ test('settings dialog has stable sizing, hierarchy, and focused controls', () =>
   assert.match(menus, /update-action:focus-visible/);
 });
 
-test('settings motion uses corporate timing and reduced-motion fallback', () => {
+test('settings motion uses corporate timing with app-controlled animations', () => {
   const menus = read('menus.css');
   assert.match(menus, /cubic-bezier\(\.2,\s*0,\s*0,\s*1\)/);
   assert.match(menus, /280ms/);
@@ -217,9 +226,6 @@ test('settings motion uses corporate timing and reduced-motion fallback', () => 
   assert.match(menus, /settings-font-size-button:active/);
   assert.match(menus, /update-action:active/);
   assert.match(menus, /settings-nav button:active/);
-  assert.match(menus, /prefers-reduced-motion:\s*reduce/);
-  assert.match(menus, /transition:\s*none/);
-  assert.match(menus, /animation:\s*none/);
 });
 
 test('settings layout adapts and update progress includes a track', () => {
@@ -250,7 +256,6 @@ test('token usage surface owns accessible popover, compact groups, and responsiv
   assert.match(terminal, /\.usage-request-grid[\s\S]*?grid-template-columns/);
   assert.match(terminal, /@keyframes\s+usage-details-in[\s\S]*?opacity:\s*0[\s\S]*?transform:[\s\S]*?opacity:\s*1/);
   assert.match(terminal, /\.terminal-pane-usage-details:not\(\[hidden\]\)[\s\S]*?animation:\s*usage-details-in\s+180ms/);
-  assert.match(terminal, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?transition:\s*none[\s\S]*?animation:\s*none/);
   assert.match(sidebar, /\.group-usage/);
   assert.doesNotMatch(terminal, /#status-bar\.(ok|warn)/);
 });

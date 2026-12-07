@@ -179,10 +179,6 @@
   #status-bar { padding-left: 10px; padding-right: 10px; gap: 6px; }
   .terminal-pane-usage-details { right: 7px; width: calc(100% - 14px); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .terminal-pane-usage-details { transition: none; }
-  .terminal-pane-usage-details:not([hidden]) { animation: none; }
-}
 #terminal { flex: 1; position: relative; min-height: 0; padding: 0; }
 .term-host {
   position: absolute;

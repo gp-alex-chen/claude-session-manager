@@ -171,13 +171,12 @@ export function renderSessionList({
     plus.type = 'button';
     plus.title = '在 ' + startDir + ' 新建会话';
     plus.setAttribute('aria-label', '在「' + (labels.get(identity) || '项目') + '」中新建会话');
+    plus.setAttribute('aria-haspopup', 'menu');
+    plus.setAttribute('aria-expanded', 'false');
     plus.innerHTML = [
       '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"',
       ' fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"',
-      ' stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2',
-      'h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2',
-      ' 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M9 15h6"/>',
-      '<path d="M12 18v-6"/></svg>',
+      ' stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg>',
     ].join('');
     plus.addEventListener('click', (event) => {
       event.stopPropagation();

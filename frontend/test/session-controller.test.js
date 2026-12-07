@@ -1445,9 +1445,10 @@ test('project plus offers registered agents and routes Codex to its backend', as
   await f.controller.initialize();
   const plus = f.listRoot.children[0].children[0].children.find((node) => node.className === 'plus');
   plus.click();
-  const menu = f.documentRef.body.children.find((node) => node.id === 'ctx-menu');
-  assert.deepEqual(menu.children.map((node) => node.textContent), ['新建 Claude 会话', '新建 Codex 会话']);
-  await menu.children[1].click();
+  const menu = f.documentRef.body.children.find((node) => node.id === 'agent-ring');
+  const choices = menu.children.filter((node) => node.dataset.provider);
+  assert.deepEqual(choices.map((node) => node.dataset.provider), ['claude', 'codex']);
+  await choices[1].click();
   assert.deepEqual(calls, [['codex', 'C:/work']]);
 });
 
@@ -1581,8 +1582,8 @@ test('group heads show a stateful folder icon and an icon-only new-session butto
   assert.equal(head.children[4].className, 'plus');
   assert.match(head.children[4].innerHTML, /<svg/);
   assert.equal(head.children[4].type, 'button');
-  assert.match(head.children[4].innerHTML, /M6 22a2 2/);
-  assert.match(head.children[4].innerHTML, /M12 18v-6/);
+  assert.match(head.children[4].innerHTML, /M5 12h14M12 5v14/);
+  assert.equal(head.children[4].attributes.get('aria-haspopup'), 'menu');
   assert.match(head.children[3].title, /项目累计 1.02K/);
 });
 

@@ -33,6 +33,7 @@ export function createAppState() {
     currentTheme: 'claude',
     terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
     uiTheme: 'light',
+    uiAnimations: true,
     usageSummary: null,
     usageToken: null,
     usageSessionID: '',

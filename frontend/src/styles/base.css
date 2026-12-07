@@ -13,6 +13,17 @@ body {
 }
 #app { display: flex; flex: 1; min-height: 0; }
 
+/* Apply the app preference to menus and body portals too. Terminal-rendered
+   content and cursor animation remain under xterm's control. These explicit
+   overrides take priority over component-specific animation declarations.
+   The app setting is independent of the system motion preference. */
+html[data-motion="off"] :not(.xterm, .xterm *),
+html[data-motion="off"] :not(.xterm, .xterm *)::before,
+html[data-motion="off"] :not(.xterm, .xterm *)::after {
+  animation: none !important;
+  transition: none !important;
+}
+
 /* Scrollbars: fine, dark, and low contrast. */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-track { background: transparent; }

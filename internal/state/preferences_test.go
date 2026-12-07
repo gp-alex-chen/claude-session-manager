@@ -25,6 +25,28 @@ func TestPreferencesSurviveRestartAndPreserveOtherKeys(t *testing.T) {
 	}
 }
 
+func TestAnimationPreferencePersistsAndRejectsInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if err := store.SetPreference("ui-theme", "dark"); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []string{"false", "true"} {
+		if err := store.SetPreference("ui-animations", enabled); err != nil {
+			t.Fatal(err)
+		}
+		for _, invalid := range []string{"", "on", "off", "False", "0", "null"} {
+			if err := store.SetPreference("ui-animations", invalid); err == nil {
+				t.Fatalf("accepted invalid animation preference %q", invalid)
+			}
+		}
+		values, err := NewStore(dir).Preferences()
+		if err != nil || values["ui-animations"] != enabled || values["ui-theme"] != "dark" {
+			t.Fatalf("preferences=%v err=%v", values, err)
+		}
+	}
+}
+
 func TestProviderFilterPreferenceValidationAndCanonicalPersistence(t *testing.T) {
 	dir := t.TempDir()
 	s := NewStore(dir)
