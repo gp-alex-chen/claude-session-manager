@@ -58,6 +58,7 @@ type AgentInfo struct {
 	StartedAt    int64  `json:"startedAt"`
 
 	IdentityConfirmed bool `json:"identityConfirmed,omitempty"`
+	BackgroundTasks   int  `json:"backgroundTasks,omitempty"`
 }
 
 type Fetcher func(context.Context) ([]AgentInfo, string)

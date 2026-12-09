@@ -332,7 +332,7 @@ export function createPaneView(deps) {
       const id = state.newToReal.get(token) || token;
       const current = sessionPresentation(state, id, classify(id));
       const terminal = state.terminals.get(token);
-      pane.status.textContent = terminal?.exited ? '会话已退出' : current.label;
+      pane.status.textContent = terminal?.exited ? '会话已退出' : current.statusText;
       pane.status.dataset.status = terminal?.exited ? 'idle' : current.kind;
       pane.note.textContent = !terminal?.exited && current.kind === 'blocked'
         ? current.label === '待审批' ? '在 CLI 中处理审批' : '在 CLI 中处理输入'

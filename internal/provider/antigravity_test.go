@@ -172,6 +172,46 @@ func TestAntigravityStatusMappingDoesNotInferSuccess(t *testing.T) {
 	}
 }
 
+func TestAntigravityBackgroundTasksCoexistWithForegroundStatus(t *testing.T) {
+	const token = "new-antigravity-tasks"
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	p := NewAntigravity(AntigravityConfig{})
+	p.runtimes[token] = &antigravityRuntime{snapshotPath: path}
+	for _, tc := range []struct {
+		payload, state, waitingFor string
+		backgroundTasks            int
+	}{
+		{`{"agent_state":"idle"}`, "idle", "", 0},
+		{`{"agent_state":"idle","task_count":1}`, "idle", "", 1},
+		{`{"agent_state":"idle","tool_confirmation_pending":true,"task_count":2}`, "blocked", "approval", 2},
+		{`{"agent_state":"idle","task_count":1}`, "idle", "", 1},
+		{`{"agent_state":"idle"}`, "idle", "", 0},
+	} {
+		if err := WriteAntigravitySnapshot(strings.NewReader(tc.payload), path); err != nil {
+			t.Fatal(err)
+		}
+		list, err := p.Status(context.Background())
+		if err != nil || len(list) != 1 {
+			t.Fatalf("status = %#v, %v", list, err)
+		}
+		data, err := json.Marshal(list[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status struct {
+			State           string `json:"state"`
+			WaitingFor      string `json:"waitingFor"`
+			BackgroundTasks int    `json:"backgroundTasks"`
+		}
+		if err := json.Unmarshal(data, &status); err != nil {
+			t.Fatal(err)
+		}
+		if status.State != tc.state || status.WaitingFor != tc.waitingFor || status.BackgroundTasks != tc.backgroundTasks {
+			t.Fatalf("%s produced %s, want state %q, wait %q, and %d background tasks", tc.payload, data, tc.state, tc.waitingFor, tc.backgroundTasks)
+		}
+	}
+}
+
 func TestAntigravityRefreshSignalsOnlyChangedTerminalAndRetainsQuietState(t *testing.T) {
 	root := t.TempDir()
 	var updates atomic.Int64

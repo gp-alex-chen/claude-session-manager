@@ -46,6 +46,7 @@ type antigravitySnapshot struct {
 	ConversationTitle   string          `json:"conversation_title"`
 	AgentState          string          `json:"agent_state"`
 	ConfirmationPending bool            `json:"tool_confirmation_pending"`
+	TaskCount           int             `json:"task_count,omitempty"`
 	Quota               json.RawMessage `json:"quota,omitempty"`
 	PlanTier            string          `json:"plan_tier,omitempty"`
 	QuotaObservedAt     int64           `json:"quota_observed_at,omitempty"`
@@ -444,6 +445,7 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 			r.info.Status = "unknown"
 			r.info.Name = ""
 			r.info.WaitingFor = ""
+			r.info.BackgroundTasks = 0
 		}
 	}
 	r.info.Cwd = r.dir
@@ -461,6 +463,7 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 func antigravityAgent(token string, s antigravitySnapshot) agent.AgentInfo {
 	name := antigravityTitle(s.ConversationTitle)
 	info := agent.AgentInfo{Provider: string(Antigravity), SessionID: token, RuntimeToken: token, Kind: "interactive", Name: name, State: "unknown", Status: "unknown"}
+	info.BackgroundTasks = max(s.TaskCount, 0)
 	if uuidPattern.MatchString(s.ConversationID) {
 		info.SessionID = s.ConversationID
 	}

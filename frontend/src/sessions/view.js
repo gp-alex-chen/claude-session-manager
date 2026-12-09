@@ -227,7 +227,11 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
   for (const item of listRoot.querySelectorAll('.session-item')) {
     const info = sessionPresentation(state, item.dataset.id, agentController.classifyAgent(item.dataset.id));
     const status = item.querySelector('.s-status');
-    if (status) { status.textContent = item.dataset.deletionPending === 'true' ? '删除待核验' : info.label; status.dataset.status = item.dataset.deletionPending === 'true' ? 'pending' : info.kind; }
+    if (status) {
+      const deletionPending = item.dataset.deletionPending === 'true';
+      status.textContent = deletionPending ? '删除待核验' : info.statusText;
+      status.dataset.status = deletionPending ? 'pending' : info.kind;
+    }
     const unread = item.querySelector('.s-unread');
     if (unread) unread.hidden = !info.unread;
     const time = item.querySelector('.s-time-value');
@@ -333,7 +337,7 @@ function renderSessionRow({
   item.appendChild(nameRow);
   const info = sessionPresentation(state, session.id, agentController.classifyAgent(session.id));
   const metadata = el('div', 's-time');
-  const status = el('span', 's-status', info.label);
+  const status = el('span', 's-status', info.statusText);
   status.dataset.status = info.kind;
   const unread = el('span', 's-unread', '未读');
   unread.hidden = !info.unread;

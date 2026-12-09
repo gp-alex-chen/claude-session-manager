@@ -472,6 +472,30 @@ test('pane footer follows actual waiting state and keeps CLI approval in the ter
   assert.equal(footer.hidden, true);
 });
 
+test('pane shows Antigravity background tasks alongside input and approval waits', () => {
+  const f = makeFixture();
+  f.controller.showSession('a', { paneId: 'pane-0' });
+  const [status, note] = f.controller.view.paneRoot('pane-0').children[3].children;
+  f.state.runningAgents.set('a', { provider: 'antigravity', backgroundTasks: 1 });
+  f.controller.view.updateStatuses(f.state, () => 'open');
+  assert.equal(status.textContent, '等待输入 · 1 个后台任务运行中');
+  assert.equal(status.dataset.status, 'open');
+
+  f.state.runningAgents.set('a', { provider: 'antigravity', waitingFor: 'approval', backgroundTasks: 2 });
+  f.controller.view.updateStatuses(f.state, () => 'blocked');
+  assert.equal(status.textContent, '待审批 · 2 个后台任务运行中');
+  assert.equal(status.dataset.status, 'blocked');
+  assert.equal(note.textContent, '在 CLI 中处理审批');
+
+  f.state.terminals.get('a').exited = true;
+  f.controller.view.updateStatuses(f.state, () => 'blocked');
+  assert.equal(status.textContent, '会话已退出');
+  f.state.terminals.get('a').exited = false;
+  f.state.runningAgents.set('a', { provider: 'antigravity' });
+  f.controller.view.updateStatuses(f.state, () => 'open');
+  assert.equal(status.textContent, '等待输入');
+});
+
 test('pane mutations notify the usage surface after DOM state is synchronized', () => {
   const fixture = makeFixture();
   fixture.controller.initialize();

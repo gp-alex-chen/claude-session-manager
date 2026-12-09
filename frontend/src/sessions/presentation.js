@@ -14,8 +14,10 @@ export function sessionPresentation(state, id, classification = 'idle') {
   const label = kind === 'blocked'
     ? agent?.waitingFor === 'userInput' ? '等待回答' : agent?.waitingFor === 'approval' ? '待审批' : '等待处理'
     : labels[kind] || '状态未知';
+  const backgroundTasks = live ? agent?.backgroundTasks ?? 0 : 0;
+  const statusText = backgroundTasks > 0 ? `${label} · ${backgroundTasks} 个后台任务运行中` : label;
   return {
-    kind, label, unread: state.unreadSessions.has(id),
+    kind, label, statusText, unread: state.unreadSessions.has(id),
     hideTime: ['working', 'open', 'unknown-open', 'blocked', 'bg'].includes(kind),
   };
 }

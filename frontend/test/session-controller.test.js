@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createSessionController } from '../src/sessions/controller.js';
 import { listSig, pairPendingSessions } from '../src/sessions/pairing.js';
-import { renderSessionList, renderHiddenSessions } from '../src/sessions/view.js';
+import { renderSessionList, renderHiddenSessions, updateNavigationPresentation } from '../src/sessions/view.js';
 
 class FakeClassList {
   constructor() { this.values = new Set(); }
@@ -2453,6 +2453,30 @@ test('session rows combine provider and status on the left without a duplicate r
   assert.equal(fallback.textContent, '●');
   assert.equal(fallback.title, '<Future Agent> · 未打开');
   assert.equal(fallback.innerHTML, '');
+});
+
+test('sidebar shows and clears Antigravity background tasks while the session waits for input', () => {
+  const listRoot = new FakeNode();
+  const state = createAppState();
+  const id = 'new-antigravity-tasks';
+  state.terminals.set(id, { exited: false });
+  state.runningAgents.set(id, { provider: 'antigravity', backgroundTasks: 1 });
+  const agentController = { classifyAgent: () => 'open' };
+  renderSessionList({
+    listRoot, list: [{ ...session(id), provider: 'antigravity' }],
+    state, agentController, el: iconTestElement,
+    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
+  });
+  const row = listRoot.children[0].children[1].children[0];
+  const status = row.children[1].children.find(child => child.className === 's-status');
+  assert.equal(status.textContent, '等待输入 · 1 个后台任务运行中');
+
+  row.querySelector = selector => selector === '.s-status' ? status : null;
+  listRoot.querySelectorAll = selector => selector === '.session-item' ? [row] : [];
+  state.runningAgents.set(id, { provider: 'antigravity' });
+  updateNavigationPresentation({ listRoot, state, agentController, projectStats: new Map() });
+  assert.equal(status.textContent, '等待输入');
+  assert.equal(status.dataset.status, 'open');
 });
 
 test('hidden sessions show product icons without changing names or restore targets', () => {
