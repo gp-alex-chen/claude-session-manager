@@ -46,7 +46,11 @@ func newSharedCodexLive(lookup func(string) (string, error), env []string, root 
 				return nil, err
 			}
 		}
-		return startSharedCodexProcess(ctx, bin, dir, env, nil, generation, nil)
+		instance, err := startSharedCodexProcess(ctx, bin, dir, env, nil, generation, nil)
+		if err == nil && p.historyChanged != nil {
+			go p.watchSharedHistory(ctx, instance)
+		}
+		return instance, err
 	})
 	p.CodexAdapter = NewCodex(&CodexRPC{Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
 		_, conn, err := p.shared.connect(ctx)

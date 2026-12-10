@@ -271,6 +271,14 @@ func (r *Registry) SessionsFor(ctx context.Context, ids []ID) ([]Session, []erro
 }
 
 func (r *Registry) QuerySessions(ctx context.Context, ids []ID) ([]Session, []ID, []error) {
+	return r.querySessions(ctx, ids, false)
+}
+
+func (r *Registry) RefreshSessions(ctx context.Context, ids []ID) ([]Session, []ID, []error) {
+	return r.querySessions(ctx, ids, true)
+}
+
+func (r *Registry) querySessions(ctx context.Context, ids []ID, fresh bool) ([]Session, []ID, []error) {
 	selected := make(map[ID]bool, len(ids))
 	for _, id := range ids {
 		selected[id] = true
@@ -295,6 +303,14 @@ func (r *Registry) QuerySessions(ctx context.Context, ids []ID) ([]Session, []ID
 		go func(i int) {
 			defer wg.Done()
 			item := &results[i]
+			if fresh {
+				if source, ok := item.provider.(interface {
+					ListFreshSessions(context.Context) ([]Session, error)
+				}); ok {
+					item.sessions, item.err = source.ListFreshSessions(ctx)
+					return
+				}
+			}
 			item.sessions, item.err = item.provider.(HistoryProvider).ListSessions(ctx)
 		}(i)
 	}

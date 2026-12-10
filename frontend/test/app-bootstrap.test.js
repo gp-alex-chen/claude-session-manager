@@ -151,6 +151,7 @@ function makeFixture(options = {}) {
         refreshFoldState: () => calls.routed.push(['fold']),
         syncActiveHighlight: () => calls.routed.push(['active']),
         handleTerminalExit: (...value) => calls.routed.push(['session-exit', value]),
+        requestHistoryRefresh: async (ids) => { calls.routed.push(['history-refresh', ids]); },
       });
     },
     settings: (deps) => {
@@ -275,12 +276,20 @@ test('start is idempotent and initializes session/settings once', async () => {
   const first = fixture.app.start();
   const second = fixture.app.start();
   assert.equal(first, second);
-  assert.equal(fixture.runtimeListeners.size, 5);
+  assert.equal(fixture.runtimeListeners.size, 6);
   assert.equal(fixture.windowListeners.size, 1);
   assert.deepEqual(fixture.calls.starts, { agent: 0, terminal: 0, session: 0, settings: 0, usage: 0 });
   await first;
   assert.deepEqual(fixture.calls.starts, { agent: 1, terminal: 0, session: 1, settings: 1, usage: 1 });
   assert.deepEqual(fixture.calls.initializes, { agent: 0, terminal: 0, session: 1, settings: 1, usage: 0 });
+});
+
+test('passes native restoration bindings through to the session controller', () => {
+  const fixture = makeFixture();
+  const backend = fixture.calls.factories.session.backend;
+  for (const name of ['BeginSessionRestore', 'RestoreSession', 'EndSessionRestore']) {
+    assert.equal(typeof backend[name], 'function', name);
+  }
 });
 
 test('terminal becomes interactive after local setup while background restoration is pending', async () => {
@@ -321,6 +330,18 @@ test('runtime and resize events route to the matching controllers', async () => 
   assert.equal(fixture.calls.resize, 1);
 });
 
+test('backend history notifications refresh only their reported sources', async () => {
+  const fixture = makeFixture();
+  await fixture.app.start();
+  const event = fixture.runtimeListeners.get('sessions:history-changed');
+  assert.equal(typeof event, 'function');
+  await event(['codex']);
+  assert.deepEqual(fixture.calls.routed.at(-1), ['history-refresh', ['codex']]);
+  fixture.app.stop();
+  await event(['codex']);
+  assert.deepEqual(fixture.calls.routed.filter(([type]) => type === 'history-refresh'), [['history-refresh', ['codex']]]);
+});
+
 test('stop is idempotent and uses returned event cancellation functions', async () => {
   const fixture = makeFixture({ cancelEvents: true });
   fixture.app.start();
@@ -339,7 +360,7 @@ test('stop falls back to EventsOff when EventsOn returns no cancel function', ()
   fixture.app.start();
   fixture.app.stop();
   assert.deepEqual(fixture.eventsOff, [
-    'update:progress', 'update:state', 'term:exit', 'term:data', 'agents:update',
+    'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'agents:update',
   ]);
 });
 
@@ -351,7 +372,7 @@ test('stop permits a clean second start and fresh initialization', async () => {
   await ready;
   assert.deepEqual(fixture.calls.starts, { agent: 2, terminal: 0, session: 2, settings: 2, usage: 2 });
   assert.deepEqual(fixture.calls.initializes, { agent: 0, terminal: 0, session: 2, settings: 2, usage: 0 });
-  assert.equal(fixture.runtimeListeners.size, 5);
+  assert.equal(fixture.runtimeListeners.size, 6);
 });
 
 test('initializer failure is contained while the other initializer still runs', async () => {

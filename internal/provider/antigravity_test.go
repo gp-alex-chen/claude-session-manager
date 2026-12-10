@@ -212,6 +212,37 @@ func TestAntigravityBackgroundTasksCoexistWithForegroundStatus(t *testing.T) {
 	}
 }
 
+func TestAntigravityHistorySignalsConfirmedMetadataChanges(t *testing.T) {
+	const token = "new-antigravity-history"
+	const id = "01900000-0000-7000-8000-000000000001"
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	signals := 0
+	p := NewAntigravity(AntigravityConfig{OnHistoryChanged: func() { signals++ }})
+	p.runtimes[token] = &antigravityRuntime{snapshotPath: path}
+	for _, tc := range []struct {
+		snapshot string
+		signals  int
+	}{
+		{`{"agent_state":"working","conversation_title":"Unconfirmed"}`, 0},
+		{`{"conversation_id":"` + id + `","agent_state":"working"}`, 1},
+		{`{"conversation_id":"` + id + `","agent_state":"idle","task_count":2}`, 1},
+		{`{"conversation_id":"` + id + `","conversation_title":"Native title","agent_state":"idle"}`, 2},
+		{`{"conversation_id":"` + id + `","agent_state":"working"}`, 2},
+		{`{"conversation_id":"` + id + `","conversation_title":"Native title","agent_state":"working"}`, 2},
+		{`{"conversation_id":"01900000-0000-7000-8000-000000000002","conversation_title":"Ambiguous switch"}`, 2},
+	} {
+		if err := WriteAntigravitySnapshot(strings.NewReader(tc.snapshot), path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Status(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if signals != tc.signals {
+			t.Fatalf("snapshot %s signalled %d times, want %d", tc.snapshot, signals, tc.signals)
+		}
+	}
+}
+
 func TestAntigravityRefreshSignalsOnlyChangedTerminalAndRetainsQuietState(t *testing.T) {
 	root := t.TempDir()
 	var updates atomic.Int64

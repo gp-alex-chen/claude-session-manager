@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -14,12 +15,14 @@ type CodexHistory interface {
 // CodexAdapter uses the CLI's public app-server API for metadata, never parses
 // Codex's private transcript/database format. Mutations use public APIs too.
 type CodexAdapter struct {
-	History  CodexHistory
-	mu       sync.Mutex
-	cached   []Session
-	lastErr  error
-	lastRead time.Time
-	now      func() time.Time
+	History         CodexHistory
+	mu              sync.Mutex
+	cached          []Session
+	lastErr         error
+	lastRead        time.Time
+	historyRevision atomic.Uint64
+	cachedRevision  uint64
+	now             func() time.Time
 }
 
 func NewCodex(history CodexHistory) *CodexAdapter {
@@ -52,7 +55,8 @@ func (p *CodexAdapter) ListSessions(ctx context.Context) ([]Session, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()
-	if !p.lastRead.IsZero() && now.Sub(p.lastRead) < 10*time.Second {
+	revision := p.historyRevision.Load()
+	if revision == p.cachedRevision && !p.lastRead.IsZero() && now.Sub(p.lastRead) < 10*time.Second {
 		return append([]Session(nil), p.cached...), p.lastErr
 	}
 	if p.History == nil {
@@ -63,14 +67,18 @@ func (p *CodexAdapter) ListSessions(ctx context.Context) ([]Session, error) {
 		p.cached = append([]Session(nil), list...)
 	}
 	p.lastRead = now
+	p.cachedRevision = revision
 	p.lastErr = err
 	return append([]Session(nil), p.cached...), err
 }
 
+func (p *CodexAdapter) ListFreshSessions(ctx context.Context) ([]Session, error) {
+	p.invalidateHistory()
+	return p.ListSessions(ctx)
+}
+
 func (p *CodexAdapter) invalidateHistory() {
-	p.mu.Lock()
-	p.lastRead = time.Time{}
-	p.mu.Unlock()
+	p.historyRevision.Add(1)
 }
 
 func (p *CodexAdapter) Rename(ctx context.Context, id, name string) error {

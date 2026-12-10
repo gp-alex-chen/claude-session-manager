@@ -85,6 +85,8 @@ type App struct {
 	pendingAdoptions       map[string]*pendingAdoption
 	cancelledAdoptions     map[string]struct{}
 	statusChanged          chan struct{}
+	historyChanged         chan struct{}
+	dirtyHistoryProviders  sync.Map
 }
 
 func NewApp() *App {
@@ -105,6 +107,7 @@ func NewAppWithStore(store *state.Store) *App {
 		pendingAdoptions:   make(map[string]*pendingAdoption),
 		cancelledAdoptions: make(map[string]struct{}),
 		statusChanged:      make(chan struct{}, 1),
+		historyChanged:     make(chan struct{}, 1),
 	}
 	a.terms = terminal.NewManager(terminal.Callbacks{}, func(ids []string) error {
 		return a.store.SaveOpen(ids)
@@ -138,9 +141,13 @@ func (a *App) startup(ctx context.Context) {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	observeClaudeHistory := a.claudeHistoryObserver()
 	watcher := agent.NewWatcherWithObserver(func([]agent.AgentInfo) {
 		a.signalProviderUpdate()
-	}, func(list []agent.AgentInfo) { a.observeNotificationSource(ctx, "claude", list) })
+	}, func(list []agent.AgentInfo) {
+		observeClaudeHistory(list)
+		a.observeNotificationSource(ctx, "claude", list)
+	})
 	// Register the candidate before stopping the old watcher. Stop may wait on
 	// its fetch loop, so it must never run while lifecycleMu is held.
 	a.launchMu.Lock()
@@ -280,15 +287,20 @@ type ProviderSessionsResult struct {
 }
 
 func (a *App) ListSessionsForProviders(ids []string) (ProviderSessionsResult, error) {
-	return a.filteredProviderSessions(ids)
+	return a.filteredProviderSessions(ids, false)
 }
+
+func (a *App) RefreshSessionsForProviders(ids []string) (ProviderSessionsResult, error) {
+	return a.filteredProviderSessions(ids, true)
+}
+
 func (a *App) ListHiddenSessionsForProviders(ids []string) (ProviderSessionsResult, error) {
-	result, err := a.filteredProviderSessions(ids)
+	result, err := a.filteredProviderSessions(ids, false)
 	result.Sessions = result.ArchivedSessions
 	result.ArchivedSessions = nil
 	return result, err
 }
-func (a *App) filteredProviderSessions(ids []string) (ProviderSessionsResult, error) {
+func (a *App) filteredProviderSessions(ids []string, fresh bool) (ProviderSessionsResult, error) {
 	if len(ids) == 0 {
 		return ProviderSessionsResult{}, errors.New("至少选择一种会话来源")
 	}
@@ -302,6 +314,10 @@ func (a *App) filteredProviderSessions(ids []string) (ProviderSessionsResult, er
 			out = append(out, provider.ID(id))
 			seen[id] = true
 		}
+	}
+	if fresh {
+		list, succeeded, warnings := a.providers.RefreshSessions(a.runtimeContext(), out)
+		return a.formatProviderSessions(list, succeeded, warnings), nil
 	}
 	return a.listProviderSessions(out), nil
 }

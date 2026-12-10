@@ -25,6 +25,60 @@ func initializeSharedFixture(t *testing.T, ctx context.Context, conn io.ReadWrit
 	return rpc
 }
 
+func TestCodexSharedHistoryEventsIntegration(t *testing.T) {
+	bin, home, _, id, env := codexIntegrationFixture(t)
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[features]\nplugins=false\nremote_control=false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"OPENAI_API_KEY":"TEST_NOT_REAL_NO_MODEL_TURN"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := newSharedCodexLive(func(string) (string, error) { return bin, nil }, env, home, nil)
+	defer p.CloseService()
+	events := make(chan struct{}, 16)
+	p.SetHistoryChanged(func() {
+		select {
+		case events <- struct{}{}:
+		default:
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	_, connection, err := p.shared.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	actor := initializeSharedFixture(t, ctx, connection)
+	select {
+	case <-events:
+	case <-ctx.Done():
+		t.Fatal("history observer did not initialize")
+	}
+	if err := actor.call("thread/resume", map[string]any{"threadId": id}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := p.ListSessions(ctx)
+	if err != nil || len(rows) != 1 || rows[0].Ref.ID != id {
+		t.Fatalf("initial snapshot: %v, %v", rows, err)
+	}
+	const title = "Changed on the other WebSocket"
+	if err := actor.call("thread/name/set", map[string]any{"threadId": id, "name": title}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case <-events:
+			rows, err = p.ListSessions(ctx)
+			if err == nil && len(rows) == 1 && rows[0].Name == title {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("app-server rename did not invalidate the cached history: %v, %v", rows, err)
+		}
+	}
+}
+
 func TestCodexSharedWebSocketConnectionsIntegration(t *testing.T) {
 	bin, home, dir, _, env := codexIntegrationFixture(t)
 	pa, pb := filepath.Join(dir, "project A"), filepath.Join(dir, "project B")

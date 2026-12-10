@@ -14,6 +14,10 @@ func (p *AntigravityAdapter) ListSessions(ctx context.Context) ([]Session, error
 	return p.readHistory(ctx, false, "")
 }
 
+func (p *AntigravityAdapter) ListFreshSessions(ctx context.Context) ([]Session, error) {
+	return p.readHistory(ctx, true, "")
+}
+
 func (p *AntigravityAdapter) readHistory(parent context.Context, force bool, bin string) ([]Session, error) {
 	if parent == nil {
 		parent = context.Background()

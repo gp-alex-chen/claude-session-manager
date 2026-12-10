@@ -39,7 +39,9 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 	})
 	if withCodex {
 		lookup := func(name string) (string, error) { return a.lookPath(name) }
-		_ = r.Register(provider.NewSharedCodexLive(lookup, a.signalProviderUpdate, a.store))
+		codex := provider.NewSharedCodexLive(lookup, a.signalProviderUpdate, a.store)
+		codex.SetHistoryChanged(func() { a.signalHistoryChanged(provider.Codex) })
+		_ = r.Register(codex)
 		userSettings := ""
 		runtimeRoot := ""
 		if home, err := userHomeDir(); err == nil && home != "" {
@@ -48,6 +50,7 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 		}
 		_ = r.Register(provider.NewAntigravity(provider.AntigravityConfig{
 			Lookup: lookup, OnChange: a.signalProviderUpdate,
+			OnHistoryChanged: func() { a.signalHistoryChanged(provider.Antigravity) },
 			UserSettingsPath: userSettings,
 			OnError:          func(err error) { a.log("清理 Antigravity 临时文件失败: " + err.Error()) },
 			TempRoot:         runtimeRoot,
@@ -170,6 +173,7 @@ func (a *App) codexStatusLocked(ctx context.Context, force bool) []agent.AgentIn
 				continue
 			}
 		}
+		wasBound := a.terms.IsSession(info.RuntimeToken, info.SessionID)
 		if err := a.terms.BindCodexSession(info.RuntimeToken, info.SessionID); err != nil {
 			if !a.terms.IsSession(info.RuntimeToken, info.SessionID) {
 				_ = a.terms.UnbindCodexSession(info.RuntimeToken)
@@ -178,6 +182,9 @@ func (a *App) codexStatusLocked(ctx context.Context, force bool) []agent.AgentIn
 			continue
 		}
 		info.Restorable = true
+		if !wasBound {
+			a.signalHistoryChanged(provider.Codex)
+		}
 	}
 	return list
 }
@@ -223,6 +230,8 @@ func (a *App) watchProviderUpdates(ctx context.Context) {
 			return
 		case <-a.statusChanged:
 			a.emitAgentUpdate(ctx)
+		case <-a.historyChanged:
+			a.emitHistoryChanged(ctx)
 		}
 	}
 }

@@ -65,6 +65,33 @@ func TestFilteredHistorySkipsUnselectedAdaptersAndFiltersArchive(t *testing.T) {
 	}
 }
 
+func TestRefreshHistoryBypassesOnlyTheRequestedCache(t *testing.T) {
+	a, _, _, _ := testApp(t)
+	ref := provider.SessionRef{Provider: provider.Codex, ID: "01900000-0000-7000-8000-000000000001"}
+	history := &countedFilterHistory{rows: []provider.Session{{Ref: ref, Dir: "fixture", Name: "before"}}}
+	if err := a.providers.Register(provider.NewCodex(history)); err != nil {
+		t.Fatal(err)
+	}
+	claude, _ := a.providers.Lookup(provider.Claude)
+	claudeReads := 0
+	claude.(*provider.ClaudeAdapter).FreshHistory = func() ([]*session.Session, error) {
+		claudeReads++
+		return nil, nil
+	}
+	if _, err := a.ListSessionsForProviders([]string{"codex"}); err != nil {
+		t.Fatal(err)
+	}
+	history.rows[0].Name = "after"
+	cached, err := a.ListSessionsForProviders([]string{"codex"})
+	if err != nil || len(cached.Sessions) != 1 || cached.Sessions[0].Name != "before" || history.calls != 1 {
+		t.Fatalf("expected cached history: %v err=%v calls=%d", cached, err, history.calls)
+	}
+	fresh, err := a.RefreshSessionsForProviders([]string{"codex", "codex"})
+	if err != nil || len(fresh.Sessions) != 1 || fresh.Sessions[0].Name != "after" || history.calls != 2 || claudeReads != 0 {
+		t.Fatalf("expected fresh Codex history: %v err=%v codex=%d claude=%d", fresh, err, history.calls, claudeReads)
+	}
+}
+
 func TestFilteredHistoryFailureIsNotReportedAsAnEmptySuccessfulBaseline(t *testing.T) {
 	a, _, _, _ := testApp(t)
 	path := filepath.Join(t.TempDir(), "not-a-directory")

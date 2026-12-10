@@ -678,7 +678,7 @@ func TestFrontendBindingMethodsRemainPresent(t *testing.T) {
 		"ListProjectFavorites", "SetProjectFavorite",
 		"LoadPreferences", "SetPreference",
 		"GetNotificationConfig", "SetNotificationConfig", "GetNotificationStatus", "TestNotification", "SetNotificationAttention",
-		"ListSessionsForProviders", "ListHiddenSessionsForProviders",
+		"ListSessionsForProviders", "ListHiddenSessionsForProviders", "RefreshSessionsForProviders",
 		"GetOpenSessionRefs", "SetCompletionBadge", "SetTaskbarStatus", "ReferenceCodexSession",
 	}
 	for _, name := range want {

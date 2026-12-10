@@ -6,6 +6,10 @@ import { renderProviderBadge } from './provider-icons.js';
 import { reviewHierarchy, retainReviewParents } from '../reviews/hierarchy.js';
 import { createAgentRing } from './agent-ring.js';
 
+const HISTORY_CHECK_MS = 5000;
+const HISTORY_RECONCILE_MS = 30_000;
+const HISTORY_FOCUS_MIN_AGE_MS = 10_000;
+
 export function createSessionController(deps) {
   const {
     state,
@@ -42,13 +46,16 @@ export function createSessionController(deps) {
     onVisibilityChange,
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval,
+    nowFn = Date.now,
   } = deps;
 
   let lastLoaded = [];
   let lastListSignature = null;
   let hiddenOpen = false;
   let newCounter = 0;
-  let refreshInFlight = false;
+  let activeHistoryLoads = 0;
+  const pendingHistoryRefresh = new Set();
+  const historyReadAt = new Map();
   let refreshTimer = null;
   let started = false;
   let addProjectBound = false;
@@ -77,7 +84,7 @@ export function createSessionController(deps) {
   let latestAgentIdentities = [];
   let identitiesEnabled = true;
   let historyLoading = false;
-  let historyWarnings = [];
+  const historyWarningsByProvider = new Map();
   let navigationEmpty = false;
   let emptySignature = '';
   const historyMessage = historyNotice ? el('p', 'history-message') : null;
@@ -90,16 +97,32 @@ export function createSessionController(deps) {
     historyRetry.addEventListener('click', async () => {
       if (historyLoading) return;
       try {
-        if (await loadSessions({ quiet: true }) === true) setStatus('历史已刷新', 'ok');
+        const providerIDs = historyProviders().filter(id => historyWarningsByProvider.has(id));
+        if (providerIDs.length && await loadSessions({ quiet: true, fresh: true, providerIDs }) === true) setStatus('历史已刷新', 'ok');
       } catch { /* The local notice retains the failure. */ }
     });
   }
 
+  function historyWarnings() {
+    if (!historyWarningsByProvider.size) return [];
+    return [...new Set(historyProviders().flatMap(id => historyWarningsByProvider.get(id) || []))];
+  }
+
+  function rememberHistoryWarnings(ids, warnings, succeeded = []) {
+    let changed = false;
+    for (const id of ids) changed = historyWarningsByProvider.delete(id) || changed;
+    if (!warnings?.length) return changed;
+    const failed = ids.filter(id => !succeeded.includes(id));
+    for (const id of failed.length ? failed : ids) historyWarningsByProvider.set(id, warnings);
+    return true;
+  }
+
   function renderHistoryNotice() {
+    const warnings = historyWarnings();
     if (historyNotice) {
-      historyNotice.hidden = !historyWarnings.length;
-      historyMessage.textContent = historyWarnings.length
-        ? '历史暂未完整载入，已打开的终端可继续使用。' + historyWarnings.join('；') : '';
+      historyNotice.hidden = !warnings.length;
+      historyMessage.textContent = warnings.length
+        ? '历史暂未完整载入，已打开的终端可继续使用。' + warnings.join('；') : '';
       historyRetry.disabled = historyLoading;
       historyRetry.textContent = historyLoading ? '正在刷新…' : '重试历史加载';
     }
@@ -108,17 +131,18 @@ export function createSessionController(deps) {
   }
 
   function renderEmptyNavigation() {
+    const historyIncomplete = historyWarnings().length > 0;
     const needsImport = !state.projects.length && !searchQuery && !openedOnly;
     const message = needsImport ? '导入文件夹以开始'
       : searchQuery ? '没有匹配的项目或会话' : openedOnly ? '尚无已打开的会话'
-      : historyWarnings.length ? '暂时无法读取完整历史'
+      : historyIncomplete ? '暂时无法读取完整历史'
         : historyLoading && !sessionsLoaded ? '正在读取会话…' : '添加项目或新建会话以开始';
     const hint = needsImport ? '选择项目文件夹后，只显示该目录的会话。'
       : searchQuery ? '调整搜索词或来源筛选后重试。'
       : openedOnly ? '关闭“已打开”筛选可浏览历史。'
-        : historyWarnings.length ? '可在上方重试；历史暂不可用不代表没有会话。'
+        : historyIncomplete ? '可在上方重试；历史暂不可用不代表没有会话。'
           : historyLoading && !sessionsLoaded ? '各来源会陆续显示，工作区仍可使用。' : '添加工作目录后，从项目行的 + 选择 Agent。';
-    const canAdd = !searchQuery && !openedOnly && (needsImport || ((!historyLoading || sessionsLoaded) && !historyWarnings.length)) && Boolean(addProjectButton);
+    const canAdd = !searchQuery && !openedOnly && (needsImport || ((!historyLoading || sessionsLoaded) && !historyIncomplete)) && Boolean(addProjectButton);
     const signature = [message, hint, canAdd].join('|');
     if (navigationEmpty && emptySignature === signature && listRoot.children.length) return;
     emptySignature = signature;
@@ -263,7 +287,7 @@ export function createSessionController(deps) {
     for (const item of rows) if (parents.has(item.dataset.id)) item.classList.remove('fold-hidden');
     updateNavigationPresentation({ listRoot, state, agentController,
       projectStats: projectNavigationStats(navigationSessions(), state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
-      historyIncomplete: Boolean(historyWarnings.length) });
+      historyIncomplete: historyWarnings().length > 0 });
   }
 
   async function openFromList(sessionInfo, options = {}) {
@@ -537,14 +561,14 @@ export function createSessionController(deps) {
     return response;
   }
 
-  async function readHistory(ids, restoreBatches = null, onResult = null) {
+  async function readHistory(ids, restoreBatches = null, onResult = null, fresh = false) {
+    const listByProvider = fresh ? backend.RefreshSessionsForProviders ?? backend.ListSessionsForProviders : backend.ListSessionsForProviders;
     // Older wrappers retain their combined request contract. The current
     // boundary supports isolated requests with a single frontend run owner.
-    if (typeof backend.BeginSessionRestore !== 'function' || typeof backend.ListSessionsForProviders !== 'function') {
-      const response = typeof backend.ListSessionsForProviders === 'function'
-        ? await backend.ListSessionsForProviders(ids) : await backend.ListSessions();
+    if (typeof backend.BeginSessionRestore !== 'function' || typeof listByProvider !== 'function') {
+      const response = typeof listByProvider === 'function' ? await listByProvider(ids) : await backend.ListSessions();
       const result = historyResponse(response, ids);
-      await onResult?.(result);
+      await onResult?.(result, ids);
       return result;
     }
     const settled = await Promise.allSettled(ids.map(async id => {
@@ -556,7 +580,7 @@ export function createSessionController(deps) {
           restoreBatches.set(id, batch.token);
           activeRestoreTokens.add(batch.token);
           result = historyResponse(batch.history, [id]);
-        } else result = historyResponse(await backend.ListSessionsForProviders([id]), [id]);
+        } else result = historyResponse(await listByProvider([id]), [id]);
         const belongsToProvider = row => (row.provider || 'claude') === id;
         result = { sessions: result.sessions.filter(belongsToProvider),
           archivedSessions: Array.isArray(result.archivedSessions) ? result.archivedSessions.filter(belongsToProvider) : undefined,
@@ -564,7 +588,7 @@ export function createSessionController(deps) {
       } catch (error) {
         result = { sessions: [], succeededProviders: [], warnings: [id + ': ' + error] };
       }
-      await onResult?.(result);
+      await onResult?.(result, [id]);
       return result;
     }));
     const rejected = settled.find(item => item.status === 'rejected');
@@ -609,23 +633,24 @@ export function createSessionController(deps) {
 
   // A UI refresh may supersede rendering, but startup still needs the exact
   // response it requested to match persisted IDs. Keep those two results apart.
-  async function loadHistorySnapshot({ quiet = false, skipUnchanged = false, isCurrent = () => true, restoreBatches = null, onHistory = null } = {}) {
+  async function loadHistorySnapshot({ quiet = false, skipUnchanged = false, isCurrent = () => true, restoreBatches = null, onHistory = null, providerIDs, fresh = false } = {}) {
+    const ids = providerIDs ?? historyProviders();
+    if (!ids.length) return { status: true, result: null };
     const request = ++requestGeneration;
     const archiveRequest = ++hiddenRequestGeneration;
     const selection = filterGeneration;
     const current = () => isCurrent() && request === requestGeneration && selection === filterGeneration;
     historyLoading = true;
     renderHistoryNotice();
-    const warnings = [];
     let result = null;
     let needsLegacyArchive = false;
     try {
-      result = await readHistory(historyProviders(), restoreBatches, async partial => {
+      result = await readHistory(ids, restoreBatches, async (partial, owners) => {
         if (!isCurrent()) return;
-        if (current() && partial.warnings?.length) {
-          warnings.push(...partial.warnings);
-          historyWarnings = [...warnings];
-          renderHistoryNotice();
+        if (current()) {
+          const readAt = nowFn();
+          for (const id of owners) historyReadAt.set(id, readAt);
+          if (rememberHistoryWarnings(owners, partial.warnings, partial.succeededProviders)) renderHistoryNotice();
         }
         if (await commitHistory(partial, request, selection, isCurrent) && current()) {
           const list = cachedProviderRows(historyByProvider);
@@ -645,11 +670,10 @@ export function createSessionController(deps) {
         // A filter may supersede rendering without revoking startup's local
         // response. Other providers keep querying while this one restores.
         if (isCurrent()) await onHistory?.(partial);
-      });
+      }, fresh);
       if (!isCurrent()) return { status: null, result: null };
       if (!current()) return { status: null, result };
       historyLoading = false;
-      historyWarnings = result.warnings || [];
       renderHistoryNotice();
       if (needsLegacyArchive && archiveRequest === hiddenRequestGeneration) void refreshHidden(true);
       return { status: !result.warnings?.length, result };
@@ -657,7 +681,9 @@ export function createSessionController(deps) {
       if (!isCurrent()) return { status: null, result: null };
       if (request !== requestGeneration || selection !== filterGeneration) return { status: null, result };
       historyLoading = false;
-      historyWarnings = [String(error)];
+      const readAt = nowFn();
+      for (const id of ids) historyReadAt.set(id, readAt);
+      rememberHistoryWarnings(ids, [String(error)]);
       renderHistoryNotice();
       if (quiet) throw error;
       setStatus('加载会话失败: ' + error, 'warn');
@@ -667,16 +693,71 @@ export function createSessionController(deps) {
 
   async function loadSessions(options) {
     const lifecycle = adoptionGeneration;
-    if (loadReviews) await loadReviews();
-    if (lifecycle !== adoptionGeneration) return null;
-    return (await loadHistorySnapshot(options)).status;
+    activeHistoryLoads++;
+    try {
+      if (loadReviews) await loadReviews();
+      if (lifecycle !== adoptionGeneration) return null;
+      return (await loadHistorySnapshot(options)).status;
+    } finally {
+      if (lifecycle === adoptionGeneration) {
+        activeHistoryLoads--;
+        flushPendingHistory();
+      }
+    }
   }
 
-  async function autoRefreshSessions() {
-    if (!filterReady || initializationRun || newLaunchInFlight || refreshInFlight) return;
-    refreshInFlight = true;
-    try { await loadSessions({ quiet: true, skipUnchanged: true }); }
-    finally { refreshInFlight = false; }
+  async function refreshScheduledHistory(ids = []) {
+    if (!filterReady || initializationRun || newLaunchInFlight || activeHistoryLoads) return;
+    const requested = new Set([...pendingHistoryRefresh, ...ids]);
+    const providerIDs = historyProviders().filter(id => requested.has(id));
+    const fresh = providerIDs.some(id => pendingHistoryRefresh.has(id));
+    pendingHistoryRefresh.clear();
+    if (!providerIDs.length) return;
+    const lifecycle = adoptionGeneration;
+    const status = await loadSessions({ quiet: true, skipUnchanged: true, providerIDs, fresh });
+    // An explicit action may supersede a scheduled read while it is in flight.
+    if (status === null && lifecycle === adoptionGeneration) {
+      for (const id of providerIDs) pendingHistoryRefresh.add(id);
+      flushPendingHistory();
+    }
+    return status;
+  }
+
+  function flushPendingHistory() {
+    if (pendingHistoryRefresh.size) void refreshScheduledHistory().catch(() => {});
+  }
+
+  function autoRefreshSessions() {
+    return refreshScheduledHistory(historyProviders());
+  }
+
+  function reconcileHistory() {
+    const now = nowFn();
+    // Claude needs a fresh directory to pair the first saved session with its
+    // temporary terminal. A closed terminal no longer needs this fast check.
+    const awaitingClaude = pendingAdoptions.size || state.pendingNew.some(item => {
+      const terminal = state.terminals.get(item.token);
+      return (item.provider || 'claude') === 'claude' && terminal && !terminal.exited;
+    });
+    const due = historyProviders().filter(id => {
+      const interval = id === 'claude' && awaitingClaude ? HISTORY_CHECK_MS : HISTORY_RECONCILE_MS;
+      return now - (historyReadAt.get(id) ?? -Infinity) >= interval;
+    });
+    return refreshScheduledHistory(due);
+  }
+
+  function refreshHistoryOnFocus() {
+    if (!started || !filterReady || initializationRun || documentRef.hidden) return;
+    const now = nowFn();
+    const due = historyProviders().filter(id => now - (historyReadAt.get(id) ?? -Infinity) >= HISTORY_FOCUS_MIN_AGE_MS);
+    if (due.length) void requestHistoryRefresh(due).catch(() => {});
+  }
+
+  async function requestHistoryRefresh(ids) {
+    for (const id of ids) pendingHistoryRefresh.add(id);
+    // Notifications delivered in the same turn can share a single read.
+    await Promise.resolve();
+    return refreshScheduledHistory();
   }
 
   function renderSessions(list) {
@@ -836,6 +917,7 @@ export function createSessionController(deps) {
       if (lifecycle === adoptionGeneration) setStatus('新建失败: ' + error, 'warn');
     } finally {
       newLaunchInFlight = false;
+      flushPendingHistory();
     }
   }
 
@@ -1364,6 +1446,7 @@ export function createSessionController(deps) {
       if (initializationRun === run) {
         restoringIDs.clear();
         initializationRun = null;
+        flushPendingHistory();
       }
     }
   }
@@ -1373,9 +1456,11 @@ export function createSessionController(deps) {
     started = true;
     identitiesEnabled = true;
     documentRef.addEventListener('keydown', onArchiveKeydown);
+    documentRef.addEventListener('visibilitychange', refreshHistoryOnFocus);
+    windowRef.addEventListener('focus', refreshHistoryOnFocus);
     refreshTimer = setIntervalFn(() => {
-      autoRefreshSessions().catch(() => {});
-    }, 5000);
+      reconcileHistory().catch(() => {});
+    }, HISTORY_CHECK_MS);
   }
 
   function stop() {
@@ -1385,6 +1470,10 @@ export function createSessionController(deps) {
     setArchiveOpen(false, false);
     filterReady = false;
     initializationRun = null;
+    activeHistoryLoads = 0;
+    historyLoading = false;
+    pendingHistoryRefresh.clear();
+    historyReadAt.clear();
     for (const token of activeRestoreTokens) Promise.resolve(backend.EndSessionRestore?.(token)).catch(() => {});
     activeRestoreTokens.clear();
     restoringIDs.clear();
@@ -1393,6 +1482,8 @@ export function createSessionController(deps) {
       clearIntervalFn(refreshTimer);
       refreshTimer = null;
       documentRef.removeEventListener?.('keydown', onArchiveKeydown);
+      documentRef.removeEventListener?.('visibilitychange', refreshHistoryOnFocus);
+      windowRef.removeEventListener?.('focus', refreshHistoryOnFocus);
     }
     adoptionGeneration += 1;
     filterGeneration += 1;
@@ -1438,6 +1529,7 @@ export function createSessionController(deps) {
     handleAgentIdentities,
     refreshFoldState,
     refreshHidden,
+    requestHistoryRefresh,
     renderSessions,
     refreshUsageLabels,
     renameSession,

@@ -11,6 +11,50 @@ type historyFunc func(context.Context) ([]Session, error)
 
 func (f historyFunc) ListSessions(ctx context.Context) ([]Session, error) { return f(ctx) }
 
+func TestCodexHistoryInvalidationDuringReadRequiresAnotherSnapshot(t *testing.T) {
+	readStarted := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		if release != nil {
+			close(release)
+		}
+	}()
+	gate := release
+	read := 0
+	p := NewCodex(historyFunc(func(context.Context) ([]Session, error) {
+		read++
+		if read == 1 {
+			close(readStarted)
+			<-gate
+			return []Session{{Name: "before notification"}}, nil
+		}
+		return []Session{{Name: "after notification"}}, nil
+	}))
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_, _ = p.ListSessions(context.Background())
+	}()
+	<-readStarted
+	invalidated := make(chan struct{})
+	go func() {
+		p.invalidateHistory()
+		close(invalidated)
+	}()
+	select {
+	case <-invalidated:
+	case <-time.After(2 * time.Second):
+		t.Fatal("history notification waited behind the in-flight query")
+	}
+	close(release)
+	release = nil
+	<-finished
+	rows, err := p.ListSessions(context.Background())
+	if err != nil || len(rows) != 1 || rows[0].Name != "after notification" || read != 2 {
+		t.Fatalf("in-flight query marked stale data fresh: rows=%+v err=%v reads=%d", rows, err, read)
+	}
+}
+
 func TestCodexHistoryRefreshFailureRetainsSnapshotAndRecovers(t *testing.T) {
 	clock := time.Unix(100, 0)
 	failure := errors.New("CLI unavailable")

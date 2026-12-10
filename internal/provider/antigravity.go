@@ -34,6 +34,7 @@ type AntigravityConfig struct {
 	UserSettingsPath string
 	TempRoot         string
 	OnChange         func()
+	OnHistoryChanged func()
 	// Native identity observation is distinct from permission to restore. Review
 	// metadata may retain this exact ID; only RestoreReferences grants restore.
 	OnIdentity func(token, id string)
@@ -107,6 +108,7 @@ type antigravityRuntime struct {
 	snapshotPath string
 	last         string
 	info         agent.AgentInfo
+	historyTitle string
 	cancel       context.CancelFunc
 	done         chan struct{}
 	expectedID   string
@@ -428,6 +430,7 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 		p.quotaVersion++
 	}
 	r.quota = quota
+	wasConfirmed := r.info.IdentityConfirmed
 	r.info = antigravityAgent(token, snapshot)
 	if r.expectedID == "" && uuidPattern.MatchString(snapshot.ConversationID) {
 		r.expectedID = snapshot.ConversationID
@@ -453,9 +456,16 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 	if r.identitySeen && uuidPattern.MatchString(r.expectedID) {
 		identity = r.expectedID
 	}
+	historyChanged := r.info.IdentityConfirmed && (!wasConfirmed || (r.info.Name != "" && r.info.Name != r.historyTitle))
+	if historyChanged && r.info.Name != "" {
+		r.historyTitle = r.info.Name
+	}
 	p.mu.Unlock()
 	if identity != "" && p.config.OnIdentity != nil {
 		p.config.OnIdentity(token, identity)
+	}
+	if historyChanged && p.config.OnHistoryChanged != nil {
+		p.config.OnHistoryChanged()
 	}
 	p.changed()
 }

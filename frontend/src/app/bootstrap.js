@@ -238,6 +238,7 @@ export function createApplication(deps) {
       ListSessions: backend.ListSessions,
       ListHiddenSessions: backend.ListHiddenSessions,
       ListSessionsForProviders: backend.ListSessionsForProviders,
+      RefreshSessionsForProviders: backend.RefreshSessionsForProviders,
       ListHiddenSessionsForProviders: backend.ListHiddenSessionsForProviders,
       RenameSession: backend.RenameSession,
       DeleteSession: backend.DeleteSession,
@@ -250,6 +251,9 @@ export function createApplication(deps) {
       OpenFolder: backend.OpenFolder,
       GetOpenSessions: backend.GetOpenSessions,
       GetOpenSessionRefs: backend.GetOpenSessionRefs,
+      BeginSessionRestore: backend.BeginSessionRestore,
+      RestoreSession: backend.RestoreSession,
+      EndSessionRestore: backend.EndSessionRestore,
       ListProjects: backend.ListProjects,
       ListProjectFavorites: backend.ListProjectFavorites,
       SetProjectFavorite: backend.SetProjectFavorite,
@@ -389,6 +393,9 @@ export function createApplication(deps) {
     subscribe('agents:update', (list, antigravityQuotaRevision) => {
       agentController.applyAgents(list);
       quotaController.observeAntigravityQuota(antigravityQuotaRevision);
+    });
+    subscribe('sessions:history-changed', ids => {
+      if (current() && Array.isArray(ids)) return sessionController.requestHistoryRefresh(ids).catch(() => {});
     });
     subscribe('term:data', (token, b64) => terminalController.handleData(token, b64));
     subscribe('term:exit', (token) => terminalController.handleExit(token));

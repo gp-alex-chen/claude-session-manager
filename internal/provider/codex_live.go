@@ -21,6 +21,7 @@ type CodexLive struct {
 	*CodexAdapter
 	open              CodexRelayFactory
 	changed           func()
+	historyChanged    func()
 	mu                sync.Mutex
 	records           map[string]*codexObservation
 	sequence          uint64
@@ -452,7 +453,10 @@ func (o *codexObservation) server(data []byte) {
 	if registeredID != "" {
 		o.owner.rememberNativeCatalog(registeredID)
 	}
-	if o.takeSaveHint() {
+	saveHint := o.takeSaveHint()
+	if changed && m.Method == "turn/completed" {
+		o.owner.notifyHistoryChanged()
+	} else if saveHint {
 		o.owner.invalidateHistory()
 	}
 	if changed {

@@ -20,7 +20,7 @@ const expected = [
   'ListProjects', 'ChooseProjectDir', 'AddProject', 'DeleteProject', 'ListProjectFavorites', 'SetProjectFavorite',
   'LoadPreferences', 'SetPreference',
   'GetNotificationConfig', 'SetNotificationConfig', 'GetNotificationStatus', 'TestNotification',
-  'ListSessionsForProviders', 'ListHiddenSessionsForProviders',
+  'ListSessionsForProviders', 'ListHiddenSessionsForProviders', 'RefreshSessionsForProviders',
   'BeginSessionRestore', 'RestoreSession', 'EndSessionRestore', 'GetOpenSessionRefs', 'GetAccountQuota', 'GetCodexResetCredits', 'ConsumeCodexResetCredit',
 ];
 
@@ -93,7 +93,7 @@ test('agent creation wrapper forwards provider and directory unchanged', () => {
 });
 
 test('provider filtered wrappers forward the source array unchanged', () => {
-  for (const name of ['ListSessionsForProviders', 'ListHiddenSessionsForProviders']) {
+  for (const name of ['ListSessionsForProviders', 'ListHiddenSessionsForProviders', 'RefreshSessionsForProviders']) {
     assert.match(binding, new RegExp(`export function ${name}\\(providers\\)\\s*\\{\\s*return window\\['go'\\]\\['app'\\]\\['App'\\]\\['${name}'\\]\\(providers\\);\\s*\\}`));
   }
   assert.match(binding, /export function GetOpenSessionRefs\(\)\s*\{\s*return window\['go'\]\['app'\]\['App'\]\['GetOpenSessionRefs'\]\(\);\s*\}/);

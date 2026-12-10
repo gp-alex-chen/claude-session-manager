@@ -78,14 +78,24 @@ func (p *ClaudeAdapter) PrepareLaunch(_ context.Context, req OpenRequest) (Launc
 	return spec, nil
 }
 func (p *ClaudeAdapter) ListSessions(context.Context) ([]Session, error) {
+	return listClaudeSessions(p.History)
+}
+
+func (p *ClaudeAdapter) ListFreshSessions(ctx context.Context) ([]Session, error) {
+	if p.FreshHistory == nil {
+		return p.ListSessions(ctx)
+	}
+	return listClaudeSessions(p.FreshHistory)
+}
+
+func listClaudeSessions(history func() ([]*session.Session, error)) ([]Session, error) {
+	if history == nil {
+		return nil, nil
+	}
+	list, err := history()
 	var out []Session
-	var err error
-	if p.History != nil {
-		var list []*session.Session
-		list, err = p.History()
-		for _, s := range list {
-			out = append(out, Session{SessionRef{Claude, s.ID}, s.Dir, session.DisplayName(s), s.Time})
-		}
+	for _, s := range list {
+		out = append(out, Session{SessionRef{Claude, s.ID}, s.Dir, session.DisplayName(s), s.Time})
 	}
 	return out, err
 }

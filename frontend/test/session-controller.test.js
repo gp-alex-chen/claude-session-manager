@@ -105,12 +105,14 @@ function makeFixture(options = {}) {
   };
   for (const element of [archiveSearch, archiveClose, hiddenButton]) element.focus = () => { documentRef.activeElement = element; };
   archiveDialog.querySelectorAll = () => [archiveClose, archiveSearch];
+  const windowListeners = new Map();
   const windowRef = {
     innerWidth: 1000,
     innerHeight: 800,
     prompt: options.prompt || (() => 'Renamed'),
     confirm: () => options.confirmResult ?? true,
-    addEventListener() {},
+    addEventListener: (name, handler) => windowListeners.set(name, handler),
+    removeEventListener: (name, handler) => { if (windowListeners.get(name) === handler) windowListeners.delete(name); },
   };
   const terminals = new Map();
   const terminalController = {
@@ -167,6 +169,7 @@ function makeFixture(options = {}) {
     },
     ListHiddenSessions: options.ListHiddenSessions || (async () => []),
     ListSessionsForProviders: options.ListSessionsForProviders,
+    RefreshSessionsForProviders: options.RefreshSessionsForProviders,
     ListHiddenSessionsForProviders: options.ListHiddenSessionsForProviders,
     RenameSession: options.RenameSession || (async () => {}),
     DeleteSession: options.DeleteSession || (async () => {}),
@@ -242,9 +245,10 @@ function makeFixture(options = {}) {
       return timer;
     },
     clearIntervalFn: (timer) => cleared.push(timer),
+    nowFn: options.nowFn,
   });
   return {
-    state, controller, backend, terminals, statuses, intervals, cleared, listCalls,
+    state, controller, backend, terminals, statuses, intervals, cleared, listCalls, windowListeners,
     listRoot, addProjectButton, terminalController, projectCalls, projectAddCalls,
     chooserCalls, openCalls,
     documentRef, folderCalls,
@@ -2670,7 +2674,139 @@ test('progressive history preserves a fast update and cached rows when another s
  assert.ok(f.statuses.some(s=>s.message.includes('codex offline')));
 });
 
+test('history refresh scoped to one source preserves the other source warning and snapshot', async () => {
+  let claudeOffline = false;
+  const fixture = makeFilterFixture({
+    BeginSessionRestore: async () => { throw new Error('No restore expected'); },
+    read: async ([id]) => claudeOffline && id === 'claude'
+      ? { sessions: [], succeededProviders: [], warnings: ['Claude history offline'] }
+      : { sessions: [id === 'claude' ? filterClaude : filterCodex], succeededProviders: [id], warnings: [] },
+  });
+  await fixture.controller.initialize();
+  claudeOffline = true;
+  await fixture.controller.loadSessions();
+  const before = fixture.queries.length;
+  assert.equal(await fixture.controller.loadSessions({ providerIDs: ['codex'] }), true);
+  assert.deepEqual(fixture.queries.slice(before), [['codex']]);
+  assert.match(fixture.historyNotice.children[0].textContent, /Claude history offline/);
+  assert.ok(visibleIDs(fixture).includes(filterClaude.id));
+});
+
+test('source changes received during a refresh coalesce into a follow-up read', async () => {
+  let enterRead, releaseRead;
+  const entered = new Promise(resolve => { enterRead = resolve; });
+  const pending = new Promise(resolve => { releaseRead = resolve; });
+  let block = false;
+  const fixture = makeFilterFixture({
+    BeginSessionRestore: async () => { throw new Error('No restore expected'); },
+    read: async ([id]) => {
+      if (block && id === 'codex') {
+        block = false;
+        enterRead();
+        await pending;
+      }
+      return { sessions: [id === 'claude' ? filterClaude : filterCodex], succeededProviders: [id], warnings: [] };
+    },
+  });
+  await fixture.controller.initialize();
+  const before = fixture.queries.length;
+  block = true;
+  const running = fixture.controller.autoRefreshSessions();
+  await entered;
+  const changes = [fixture.controller.requestHistoryRefresh(['codex']), fixture.controller.requestHistoryRefresh(['codex'])];
+  releaseRead();
+  await Promise.all([running, ...changes]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fixture.queries.slice(before), [['claude'], ['codex'], ['codex']]);
+});
+
+test('idle sources use common reconciliation and a pending Claude needs an earlier read', async () => {
+  let now = 0;
+  const antigravity = { ...session('antigravity:current'), provider: 'antigravity' };
+  const fixture = makeFilterFixture({
+    nowFn: () => now,
+    ListAgentProviders: async () => [...filterAgents, { id: 'antigravity', name: 'Antigravity' }],
+    BeginSessionRestore: async () => { throw new Error('No restore expected'); },
+    read: async ([id]) => ({
+      sessions: [filterClaude, filterCodex, antigravity].filter(row => row.provider === id),
+      succeededProviders: [id],
+      warnings: [],
+    }),
+  });
+  fixture.controller.start();
+  await fixture.controller.initialize();
+  const tick = fixture.intervals.find(timer => timer.delay === 5000).callback;
+  const queries = fixture.queries;
+  queries.length = 0;
+
+  now = 5000;
+  tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(queries, []);
+
+  await fixture.controller.startNew('work', 'claude');
+  queries.length = 0;
+  now = 10000;
+  tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(queries, [['claude']]);
+
+  queries.length = 0;
+  now = 40000;
+  tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(queries, [['antigravity'], ['claude'], ['codex']]);
+  fixture.controller.stop();
+});
+
+test('window focus reconciles stale sources and releases its listener on stop', async () => {
+  let now = 0;
+  const fresh = [];
+  const fixture = makeFilterFixture({
+    nowFn: () => now,
+    BeginSessionRestore: async () => { throw new Error('No restore expected'); },
+    RefreshSessionsForProviders: async ids => {
+      fresh.push(ids);
+      return { sessions: [filterClaude, filterCodex].filter(row => ids.includes(row.provider)), succeededProviders: ids, warnings: [] };
+    },
+  });
+  fixture.controller.start();
+  await fixture.controller.initialize();
+
+  now = 1000;
+  fixture.windowListeners.get('focus')();
+  assert.deepEqual(fresh, []);
+  now = 10_000;
+  fixture.windowListeners.get('focus')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fresh, [['claude'], ['codex']]);
+
+  fixture.controller.stop();
+  assert.equal(fixture.windowListeners.has('focus'), false);
+});
+
+test('history retry forces a new read only for the affected source', async () => {
+  const fresh = [];
+  const fixture = makeFilterFixture({
+    BeginSessionRestore: async () => { throw new Error('No restore expected'); },
+    read: async ([id]) => id === 'claude'
+      ? { sessions: [filterClaude], succeededProviders: [id], warnings: [] }
+      : { sessions: [], succeededProviders: [], warnings: ['Codex history offline'] },
+    RefreshSessionsForProviders: async ids => {
+      fresh.push(ids);
+      return { sessions: [filterCodex], succeededProviders: ids, warnings: [] };
+    },
+  });
+  await fixture.controller.initialize();
+  assert.match(fixture.historyNotice.children[0].textContent, /Codex history offline/);
+  await fixture.historyNotice.children[1].click();
+  assert.deepEqual(fresh, [['codex']]);
+  assert.equal(fixture.historyNotice.hidden, true);
+  assert.ok(visibleIDs(fixture).includes(filterCodex.id));
+});
+
 test('an unchanged multi-provider poll shares archive data and skips sidebar and usage work', async () => {
+  let now = 0;
   const agy = { ...session('antigravity:current'), provider: 'antigravity' };
   const archived = { ...session('antigravity:archived'), provider: 'antigravity' };
   const providers = [...filterAgents, { id: 'antigravity', name: 'Antigravity' }];
@@ -2683,6 +2819,7 @@ test('an unchanged multi-provider poll shares archive data and skips sidebar and
     warnings: [],
   });
   const f = makeFixture({
+    nowFn: () => now,
     projectResults: [['work']],
     ListAgentProviders: async () => providers,
     GetOpenSessionRefs: async () => [],
@@ -2700,6 +2837,7 @@ test('an unchanged multi-provider poll shares archive data and skips sidebar and
   const renders = f.renderCount;
   const prefetches = f.projectCalls.length;
   const tick = f.intervals.find(timer => timer.delay === 5000).callback;
+  now += 30_000;
   tick();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.renderCount, renders);
@@ -2707,6 +2845,7 @@ test('an unchanged multi-provider poll shares archive data and skips sidebar and
   assert.equal(f.projectCalls.length, prefetches);
 
   agyName = 'Updated Antigravity title';
+  now += 30_000;
   tick();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.renderCount, renders + 1);

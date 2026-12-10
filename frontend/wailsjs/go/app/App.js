@@ -31,6 +31,7 @@ export function DebugLog(msg) { return window['go']['app']['App']['DebugLog'](ms
 export function ListSessions() { return window['go']['app']['App']['ListSessions'](); }
 export function ListHiddenSessions() { return window['go']['app']['App']['ListHiddenSessions'](); }
 export function ListSessionsForProviders(providers) { return window['go']['app']['App']['ListSessionsForProviders'](providers); }
+export function RefreshSessionsForProviders(providers) { return window['go']['app']['App']['RefreshSessionsForProviders'](providers); }
 export function ListHiddenSessionsForProviders(providers) { return window['go']['app']['App']['ListHiddenSessionsForProviders'](providers); }
 export function RenameSession(id, name) { return window['go']['app']['App']['RenameSession'](id, name); }
 export function DeleteSession(id) { return window['go']['app']['App']['DeleteSession'](id); }

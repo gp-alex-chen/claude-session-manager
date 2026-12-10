@@ -8,7 +8,7 @@ export {
   GetReviewDeleteInfo, DeleteNativeReview, CheckReviewDeletion,
   ReferenceCodexSession,
   GetAgents, GetOpenSessions, GetOpenSessionRefs, GetShell, ShellInstalled, SetShell, NotifyBeep, SetCompletionBadge, SetTaskbarStatus, SetNotificationAttention,
-  DebugLog, ListSessions, ListHiddenSessions, ListSessionsForProviders, ListHiddenSessionsForProviders, RenameSession, DeleteSession,
+  DebugLog, ListSessions, ListHiddenSessions, ListSessionsForProviders, ListHiddenSessionsForProviders, RefreshSessionsForProviders, RenameSession, DeleteSession,
   UnhideSession, AdoptSession, BeginSessionRestore, RestoreSession, EndSessionRestore, StartSession, StartNew, StartNewAgent, ListAgentProviders, OpenFolder, OpenTerminalPath, TermWrite, TermResize, TermKill,
   GetVersion, GetUsageSummary, GetAccountQuota, GetCodexResetCredits, ConsumeCodexResetCredit, CheckForUpdate, UpdateToLatest,
   LoadPreferences, SetPreference,
