@@ -1,12 +1,14 @@
+import {providerCapabilities} from '../agents/capabilities.js';
+
 const QUOTA_REFRESH_MS = 15 * 60_000;
-const QUOTA_SOURCES = new Set(['auto', 'codex', 'claude', 'antigravity']);
 
 export function activeQuotaProvider(state) {
   const token = state.activeToken;
   const terminal = token ? state.terminals.get(token) : null;
   if (!terminal || terminal.exited) return null;
-  return terminal.provider || state.sessionProviders.get(token)
+  const provider = terminal.provider || state.sessionProviders.get(token)
     || state.sessionProviders.get(state.newToReal.get(token)) || 'claude';
+  return providerCapabilities(state, provider).hasQuota ? provider : null;
 }
 
 export function createQuotaController({ state, view, GetAccountQuota, storage, GetCodexResetCredits, ConsumeCodexResetCredit,
@@ -27,7 +29,9 @@ export function createQuotaController({ state, view, GetAccountQuota, storage, G
     const snapshot=cache.get(provider)?.snapshot;
     return snapshot?.authMode==='api' && snapshot?.status==='unsupported';
   };
-  const pushesQuota = id => state.agentProviders?.get(id)?.quotaPush ?? (id === 'antigravity');
+  const hasQuota = id => providerCapabilities(state, id).hasQuota;
+  const validSource = id => id === 'auto' || hasQuota(id);
+  const pushesQuota = id => providerCapabilities(state, id).quotaPush;
   const shouldPoll = () => started && provider && !pushesQuota(provider) && !apiPaused();
   function syncTimer() {
     const polling = shouldPoll();
@@ -86,13 +90,13 @@ export function createQuotaController({ state, view, GetAccountQuota, storage, G
   function observeQuotaEvent(event) {
     if (!started || !event || typeof event !== 'object' || Array.isArray(event)) return;
     const {provider: id, revision: version} = event;
-    if (id === 'auto' || !QUOTA_SOURCES.has(id) || !Number.isSafeInteger(version) || version <= quotaRevision(id)) return;
+    if (id === 'auto' || !hasQuota(id) || !Number.isSafeInteger(version) || version <= quotaRevision(id)) return;
     observedQuotaRevisions.set(id, version);
     if (provider === id) void refresh();
   }
   function sync({ keepOpen = false } = {}) {
     if (!started) return;
-    const next = source === 'auto' ? activeQuotaProvider(state) : source;
+    const next = source === 'auto' ? activeQuotaProvider(state) : hasQuota(source) ? source : null;
     if (next !== provider) {
       provider = next;
       if (!keepOpen) view.close();
@@ -102,7 +106,7 @@ export function createQuotaController({ state, view, GetAccountQuota, storage, G
     if (started && provider) void refresh();
   }
   function setSource(value) {
-    if (!started || !QUOTA_SOURCES.has(value)) return;
+    if (!started || !validSource(value)) return;
     source = value;
     storage?.setItem('quota-source', source);
     sync({ keepOpen: true });
@@ -162,7 +166,7 @@ export function createQuotaController({ state, view, GetAccountQuota, storage, G
   function start() {
     if (started) return;
     const saved = storage?.getItem('quota-source');
-    source = QUOTA_SOURCES.has(saved) ? saved : 'auto';
+    source = validSource(saved) ? saved : 'auto';
     started = true; generation++; view.start?.(); sync();
   }
   function stop() {

@@ -1,9 +1,10 @@
+import {providerCapabilities} from '../agents/capabilities.js';
 import {createDeliveryRecord} from '../ui/delivery-history.js';
 import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
 
 const DEFAULT_INSTRUCTION = '按文件中的要求执行，并在当前会话说明结果。';
 
-export function createFileInstructionController({backend, documentRef, el, workspaceRoot, setStatus, onFocusTarget, writeClipboard, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout}) {
+export function createFileInstructionController({state, backend, documentRef, el, workspaceRoot, setStatus, onFocusTarget, writeClipboard, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout}) {
   let overlay, dialog, pathNode, instruction, preview, message, history, send, choose, closeButton, dismissButton, readyNote;
   let title, instructionField, continuationText, continuationField;
   let target = null, file = null, activeTaskID = '', busy = false, attempted = false, generation = 0, historyRequest = 0, timer = null;
@@ -11,7 +12,8 @@ export function createFileInstructionController({backend, documentRef, el, works
   let continuation = null;
   let loading = null, pendingDelivery = false, receiptPending = false, receiptDelay = 1500;
   const button = (text, cls, action) => createButton(el, text, cls, action);
-  const manualContinuation = () => continuation && target?.provider === 'claude';
+  const capabilities = () => providerCapabilities(state, target?.provider);
+  const manualContinuation = () => continuation && capabilities().fileSendMode === 'manual';
   function ensure() {
     if (overlay) return;
     overlay = el('div', 'review-overlay');overlay.id = 'file-instruction-overlay';overlay.hidden = true;
@@ -42,19 +44,21 @@ export function createFileInstructionController({backend, documentRef, el, works
   }
   function update() {
     if (!overlay) return;
-    const ag = target?.provider === 'antigravity';
+    const guarded = capabilities().fileSendMode === 'terminal_guarded';
+    readyNote.textContent = `请确认 ${capabilities().fileInputName} 当前为普通输入区、输入框为空且没有打开菜单。`;
     const locked = Boolean(continuation);
     const manual = manualContinuation();
-    send.disabled = busy || attempted || (manual ? !continuation.body : !file || !instruction.value.trim());
+    send.disabled = busy || attempted || (capabilities().fileSendMode === 'manual' && !manual)
+      || (manual ? !continuation.body : !file || !instruction.value.trim());
     send.hidden = attempted && !busy;
     send.textContent = manual ? '复制复审材料' : busy ? '正在发送…'
-      : ag ? '输入区已就绪，发送' : locked ? '确认发送' : '发送指令';
+      : guarded ? '输入区已就绪，发送' : locked ? '确认发送' : '发送指令';
     choose.hidden = instructionField.hidden = locked;
     choose.disabled = instruction.disabled = busy || attempted || locked;
     continuationField.hidden = continuationText.hidden = !locked;
     history.hidden = Boolean(manual);
     dismissButton.textContent = locked && !attempted ? '返回' : '关闭';
-    closeButton.disabled = dismissButton.disabled = busy;readyNote.hidden = !ag || attempted && !busy;
+    closeButton.disabled = dismissButton.disabled = busy;readyNote.hidden = !guarded || attempted && !busy;
     preview.textContent = !file || manual ? '' : locked ? instruction.value.trim()
       : `请读取「${file.path}」，${instruction.value.trim()}`;
   }
@@ -97,7 +101,7 @@ export function createFileInstructionController({backend, documentRef, el, works
       const items = await backend.ListFileInstructions(selected.id);
       if (target !== selected || current !== generation || request !== historyRequest || overlay.hidden) return;
       const visibleItems = continuation ? items.filter(item => item.reviewId === continuation.reviewId) : items;
-      receiptPending = target.provider === 'antigravity' && visibleItems.some(item => item.stage === 'submitted');
+      receiptPending = capabilities().fileSendMode === 'terminal_guarded' && visibleItems.some(item => item.stage === 'submitted');
       const latest = visibleItems.find(item => item.id === activeTaskID);
       if (attempted && latest && ['accepted','submitted','unknown','canceled'].includes(latest.stage)) message.textContent = latest.message || '';
       history.innerHTML = '';
@@ -128,7 +132,7 @@ export function createFileInstructionController({backend, documentRef, el, works
       try {
         const copied = await writeClipboard(continuation.body);
         if (copied === false) throw Error('复制失败');
-        if (current === generation) message.textContent = '已复制复审材料，请在该 Claude 审核会话中粘贴并提交。';
+        if (current === generation) message.textContent = `已复制复审材料，请在该 ${capabilities().name} 审核会话中粘贴并提交。`;
       } catch {
         if (current === generation) {
           continuationText.focus();continuationText.select?.();
@@ -139,7 +143,7 @@ export function createFileInstructionController({backend, documentRef, el, works
       }
       return;
     }
-    if (!file) return;
+    if (!file || capabilities().fileSendMode === 'manual') return;
     const selected = target, current = generation;busy = true;attempted = true;++historyRequest;clearReceiptTimer();update();
     activeTaskID = '';
     try {
@@ -148,7 +152,7 @@ export function createFileInstructionController({backend, documentRef, el, works
       const prepared = await backend.PrepareFileInstruction(request);
       if (target !== selected || current !== generation) return;
       activeTaskID = prepared.id;
-      const result = await backend.SendFileInstruction(prepared.id, selected.provider === 'antigravity');
+      const result = await backend.SendFileInstruction(prepared.id, providerCapabilities(state, selected.provider).fileSendMode === 'terminal_guarded');
       if (target !== selected || current !== generation) return;
       if (continuation && result.stage === 'canceled') attempted = false;
       message.textContent = result.message || '发送状态已保存';setStatus?.(message.textContent, result.stage === 'accepted' ? 'ok' : 'warn');
@@ -167,7 +171,7 @@ export function createFileInstructionController({backend, documentRef, el, works
     clearReceiptTimer();loading = null;pendingDelivery = false;receiptPending = false;receiptDelay = 1500;
     title.textContent = !continuation ? '发送文件指令' : manualContinuation() ? '复审材料' : '确认继续审核';
     continuationText.value = continuation?.body || '';
-    message.textContent = preset.message || (manualContinuation() ? '复制本轮材料，在该 Claude 审核会话中粘贴并提交。' : '');
+    message.textContent = preset.message || (manualContinuation() ? `复制本轮材料，在该 ${capabilities().name} 审核会话中粘贴并提交。` : '');
     modal.open();
     update();
     if (continuation) dismissButton.focus();else choose.focus();

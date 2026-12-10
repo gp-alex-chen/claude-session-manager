@@ -44,6 +44,14 @@ main.go
 - `internal/usage`：解析 Claude usage、按 message ID 去重，并缓存会话/项目 token 汇总；由 App 的 `GetUsageSummary` 暴露只读查询。
 - `internal/provider`：独立核心契约及 Registry、统一键校验、额度缓存与重置卡服务；不反向依赖任何实现子包或 RPC。`AgentProvider` 提供元数据和原始 ID 校验，`TerminalProvider` 准备启动方案；`HistoryProvider`、`StatusSource`、`StatusSnapshotSource` 和 `UsageProvider` 按能力实现。`StatusSnapshots` 只使用明确承诺纯内存的 Snapshot；AG 的主动 Status 刷新保留给身份核验等显式调用。Claude 包装原有 catalog/watcher/scanner；应用组合层注册三家实现。共享 `ExecutableEnvironment`、UUID/引用校验、限额输出及 Wails 的 `SessionReference` DTO 留在核心。
 - `internal/provider/codex`：原生 RPC、历史/额度/重置卡、relay、审核与引用。本包私有 `preparedLaunch` 持有 relay 和 shared generation，再向 App 返回纯 `provider.LaunchSpec`；单终端 cleanup 关闭 relay 后结束 observer，共享服务仍由应用生命周期管理。Codex 通过官方 app-server `thread/list` 查询历史。生产注册共享服务版 `codex.Live`，由 `sharedCodexOwner` 按应用生命周期延迟启动单个原生 WebSocket app-server；各终端和 metadata 查询使用独立上游连接。原生终端使用 `codex --remote <loopback-relay-url> --remote-auth-token-env <VAR>`，恢复时追加 `resume <UUID>`。服务以中性用户目录启动，ConPTY 工作目录和用户会话的原生请求 cwd 均设置为对应项目，CLI 省略 cwd 时由宿主补充并由服务加载项目配置；项目路径不放入 Shell 命令参数。CLI 查找先尊重当前 PATH，缺失时检查绝对路径形式的 `CODEX_INSTALL_DIR` 和官方 `%LOCALAPPDATA%/Programs/OpenAI/Codex/bin/codex.exe`；不全盘扫描、不修改全局环境。已解析原生程序目录加入该终端的 PATH，App 不再用旧 PATH 重复否决已解析的程序。
+- `provider.Descriptor` 保持既有注册、历史/状态/用量/额度/重命名能力，补充兼容的 `usagePush`、`quotaPush`、`hasCompletionSignal`、`hasProjectUsage`、`fileSendMode`、`temporarySessionNote` 和 `completionMode`。前端 `agents/capabilities.js` 集中解析能力及旧描述符回退，根据能力选择定时器、项目用量、文件发送方式及完成提示；仅缺省字段回退，显式 false 优先。完成模式必须明确：Claude 为 `state_diff`，Codex 为 `native_turn`（须显式 completed 与 turnId），AG 为 `none`；不能因二者 hasCompletionSignal 同为 true 而对 Codex 推断成功。
+
+| Provider | 用量推送 | 额度推送 | 项目用量 | 完成模式 | 文件发送 |
+| --- | --- | --- | --- | --- | --- |
+| Claude | 目录失效 + 保守 5s 兜底 | 否 | 是 | state_diff | manual |
+| Codex | 是 | 否 | 否 | native_turn | rpc |
+| Antigravity | 无用量能力 | 是 | 否 | none | terminal_guarded |
+
 - `internal/reviewfs`：项目审核材料路径、Windows 逐级目录 handle；独占写入、报告读取和字节哈希核验，不依赖 App 或持久化 DTO。
 - `internal/winproc`：Windows 无控制台子进程配置及 Job Object 生命周期；共享 Codex 和自定义通知挂起启动 → 绑定 Job → 恢复执行，Claude quota 保留绑定 Job 后放行 stdin gate 的优雅取消契约。Job 句柄关闭幂等，取消与绑定/终止串行；同步通知保留先终止 Job 再 kill 根进程的兜底。
 - `internal/notify`：Windows 提示音。

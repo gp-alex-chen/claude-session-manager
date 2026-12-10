@@ -257,3 +257,26 @@ test('late completed after a mapped runtime was closed cannot restore completion
   f.controller.applyAgents([agent(id, { provider: 'codex', runtimeToken: token, state: 'idle', turnId: 'one', turnStatus: 'completed' })]);
   assert.equal(f.completions.length, 0);
 });
+
+test('custom completion modes are explicit and never inferred from status or push capabilities', () => {
+  for (const descriptor of [{hasCompletionSignal: false, completionMode: 'state_diff'}, {hasCompletionSignal: true, usagePush: true}]) {
+    const f = fixture();f.state.agentProviders.set('custom', {hasStatus: true, ...descriptor});
+    f.state.sessionProviders.set('custom-session', 'custom');
+    f.controller.applyAgents([agent('custom-session', {provider: 'custom', state: 'working'})]);
+    f.controller.applyAgents([agent('custom-session', {provider: 'custom', state: 'idle', kind: 'interactive'})]);
+    f.controller.applyAgents([]);assert.equal(f.completions.length, 0);assert.equal(f.notices.length, 0);
+  }
+  const f = fixture();f.state.agentProviders.set('custom', {hasStatus: true, hasCompletionSignal: true, completionMode: 'native_turn'});
+  const update = fields => f.controller.applyAgents([agent('custom-session', {provider: 'custom', kind: 'interactive', ...fields})]);
+  update({state: 'working'});update({state: 'idle'});assert.equal(f.completions.length, 0);
+  update({state: 'idle', turnStatus: 'completed'});assert.equal(f.completions.length, 0);
+  update({state: 'idle', turnStatus: 'completed', turnId: 'one'});update({state: 'idle', turnStatus: 'completed', turnId: 'one'});
+  assert.equal(f.completions.length, 1);
+});
+
+test('custom state-diff completion preserves Claude semantics when explicitly enabled', () => {
+  const f = fixture();f.state.agentProviders.set('custom', {hasStatus: true, hasCompletionSignal: true, completionMode: 'state_diff'});
+  f.controller.applyAgents([agent('custom-session', {provider: 'custom', state: 'working'})]);
+  f.controller.applyAgents([agent('custom-session', {provider: 'custom', state: 'idle', kind: 'interactive'})]);
+  assert.equal(f.completions.length, 1);
+});

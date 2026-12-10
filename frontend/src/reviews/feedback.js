@@ -1,3 +1,4 @@
+import {providerCapabilities} from '../agents/capabilities.js';
 import {providerForSession} from '../sessions/identity.js';
 import {createDeliveryRecord} from '../ui/delivery-history.js';
 import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
@@ -115,7 +116,7 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
       view = capturedReport || pinnedReport ? {...result, report:capturedReport || pinnedReport} : result;
       if (deferredFileTargets.has(result.review.parentId)) pendingDelivery = true;
       deferredFileTargets.clear();
-      receiptPending = providerForSession(state, result.review.parentId, {explicitProvider: result.review.parentProvider}) === 'antigravity'
+      receiptPending = providerCapabilities(state, providerForSession(state, result.review.parentId, {explicitProvider: result.review.parentProvider})).fileSendMode === 'terminal_guarded'
         && (result.fileTasks || []).some(item => item.stage === 'submitted');
       reportPreview.textContent = view.report?.body || '尚无已保存的审核报告。';
       meta.textContent = '原会话 · ' + result.review.parentName + (view.report ? ' · 报告 ' + view.report.hash.slice(0,8) : ' · 暂无报告');

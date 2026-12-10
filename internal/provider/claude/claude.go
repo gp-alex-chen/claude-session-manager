@@ -60,7 +60,8 @@ func (p *Adapter) Rename(ctx context.Context, id, name string) error {
 }
 
 func (p *Adapter) Descriptor() provider.Descriptor {
-	return provider.Descriptor{ID: provider.Claude, Name: "Claude", NewSessionRestorable: true}
+	return provider.Descriptor{ID: provider.Claude, Name: "Claude", NewSessionRestorable: true,
+		HasCompletionSignal: true, HasProjectUsage: true, FileSendMode: provider.FileSendManual, CompletionMode: provider.CompletionStateDiff}
 }
 func (p *Adapter) ValidateSessionID(id string) error { return session.ValidateID(id) }
 func (p *Adapter) PrepareLaunch(_ context.Context, req provider.OpenRequest) (provider.LaunchSpec, error) {

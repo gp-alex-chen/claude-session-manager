@@ -1,5 +1,6 @@
 import { paintProviderStatusIcon } from '../sessions/provider-icons.js';
 import { terminalForSession } from '../sessions/pairing.js';
+import {providerCapabilities} from './capabilities.js';
 
 const BUSY_STATES = new Set(['working', 'queued']);
 
@@ -29,11 +30,11 @@ export function createAgentController(deps) {
   let refreshTimer = null;
   let started = false;
   let baselineReady = false;
-  const completedCodexTurns = new Map();
+  const completedNativeTurns = new Map();
 
   function classifyAgent(id) {
     const provider = state.sessionProviders?.get(id) || 'claude';
-    const hasStatus = state.agentProviders?.get(provider)?.hasStatus ?? (provider === 'claude');
+    const hasStatus = providerCapabilities(state, provider).hasStatus;
     if (!hasStatus) {
       const terminal = terminalForSession(state, id);
       return terminal && !terminal.exited ? 'unknown-open' : 'idle';
@@ -126,8 +127,8 @@ export function createAgentController(deps) {
   function describeBadge(badge, description) {
     const provider = badge.dataset.provider || state.sessionProviders.get(badge.dataset.id) || 'claude';
     const name = state.agentProviders.get(provider)?.name || provider[0].toUpperCase() + provider.slice(1);
-    badge.title = name + ' · ' + description + (badge.dataset.temporary === 'true'
-      ? provider === 'antigravity' ? ' · 退出时确认保存后恢复' : ' · 临时终端，重启不自动恢复' : '');
+    const note = providerCapabilities(state, provider).temporarySessionNote;
+    badge.title = name + ' · ' + description + (badge.dataset.temporary === 'true' && note ? ' · ' + note : '');
     badge.setAttribute('role', 'img');
     badge.setAttribute('aria-label', badge.title);
   }
@@ -194,7 +195,7 @@ export function createAgentController(deps) {
 
     if (baselineReady) {
       for (const [id, previous] of state.previousRunningAgents) {
-        if (['codex', 'antigravity'].includes(previous.provider || state.sessionProviders?.get(id))) continue;
+        if (providerCapabilities(state, previous.provider || state.sessionProviders?.get(id) || 'claude').completionMode !== 'state_diff') continue;
         const current = next.get(id);
         const previousBusy = isBusy(previous);
         const currentBusy = isBusy(current);
@@ -215,10 +216,11 @@ export function createAgentController(deps) {
     }
 
     for (const [id, current] of next) {
-      if (current.provider !== 'codex' || !current.turnId || current.turnStatus !== 'completed') continue;
+      if (providerCapabilities(state, current.provider || state.sessionProviders?.get(id) || 'claude').completionMode !== 'native_turn'
+        || !current.turnId || current.turnStatus !== 'completed') continue;
       const turnKey = current.runtimeToken || id;
-      if (completedCodexTurns.get(turnKey) === current.turnId) continue;
-      completedCodexTurns.set(turnKey, current.turnId);
+      if (completedNativeTurns.get(turnKey) === current.turnId) continue;
+      completedNativeTurns.set(turnKey, current.turnId);
       if (baselineReady && !state.closedTokens.has(id)) {
         state.endedAgents.add(id);
         markEnded(id, state.sessionNames.get(id) || id, true, current.sessionId);

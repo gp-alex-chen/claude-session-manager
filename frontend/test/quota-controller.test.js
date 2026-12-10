@@ -348,6 +348,21 @@ test('quota events do not supersede explicit Codex reset detail or redemption re
   f.controller.stop();
 });
 
+test('custom registered quota capabilities drive saved sources, events, push polling and explicit false', async () => {
+  const f = fixture(() => 0, {getItem: () => 'custom', setItem() {}});
+  f.state.agentProviders.set('custom', {hasQuota: true, quotaPush: true});f.controller.start();
+  assert.equal(f.requests[0].provider, 'custom');assert.equal(f.activeTimers(), 0);
+  f.requests[0].resolve({provider: 'custom', status: 'available', windows: []});await Promise.resolve();
+  f.controller.observeQuotaEvent({provider: 'custom', revision: 1});assert.equal(f.requests.length, 2);
+  f.requests[1].resolve({provider: 'custom', status: 'available', windows: []});await Promise.resolve();
+  f.state.agentProviders.get('custom').quotaPush = false;f.controller.sync();assert.equal(f.activeTimers(), 1);
+  assert.equal(f.requests.length, 2, 'non-push automatic reads retain the cooldown');
+  f.state.terminals.set('custom-terminal', {provider: 'custom'});f.state.activeToken = 'custom-terminal';f.controller.setSource('auto');
+  assert.equal(f.rendered.at(-1).provider, 'custom');
+  f.state.agentProviders.get('custom').hasQuota = false;f.controller.sync();assert.equal(f.rendered.at(-1).provider, null);
+  f.controller.observeQuotaEvent({provider: 'custom', revision: 2});assert.equal(f.requests.length, 2);f.controller.stop();
+});
+
 test('push quota has no fifteen-minute poll and keeps events and manual reads', async () => {
   let now = 0;
   const f = fixture(() => now);

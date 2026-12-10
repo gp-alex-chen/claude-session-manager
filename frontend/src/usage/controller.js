@@ -1,3 +1,4 @@
+import {providerCapabilities} from '../agents/capabilities.js';
 import { visiblePaneIds } from '../panes/presets.js';
 
 const REFRESH_AFTER_MS = 5_000;
@@ -165,7 +166,7 @@ export function createUsageController(deps) {
       pendingUsageEvents.delete(token);
     }
     const entry = ensureEntry(identity);
-    const hasUsage = state.agentProviders?.get(identity.provider)?.hasUsage ?? (identity.provider === 'claude');
+    const hasUsage = providerCapabilities(state, identity.provider).hasUsage;
     if (!hasUsage) {
       setEntry(token, identity, { summary: null, loading: false, waiting: false, stale: false,
         error: (state.agentProviders?.get(identity.provider)?.name || identity.provider) + ' 用量暂不支持' });
@@ -231,7 +232,7 @@ export function createUsageController(deps) {
       if (!isCurrentRequest(token, identity, requestID, tokenVersion, lifecycleID)) return null;
       if (!summary || typeof summary !== 'object') throw new Error('usage summary unavailable');
       const updatedAt = nowFn();
-      if (identity.provider === 'claude') acceptProjectSummary(identity.projectDir, projectVersion, summary);
+      if (providerCapabilities(state, identity.provider).hasProjectUsage) acceptProjectSummary(identity.projectDir, projectVersion, summary);
       setEntry(token, identity, {
         summary,
         loading: false,
@@ -290,9 +291,9 @@ export function createUsageController(deps) {
     if (event.runtimeToken != null && typeof event.runtimeToken !== 'string'
       || event.sessionId != null && typeof event.sessionId !== 'string') return false;
     if (!event.runtimeToken && !event.sessionId) {
-      // A Claude project-log change can invalidate both session and project
+      // A project-log change can invalidate both session and project
       // usage without identifying one particular running session.
-      return state.agentProviders?.get(identity.provider)?.hasProjectUsage ?? (identity.provider === 'claude');
+      return providerCapabilities(state, identity.provider).hasProjectUsage;
     }
     if (event.runtimeToken) {
       if (event.runtimeToken !== identity.token) return false;
@@ -328,8 +329,8 @@ export function createUsageController(deps) {
     const representatives = new Map();
     for (const session of list) {
       const provider = session?.provider || 'claude';
-      if (provider !== 'claude') continue;
-      if (!(state.agentProviders?.get(provider)?.hasUsage ?? (provider === 'claude'))) continue;
+      const capabilities = providerCapabilities(state, provider);
+      if (!capabilities.hasProjectUsage || !capabilities.hasUsage) continue;
       if (session?.dir && session?.id && !representatives.has(session.dir)) {
         representatives.set(session.dir, session.id);
       }
@@ -377,7 +378,7 @@ export function createUsageController(deps) {
     refreshTimer = setIntervalFn(() => {
       const tokens = visibleTokens().filter(token => {
         const {provider} = identityForToken(token);
-        return !(state.agentProviders?.get(provider)?.usagePush ?? (provider === 'codex'));
+        return !providerCapabilities(state, provider).usagePush;
       });
       void Promise.all(tokens.map(token => refreshToken(token, {force: true})));
     }, 5000);

@@ -87,6 +87,15 @@ func ValidateRef(ref SessionRef) error {
 	}
 }
 
+const (
+	FileSendRPC             = "rpc"
+	FileSendTerminalGuarded = "terminal_guarded"
+	FileSendManual          = "manual"
+	CompletionStateDiff     = "state_diff"
+	CompletionNativeTurn    = "native_turn"
+	CompletionNone          = "none"
+)
+
 type Descriptor struct {
 	ID                   ID     `json:"id"`
 	Name                 string `json:"name"`
@@ -97,6 +106,15 @@ type Descriptor struct {
 	HasRename            bool   `json:"hasRename"`
 	HasLocalRename       bool   `json:"hasLocalRename,omitempty"`
 	NewSessionRestorable bool   `json:"newSessionRestorable"`
+	UsagePush            bool   `json:"usagePush,omitempty"`
+	QuotaPush            bool   `json:"quotaPush,omitempty"`
+	HasCompletionSignal  bool   `json:"hasCompletionSignal,omitempty"`
+	HasProjectUsage      bool   `json:"hasProjectUsage,omitempty"`
+	FileSendMode         string `json:"fileSendMode,omitempty"`
+	TemporarySessionNote string `json:"temporarySessionNote,omitempty"`
+	// CompletionMode distinguishes state-diff inference from explicit native
+	// turn completion. HasCompletionSignal alone cannot express that boundary.
+	CompletionMode string `json:"completionMode,omitempty"`
 }
 
 type Session struct {

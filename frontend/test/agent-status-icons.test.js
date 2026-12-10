@@ -159,3 +159,11 @@ test('ordinary session end does not describe its unread marker as successful com
   assert.match(f.badge.title, /未读动态/);
   assert.doesNotMatch(f.badge.attributes.get('aria-label'), /已完成/);
 });
+
+test('custom temporary-session notes control badge wording and allow an explicit empty note', () => {
+  const f = fixture('custom');f.badge.dataset.temporary = 'true';
+  f.state.agentProviders.set('custom', {name: 'Custom', hasStatus: true, temporarySessionNote: '自定义退出恢复提示'});
+  f.controller.repaintBadge(f.badge);assert.match(f.badge.title, /自定义退出恢复提示/);
+  f.state.agentProviders.get('custom').temporarySessionNote = '';f.controller.repaintBadge(f.badge);
+  assert.doesNotMatch(f.badge.title, /临时终端|重启不自动恢复|自定义退出/);
+});

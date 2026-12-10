@@ -461,6 +461,20 @@ test('state usage containers are independent', () => {
   assert.equal(second.usageSummary, null);
 });
 
+test('custom project usage controls prefetch, summary caching and provider-wide events while explicit false wins', async () => {
+  const f = makeFixture([], {getVisibleAssignments: () => ['custom-session']});
+  f.state.agentProviders.set('custom', {hasUsage: true, hasProjectUsage: true, usagePush: true});
+  f.state.terminals.set('custom-session', {provider: 'custom', dir: 'dir-custom'});f.controller.start();
+  await f.controller.prefetchProjects([{id: 'custom-session', provider: 'custom', dir: 'dir-custom'}]);
+  assert.equal(f.calls.length, 1);assert.equal(f.state.usageByProject.has('dir-custom'), true);
+  await f.controller.refreshVisible();const before = f.calls.length;
+  f.intervals[0].callback();await settle();assert.equal(f.calls.length, before);
+  await f.controller.observeUsageChanged([{provider: 'custom'}]);assert.equal(f.calls.length, before + 1);
+  f.state.agentProviders.set('claude', {hasUsage: true, hasProjectUsage: false});
+  await f.controller.prefetchProjects([{id: 'claude-session', provider: 'claude', dir: 'dir-claude'}]);
+  assert.equal(f.calls.length, before + 1);f.controller.stop();
+});
+
 function codexTerminal(state, token, sessionID, dir = 'dir-codex') {
   state.agentProviders.set('codex', {hasUsage: true});
   state.terminals.set(token, {provider: 'codex', dir});

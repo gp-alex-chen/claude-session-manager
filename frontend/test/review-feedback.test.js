@@ -1,5 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+test('feedback receipt polling follows custom file mode and explicit built-in overrides', async () => {
+  for (const [provider, mode, expected] of [['custom', 'terminal_guarded', true], ['antigravity', 'rpc', false]]) {
+    const state = {agentProviders: new Map([[provider, {fileSendMode: mode}]])};
+    const f = fixture({GetReviewFeedbackView: async () => ({
+      review: {id: 'review', parentId: provider + ':parent', parentProvider: provider},
+      report: {id: 'report', body: 'pinned', hash: 'hash'}, feedback: [], fileTasks: [{id: 'task', stage: 'submitted'}],
+    })}, {state});
+    await f.controller.open({reviewId: 'review'});assert.equal(f.hasTimer(), expected);f.controller.stop();
+  }
+});
 import {createReviewFeedbackController} from '../src/reviews/feedback.js';
 
 function fixture(overrides = {}, options = {}) {
@@ -27,7 +38,7 @@ function fixture(overrides = {}, options = {}) {
     CancelReviewFeedback:async()=>{feedback=feedback.map(item=>({...item,stage:'canceled'}));},
     ...overrides,
   };
-  const controller=createReviewFeedbackController({backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),setStatus:(...args)=>statuses.push(args),onOpenParent:async parent=>opened.push(parent),onFileFeedback:options.onFileFeedback,setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;},
+  const controller=createReviewFeedbackController({state:options.state,backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),setStatus:(...args)=>statuses.push(args),onOpenParent:async parent=>opened.push(parent),onFileFeedback:options.onFileFeedback,setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;},
     setTimeoutFn:(callback,delay)=>{timeouts.set(++timeoutID,{callback,delay});return timeoutID;},clearTimeoutFn:id=>timeouts.delete(id)});
   return {controller,backend,documentRef,workspaceRoot,queued,opened,statuses,q:s=>documentRef.body.querySelector(s),tick:()=>tick?.(),hasTimer:()=>Boolean(tick)||timeouts.size>0,timerDelay:()=>timeouts.values().next().value?.delay,fireTimer:()=>{const [id,timer]=timeouts.entries().next().value;timeouts.delete(id);return timer.callback();},setReport:value=>{report=value;},setFeedback:value=>{feedback=value;}};
 }

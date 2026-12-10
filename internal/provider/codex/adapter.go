@@ -37,7 +37,8 @@ func (p *Adapter) AccountQuota(ctx context.Context) (provider.QuotaSnapshot, err
 	return provider.QuotaSnapshot{Status: "unsupported", Message: "Codex 额度查询不可用"}, nil
 }
 func (p *Adapter) Descriptor() provider.Descriptor {
-	return provider.Descriptor{ID: provider.Codex, Name: "Codex"}
+	return provider.Descriptor{ID: provider.Codex, Name: "Codex", UsagePush: true, HasCompletionSignal: true,
+		FileSendMode: provider.FileSendRPC, CompletionMode: provider.CompletionNativeTurn}
 }
 func (p *Adapter) ValidateSessionID(id string) error {
 	return provider.ValidateRef(provider.SessionRef{Provider: provider.Codex, ID: id})

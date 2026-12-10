@@ -106,7 +106,7 @@ export function createApplication(deps) {
       if (token) paneController?.showSession(token);
     },
     onOpenParent: session => sessionController.openFromList(session)});
-  const fileInstructionController = createFileInstructionController({backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
+  const fileInstructionController = createFileInstructionController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     writeClipboard: text => runtime.ClipboardSetText(text),
     onFocusTarget: (id, runtimeToken) => {
       const token = resolveLiveSessionToken(state, id, runtimeToken);

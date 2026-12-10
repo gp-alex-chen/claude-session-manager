@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
+	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
 
@@ -221,5 +223,41 @@ func TestUnknownOrMissingAgentNeverStartsPTY(t *testing.T) {
 	}
 	if started {
 		t.Fatal("started PTY for unavailable provider")
+	}
+}
+
+func TestListAgentProvidersExposeProtocolCapabilities(t *testing.T) {
+	a := NewAppWithStore(state.NewStore(t.TempDir()))
+	data, err := json.Marshal(a.ListAgentProviders())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]interface{}
+	if err = json.Unmarshal(data, &rows); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]map[string]interface{}{
+		"claude":      {"hasCompletionSignal": true, "hasProjectUsage": true, "fileSendMode": "manual", "completionMode": "state_diff"},
+		"codex":       {"usagePush": true, "hasCompletionSignal": true, "fileSendMode": "rpc", "completionMode": "native_turn"},
+		"antigravity": {"quotaPush": true, "fileSendMode": "terminal_guarded", "temporarySessionNote": "退出时确认保存后恢复", "completionMode": "none"},
+	}
+	if len(rows) != len(want) {
+		t.Fatal("missing providers", rows)
+	}
+	for _, row := range rows {
+		id, _ := row["id"].(string)
+		fields, known := want[id]
+		if !known {
+			t.Fatalf("unexpected provider %q", id)
+		}
+		for key, value := range fields {
+			if row[key] != value {
+				t.Errorf("%s.%s=%v, want %v", id, key, row[key], value)
+			}
+		}
+		if id != "codex" && row["usagePush"] == true || id != "antigravity" && row["quotaPush"] == true ||
+			id == "antigravity" && row["hasCompletionSignal"] == true || id != "claude" && row["hasProjectUsage"] == true {
+			t.Errorf("unsupported capability on %s: %v", id, row)
+		}
 	}
 }

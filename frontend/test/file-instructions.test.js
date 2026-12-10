@@ -2,7 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createFileInstructionController} from '../src/sessions/file-instructions.js';
 
-function fixture(overrides = {}) {
+test('manual file mode never automatically prepares or sends an ordinary file', async () => {
+  const state = {agentProviders: new Map([['custom', {fileSendMode: 'manual'}]])};
+  const f = fixture({}, state);
+  await f.controller.open({id: 'custom:one', provider: 'custom', name: 'Manual'},
+    {file: {path: 'D:/fixture/instructions.md', hash: 'confirmed'}, instruction: 'review'});
+  assert.equal(f.q('#file-instruction-send').disabled, true);
+  await f.q('#file-instruction-send').click();assert.equal(f.prepared.length, 0);assert.equal(f.sent.length, 0);
+  f.controller.stop();
+});
+
+test('file modes support custom guarded receipts and manual continuation while overriding built-in defaults', async () => {
+  const state = {agentProviders: new Map([
+    ['custom', {name: 'Custom', fileSendMode: 'terminal_guarded'}],
+    ['antigravity', {fileSendMode: 'rpc'}],
+    ['manual', {name: 'Manual', fileSendMode: 'manual'}],
+  ])};
+  const f = fixture({ListFileInstructions: async () => [{id: 'pending', stage: 'submitted'}]}, state);
+  await f.controller.open({id: 'custom:one', provider: 'custom', name: 'Custom'});
+  assert.equal(f.timerDelay(), 1500);
+  await f.q('#file-instruction-choose').click();
+  assert.match(f.q('#file-instruction-send').textContent, /输入区已就绪/);
+  await f.q('#file-instruction-send').click();assert.equal(f.sent[0].ready, true);
+  await f.controller.open({id: 'antigravity:one', provider: 'antigravity', name: 'AG'});
+  assert.equal(f.hasTimer(), false);
+  await f.q('#file-instruction-choose').click();await f.q('#file-instruction-send').click();
+  assert.equal(f.sent[1].ready, false);
+  await f.controller.open({id: 'manual:one', provider: 'manual', name: 'Manual'},
+    {continuation: {reviewId: 'review', body: 'locked material'}});
+  assert.equal(f.q('#file-instruction-send').textContent, '复制复审材料');
+  await f.q('#file-instruction-send').click();assert.deepEqual(f.copied, ['locked material']);
+  assert.match(f.q('#file-instruction-message').textContent, /Manual/);assert.equal(f.sent.length, 2);f.controller.stop();
+});
+
+function fixture(overrides = {}, state) {
   let documentRef, tick;
   let timeoutID = 0;const timeouts = new Map();
   class Node {
@@ -24,7 +57,7 @@ function fixture(overrides = {}) {
     SendFileInstruction:async(id,ready)=>{sent.push({id,ready});const item=items.find(item=>item.id===id);Object.assign(item,{stage:'accepted',message:'目标已接收'});return item;},
     ListFileInstructions:async()=>structuredClone(items),...overrides,
   };
-  const controller=createFileInstructionController({backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),onFocusTarget:id=>focused.push(id),
+  const controller=createFileInstructionController({state,backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),onFocusTarget:id=>focused.push(id),
     writeClipboard: async text => {copied.push(text);},setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;},
     setTimeoutFn:(callback,delay)=>{timeouts.set(++timeoutID,{callback,delay});return timeoutID;},clearTimeoutFn:id=>timeouts.delete(id)});
   return{controller,backend,documentRef,workspaceRoot,prepared,sent,focused,copied,q:s=>documentRef.body.querySelector(s),hasTimer:()=>Boolean(tick)||timeouts.size>0,timerDelay:()=>timeouts.values().next().value?.delay,fireTimer:()=>{const [id,timer]=timeouts.entries().next().value;timeouts.delete(id);return timer.callback();}};
