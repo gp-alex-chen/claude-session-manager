@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 // AntigravityACP only discovers public metadata. It never creates, loads,
@@ -26,23 +28,12 @@ func antigravityACPForExecutable(bin string) *AntigravityACP {
 func openAntigravityACPProcess(ctx context.Context, bin string) (io.ReadWriteCloser, error) {
 	cmd := exec.CommandContext(ctx, bin, "acp", "--stdio")
 	cmd.Env = append(os.Environ(), antigravityDisableAutoUpdateEnv)
-	configureRPCProcess(cmd)
 	cmd.Stderr = io.Discard
-	stdin, err := cmd.StdinPipe()
+	conn, err := rpc.StartProcess(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		stdin.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		stdin.Close()
-		stdout.Close()
-		return nil, err
-	}
-	return &processConnection{Reader: stdout, Writer: stdin, cmd: cmd}, nil
+	return conn, nil
 }
 
 func (c *AntigravityACP) ListSessions(parent context.Context) ([]Session, error) {
@@ -56,16 +47,14 @@ func (c *AntigravityACP) ListSessions(parent context.Context) ([]Session, error)
 		return nil, err
 	}
 	defer conn.Close()
-	r := newRPCSession(ctx, conn)
-	r.protocol = "Antigravity ACP"
-	r.jsonRPC = true
+	r := rpc.NewSession(ctx, conn, rpc.SessionOptions{Protocol: "Antigravity ACP", JSONRPC: true})
 	if err := initializeAntigravityACP(ctx, r); err != nil {
 		return nil, err
 	}
 	return listAntigravityACPSessions(ctx, r)
 }
 
-func initializeAntigravityACP(ctx context.Context, r *rpcSession) error {
+func initializeAntigravityACP(ctx context.Context, r *rpc.Session) error {
 	var init struct {
 		ProtocolVersion   int `json:"protocolVersion"`
 		AgentCapabilities struct {
@@ -74,7 +63,7 @@ func initializeAntigravityACP(ctx context.Context, r *rpcSession) error {
 			} `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
 	}
-	if err := r.callContext(ctx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}, "clientInfo": map[string]string{"name": "TheOne", "version": "1"}}, &init); err != nil {
+	if err := r.CallContext(ctx, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}, "clientInfo": map[string]string{"name": "TheOne", "version": "1"}}, &init); err != nil {
 		return err
 	}
 	if init.ProtocolVersion != 1 || len(init.AgentCapabilities.SessionCapabilities.List) == 0 || string(init.AgentCapabilities.SessionCapabilities.List) == "null" {
@@ -87,7 +76,7 @@ func initializeAntigravityACP(ctx context.Context, r *rpcSession) error {
 	return nil
 }
 
-func listAntigravityACPSessions(ctx context.Context, r *rpcSession) ([]Session, error) {
+func listAntigravityACPSessions(ctx context.Context, r *rpc.Session) ([]Session, error) {
 	out := []Session{}
 	cursor := ""
 	cursors := map[string]bool{}
@@ -105,7 +94,7 @@ func listAntigravityACPSessions(ctx context.Context, r *rpcSession) ([]Session, 
 			} `json:"sessions"`
 			NextCursor *string `json:"nextCursor"`
 		}
-		if err := r.callContext(ctx, "session/list", params, &response); err != nil {
+		if err := r.CallContext(ctx, "session/list", params, &response); err != nil {
 			return nil, err
 		}
 		if response.Sessions == nil {

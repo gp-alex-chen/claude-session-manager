@@ -14,13 +14,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
-func initializeNativeToolsFixture(t *testing.T, ctx context.Context, conn io.ReadWriteCloser) *rpcSession {
+func initializeNativeToolsFixture(t *testing.T, ctx context.Context, conn io.ReadWriteCloser) *rpc.Session {
 	t.Helper()
-	rpc := newRPCSession(ctx, conn)
+	rpc := rpc.NewSession(ctx, conn, rpc.SessionOptions{Protocol: "Codex"})
 	var result any
-	if err := rpc.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "theone_native_tools_fixture", "version": "test"}, "capabilities": map[string]any{"experimentalApi": true}}, &result); err != nil {
+	if err := rpc.Call("initialize", map[string]any{"clientInfo": map[string]string{"name": "theone_native_tools_fixture", "version": "test"}, "capabilities": map[string]any{"experimentalApi": true}}, &result); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
@@ -29,19 +31,19 @@ func initializeNativeToolsFixture(t *testing.T, ctx context.Context, conn io.Rea
 	return rpc
 }
 
-func waitNativeFixtureTurn(t *testing.T, rpc *rpcSession) {
+func waitNativeFixtureTurn(t *testing.T, ctx context.Context, rpc *rpc.Session) {
 	t.Helper()
 	for {
 		select {
-		case read, ok := <-rpc.reads:
-			if !ok || read.err != nil {
-				t.Fatalf("native turn failed: %v", read.err)
+		case read, ok := <-rpc.Reads():
+			if !ok || read.Err != nil {
+				t.Fatalf("native turn failed: %v", read.Err)
 			}
-			if read.msg.Method == "turn/completed" {
+			if read.Message.Method == "turn/completed" {
 				return
 			}
-		case <-rpc.ctx.Done():
-			t.Fatal(rpc.ctx.Err())
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
 	}
 }
@@ -75,15 +77,15 @@ func TestCodexNativeToolsCatalogAndLegacyResumeIntegration(t *testing.T) {
 	rpc := initializeNativeToolsFixture(t, ctx, conn)
 	tools := []any{map[string]any{"type": "function", "name": "theone_native_fixture_read", "description": "Synthetic native callback, never touches user data", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}}}
 	var fresh struct{ Thread struct{ ID string } }
-	if err := rpc.call("thread/start", map[string]any{"cwd": dir, "dynamicTools": tools}, &fresh); err != nil {
+	if err := rpc.Call("thread/start", map[string]any{"cwd": dir, "dynamicTools": tools}, &fresh); err != nil {
 		t.Fatal(err)
 	}
 	run := func(id string) string {
 		var result any
-		if err := rpc.call("turn/start", map[string]any{"threadId": id, "input": []any{map[string]string{"type": "text", "text": "Synthetic tool catalog inspection; answer directly"}}}, &result); err != nil {
+		if err := rpc.Call("turn/start", map[string]any{"threadId": id, "input": []any{map[string]string{"type": "text", "text": "Synthetic tool catalog inspection; answer directly"}}}, &result); err != nil {
 			t.Fatal(err)
 		}
-		waitNativeFixtureTurn(t, rpc)
+		waitNativeFixtureTurn(t, ctx, rpc)
 		select {
 		case catalog := <-catalogs:
 			return string(catalog)
@@ -96,7 +98,7 @@ func TestCodexNativeToolsCatalogAndLegacyResumeIntegration(t *testing.T) {
 		t.Fatal("thread/start did not expose native tool")
 	}
 	var result any
-	if err := rpc.call("thread/resume", map[string]any{"threadId": oldID, "cwd": dir, "model": "test-model", "modelProvider": "local_fixture", "dynamicTools": tools}, &result); err != nil {
+	if err := rpc.Call("thread/resume", map[string]any{"threadId": oldID, "cwd": dir, "model": "test-model", "modelProvider": "local_fixture", "dynamicTools": tools}, &result); err != nil {
 		t.Fatal(err)
 	}
 	if catalog := run(oldID); strings.Contains(catalog, "theone_native_fixture_read") {
@@ -117,7 +119,7 @@ func TestCodexNativeToolsCatalogAndLegacyResumeIntegration(t *testing.T) {
 	}
 	defer conn.Close()
 	rpc = initializeNativeToolsFixture(t, ctx, conn)
-	if err := rpc.call("thread/resume", map[string]any{"threadId": fresh.Thread.ID, "cwd": dir}, &result); err != nil {
+	if err := rpc.Call("thread/resume", map[string]any{"threadId": fresh.Thread.ID, "cwd": dir}, &result); err != nil {
 		t.Fatal(err)
 	}
 	if catalog := run(fresh.Thread.ID); !strings.Contains(catalog, "theone_native_fixture_read") {

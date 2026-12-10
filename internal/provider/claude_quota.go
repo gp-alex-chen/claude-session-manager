@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
 //go:embed claude_quota_helper.cjs
@@ -74,7 +76,7 @@ func runClaudeQuotaHelper(ctx context.Context, node, cli string, env []string) (
 	payload, _ := json.Marshal(map[string]string{"executable": cli, "cwd": dir})
 	cmd := exec.CommandContext(ctx, node, helper, string(payload))
 	cmd.Env = env
-	configureRPCProcess(cmd)
+	winproc.ConfigureHidden(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return QuotaSnapshot{}, err
@@ -85,16 +87,16 @@ func runClaudeQuotaHelper(ctx context.Context, node, cli string, env []string) (
 	cmd.WaitDelay = 4 * time.Second
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	job, err := newQuotaProcessJob()
+	job, err := winproc.NewJob()
 	if err != nil {
 		return QuotaSnapshot{}, err
 	}
-	defer job.close()
+	defer job.Close()
 	if err = cmd.Start(); err != nil {
 		return QuotaSnapshot{}, err
 	}
 	// The helper cannot spawn Claude until assigned to the cleanup job.
-	if err = job.attach(cmd); err != nil {
+	if err = job.AttachPID(cmd.Process.Pid); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return QuotaSnapshot{}, err

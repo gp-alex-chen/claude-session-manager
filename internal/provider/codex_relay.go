@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 const (
@@ -54,27 +55,13 @@ func codexRelayFactoryWithStderr(lookPath func(string) (string, error), env []st
 		cmdCtx, cancel := context.WithCancel(context.Background())
 		cmd := exec.CommandContext(cmdCtx, bin, "app-server", "--listen", "stdio://")
 		cmd.Env = env
-		configureRPCProcess(cmd)
 		cmd.Dir = dir
 		cmd.Stderr = stderr
-		in, err := cmd.StdinPipe()
+		process, err := rpc.StartProcess(cmd)
 		if err != nil {
 			cancel()
 			return LaunchSpec{}, err
 		}
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			in.Close()
-			cancel()
-			return LaunchSpec{}, err
-		}
-		if err := cmd.Start(); err != nil {
-			in.Close()
-			out.Close()
-			cancel()
-			return LaunchSpec{}, err
-		}
-		process := &processConnection{Reader: out, Writer: in, cmd: cmd}
 		relay, err := newCodexRelay(cmdCtx, process, client, server, disconnect)
 		if err != nil {
 			cancel()

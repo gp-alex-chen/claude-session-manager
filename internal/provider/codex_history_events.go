@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 // SetHistoryChanged installs the catalog callback before the provider is used.
@@ -52,16 +54,10 @@ func readCodexHistoryEvents(parent context.Context, conn io.ReadWriteCloser, cha
 	stopClosing := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopClosing()
 
-	rpc := newRPCSession(ctx, conn)
+	rpc := rpc.NewSession(ctx, conn, rpc.SessionOptions{Protocol: "Codex"})
 	handshake, finishHandshake := context.WithTimeout(ctx, 15*time.Second)
 	endOnTimeout := context.AfterFunc(handshake, func() { _ = conn.Close() })
-	var result map[string]any
-	err := rpc.callContext(handshake, "initialize", map[string]any{
-		"clientInfo": map[string]string{"name": "theone_history_observer", "version": "1"},
-	}, &result)
-	if err == nil {
-		_, err = conn.Write([]byte("{\"method\":\"initialized\"}\n"))
-	}
+	err := initializeCodexRPC(handshake, conn, rpc, "theone_history_observer")
 	endOnTimeout()
 	if err == nil {
 		err = handshake.Err()
@@ -80,21 +76,21 @@ func readCodexHistoryEvents(parent context.Context, conn io.ReadWriteCloser, cha
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case read, ok := <-rpc.reads:
+		case read, ok := <-rpc.Reads():
 			if !ok {
 				return io.EOF
 			}
-			if read.err != nil {
-				return read.err
+			if read.Err != nil {
+				return read.Err
 			}
-			if ctx.Err() == nil && isCodexHistoryEvent(read.msg) {
+			if ctx.Err() == nil && isCodexHistoryEvent(read.Message) {
 				changed()
 			}
 		}
 	}
 }
 
-func isCodexHistoryEvent(msg rpcMessage) bool {
+func isCodexHistoryEvent(msg rpc.Message) bool {
 	if msg.ID != nil {
 		return false
 	}

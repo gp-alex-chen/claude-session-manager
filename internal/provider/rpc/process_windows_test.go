@@ -1,11 +1,12 @@
 //go:build windows
 
-package provider
+package rpc
 
 import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,8 +83,15 @@ func TestRPCConsoleProbeHelper(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	child := rpcConsoleProbeCommand(t, ctx, "child")
-	configureRPCProcess(child)
-	out, err := child.CombinedOutput()
+	process, err := StartProcess(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(process)
+	closeErr := process.Close()
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
 	if err != nil {
 		t.Fatalf("RPC child: %v: %s", err, out)
 	}

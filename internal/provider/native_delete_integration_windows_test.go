@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
 // Capability probing executes only --version and --help, never a deletion or
@@ -24,7 +27,7 @@ func TestAntigravityNativeDeleteCapabilityIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--version")
-	configureRPCProcess(cmd)
+	winproc.ConfigureHidden(cmd)
 	cmd.Env = append(os.Environ(), antigravityDisableAutoUpdateEnv)
 	version, err := cmd.Output()
 	if err != nil {
@@ -83,15 +86,15 @@ func TestCodexNativeDeleteSyntheticHistoryIntegration(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer conn.Close()
-				r := newMetadataRPCSession(ctx, conn)
+				r := rpc.NewSession(ctx, conn, rpc.SessionOptions{Protocol: "Codex", DropNotifications: true})
 				var result map[string]any
-				if err := r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "TheOne-test", "version": "test"}}, &result); err != nil {
+				if err := r.Call("initialize", map[string]any{"clientInfo": map[string]string{"name": "TheOne-test", "version": "test"}}, &result); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
 					t.Fatal(err)
 				}
-				if err := r.call("thread/archive", map[string]string{"threadId": id}, &result); err != nil {
+				if err := r.Call("thread/archive", map[string]string{"threadId": id}, &result); err != nil {
 					t.Fatal(err)
 				}
 				_ = conn.Close()

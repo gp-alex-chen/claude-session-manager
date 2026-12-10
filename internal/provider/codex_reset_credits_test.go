@@ -45,6 +45,39 @@ func TestCodexQuotaKeepsResetCreditCountAndOptionalDetails(t *testing.T) {
 	}
 }
 
+type failedInitializedFixture struct{ *rpcFixture }
+
+func (f *failedInitializedFixture) Write(p []byte) (int, error) {
+	if string(p) == "{\"method\":\"initialized\"}\n" {
+		return 0, errors.New("initialized write failure")
+	}
+	return f.rpcFixture.Write(p)
+}
+
+func TestCodexResetCreditSessionStartDiagnostics(t *testing.T) {
+	c := &CodexRPC{Open: func(context.Context) (io.ReadWriteCloser, error) {
+		return nil, errors.New("fixture open failed")
+	}}
+	if _, err := c.RedeemResetCredit(context.Background(), "account", "credit", "key", false); err == nil || err.Error() != "无法连接 Codex，请重新打开详情" {
+		t.Fatal(err)
+	}
+	for _, failWrite := range []bool{false, true} {
+		f := &rpcFixture{Reader: strings.NewReader("{\"id\":1,\"error\":{\"message\":\"fixture\"}}\n")}
+		var conn io.ReadWriteCloser = f
+		if failWrite {
+			f.Reader = strings.NewReader("{\"id\":1,\"result\":{}}\n")
+			conn = &failedInitializedFixture{f}
+		}
+		c.Open = func(context.Context) (io.ReadWriteCloser, error) { return conn, nil }
+		if _, err := c.RedeemResetCredit(context.Background(), "account", "credit", "key", false); err == nil || err.Error() != "Codex 初始化失败" || !f.closed {
+			t.Fatal(err, f.closed)
+		}
+		if len(f.requests) != 1 {
+			t.Fatal("operation continued after handshake failed", f.requests)
+		}
+	}
+}
+
 func TestQuotaCacheCopiesResetCreditDetails(t *testing.T) {
 	f := resetQuotaFixture(`{"availableCount":2,"credits":[{"id":"fixture-credit","resetType":"codexRateLimits","status":"available","grantedAt":100,"expiresAt":200,"title":"Fixture reset","description":"Fixture only"}]}`)
 	rpc := &CodexRPC{Open: func(context.Context) (io.ReadWriteCloser, error) { return f, nil }}

@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/UserExistsError/conpty"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 	"golang.org/x/sys/windows"
 )
 
@@ -37,7 +39,7 @@ func main(){data,_:=json.Marshal(os.Args[1:]);if err:=os.WriteFile(os.Getenv("TH
 	}
 	bin := filepath.Join(root, "fixture.exe")
 	build := exec.Command("go", "build", "-o", bin, source)
-	configureRPCProcess(build)
+	winproc.ConfigureHidden(build)
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build synthetic fixture: %v %s", err, output)
 	}
@@ -146,7 +148,7 @@ func TestAntigravityHostHelperCommitLockIntegration(t *testing.T) {
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
-	configureRPCProcess(cmd)
+	winproc.ConfigureHidden(cmd)
 	cmd.Env = append(os.Environ(), "THEONE_AGY_HOST="+host, "THEONE_AGY_SNAPSHOT="+path, "PATH="+root+string(os.PathListSeparator)+os.Getenv("PATH"), "NoDefaultCurrentDirectoryInExePath=1")
 	cmd.Stdin = strings.NewReader(`{"agent_state":"idle","conversation_title":"Synthetic helper title","email":"MUST_NOT_PERSIST"}`)
 	if err := cmd.Start(); err != nil {
@@ -210,7 +212,7 @@ func TestAntigravityStorePowerShellSettingsVisibilityIntegration(t *testing.T) {
 	defer spec.Close()
 	script := `if (!(Test-Path -LiteralPath $env:THEONE_AGY_SETTINGS)) {exit 2}; $settings=Get-Content -LiteralPath $env:THEONE_AGY_SETTINGS -Raw | ConvertFrom-Json; if (!(Get-Command $settings.statusLine.command -ErrorAction SilentlyContinue)) {exit 3}; Write-Output VISIBLE_SETTINGS_AND_SHIM`
 	cmd := exec.Command(pwsh, "-NoLogo", "-NoProfile", "-Command", script)
-	configureRPCProcess(cmd)
+	winproc.ConfigureHidden(cmd)
 	cmd.Env = append(os.Environ(), spec.Env...)
 	output, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(output), "VISIBLE_SETTINGS_AND_SHIM") {
@@ -248,7 +250,7 @@ func main(){
 	}
 	bin := filepath.Join(root, "fixture.exe")
 	build := exec.Command("go", "build", "-o", bin, source)
-	configureRPCProcess(build)
+	winproc.ConfigureHidden(build)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build fixture: %v %s", err, out)
 	}
@@ -383,12 +385,12 @@ func TestAntigravitySharedMetadataProcessIntegration(t *testing.T) {
 	if initial == nil {
 		t.Fatal("no native ACP instance")
 	}
-	native, ok := initial.conn.(*processConnection)
-	if !ok || native.cmd.Process.Pid == 0 {
+	native, ok := initial.conn.(*rpc.ProcessConn)
+	if !ok || native.PID() == 0 {
 		t.Fatal("not a real process transport")
 	}
 	p.CloseService()
-	if native.cmd.ProcessState == nil || !native.cmd.ProcessState.Exited() {
+	if !native.Exited() {
 		t.Fatal("ACP remained alive after CloseService")
 	}
 	p.BeginService()
@@ -405,13 +407,13 @@ func TestAntigravitySharedMetadataProcessIntegration(t *testing.T) {
 }
 
 type antigravityCancelAfterListWrite struct {
-	*processConnection
+	*rpc.ProcessConn
 	cancel context.CancelFunc
 	once   sync.Once
 }
 
 func (c *antigravityCancelAfterListWrite) Write(data []byte) (int, error) {
-	n, err := c.processConnection.Writer.Write(data)
+	n, err := c.ProcessConn.Write(data)
 	var req struct{ Method string }
 	if json.Unmarshal(data, &req) == nil && req.Method == "session/list" {
 		c.once.Do(c.cancel)
@@ -426,7 +428,7 @@ func TestAntigravitySharedMetadataAbortProcessIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var aborted *processConnection
+	var aborted *rpc.ProcessConn
 	opens := 0
 	service := newSharedAntigravityACP(func(ctx context.Context, bin string) (io.ReadWriteCloser, error) {
 		conn, err := openAntigravityACPProcess(ctx, bin)
@@ -435,8 +437,8 @@ func TestAntigravitySharedMetadataAbortProcessIntegration(t *testing.T) {
 		}
 		opens++
 		if opens == 1 {
-			aborted = conn.(*processConnection)
-			return &antigravityCancelAfterListWrite{processConnection: aborted, cancel: cancel}, nil
+			aborted = conn.(*rpc.ProcessConn)
+			return &antigravityCancelAfterListWrite{ProcessConn: aborted, cancel: cancel}, nil
 		}
 		return conn, nil
 	})
@@ -444,7 +446,7 @@ func TestAntigravitySharedMetadataAbortProcessIntegration(t *testing.T) {
 	if list, err := service.ListSessions(ctx, bin); !errors.Is(err, context.Canceled) || list != nil {
 		t.Fatal("native cancellation did not fail closed", err)
 	}
-	if aborted == nil || aborted.cmd.ProcessState == nil || !aborted.cmd.ProcessState.Exited() {
+	if aborted == nil || !aborted.Exited() {
 		t.Fatal("native Abort left the metadata process alive")
 	}
 	rows, err := service.ListSessions(context.Background(), bin)

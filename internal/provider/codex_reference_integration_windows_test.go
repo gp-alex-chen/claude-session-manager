@@ -275,7 +275,7 @@ func TestCodexReferenceNativeDeliveryIntegration(t *testing.T) {
 			defer restored.Close()
 			rr := initializeSharedFixture(t, ctx, restored)
 			var resumed struct{ Thread struct{ ID string } }
-			if err := rr.call("thread/resume", map[string]any{"threadId": id, "cwd": dir}, &resumed); err != nil || resumed.Thread.ID != id {
+			if err := rr.Call("thread/resume", map[string]any{"threadId": id, "cwd": dir}, &resumed); err != nil || resumed.Thread.ID != id {
 				t.Fatalf("saved session not restored after shutdown/startup: %s %v", resumed.Thread.ID, err)
 			}
 			return

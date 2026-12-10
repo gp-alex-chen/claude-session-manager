@@ -2,11 +2,12 @@
 
 package provider
 
-import "os/exec"
+import (
+	"os/exec"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
+)
 
 func startSharedCodexCommand(cmd *exec.Cmd) (func(), error) {
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	return func() { _ = cmd.Process.Kill() }, nil
+	return winproc.StartSuspendedInJob(cmd)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -107,6 +108,33 @@ func TestClaudeRenameMissingNodeIsActionable(t *testing.T) {
 	err := RenameClaude(context.Background(), func(string) (string, error) { return "", errors.New("not found") }, renameFixtureID, "Title", "fixture")
 	if err == nil || !strings.Contains(err.Error(), "Node.js 18") {
 		t.Fatalf("error=%v", err)
+	}
+}
+
+func TestClaudeHelperPreservesOperationDiagnosticsAndCancellation(t *testing.T) {
+	missing := errors.New("missing fixture")
+	lookup := func(string) (string, error) { return "", missing }
+	if err := DeleteClaude(context.Background(), lookup, renameFixtureID, "fixture"); !errors.Is(err, missing) || !strings.Contains(err.Error(), "Claude 原生删除需要 Node.js") {
+		t.Fatal(err)
+	}
+	if _, err := ReadClaudeReviewText(context.Background(), lookup, renameFixtureID, "fixture"); err == nil || err.Error() != "读取 Claude 回复需要 Node.js" {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup = func(string) (string, error) { return exe, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // No command is started, and no user session is touched.
+	if err := RenameClaude(ctx, lookup, renameFixtureID, "Title", "fixture"); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "重命名超时或取消") {
+		t.Fatal(err)
+	}
+	if err := DeleteClaude(ctx, lookup, renameFixtureID, "fixture"); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "删除未确认") {
+		t.Fatal(err)
+	}
+	if _, err := ReadClaudeReviewText(ctx, lookup, renameFixtureID, "fixture"); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "读取 Claude 最近回复失败") {
+		t.Fatal(err)
 	}
 }
 

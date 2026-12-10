@@ -1,9 +1,7 @@
 package provider
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 // Open is injectable so ordinary tests cannot read real Codex state or start
@@ -39,23 +38,12 @@ func NewCodexRPC(lookPath func(string) (string, error)) *CodexRPC {
 func openCodexRPCProcess(ctx context.Context, bin string, env []string) (io.ReadWriteCloser, error) {
 	cmd := exec.CommandContext(ctx, bin, "app-server", "--listen", "stdio://")
 	cmd.Env = env
-	configureRPCProcess(cmd)
 	cmd.Stderr = io.Discard
-	stdin, err := cmd.StdinPipe()
+	conn, err := rpc.StartProcess(cmd)
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		stdin.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		stdin.Close()
-		stdout.Close()
-		return nil, err
-	}
-	return &processConnection{Reader: stdout, Writer: stdin, cmd: cmd}, nil
+	return conn, nil
 }
 
 // Native execution avoids leaving cmd/npm child processes behind on timeout.
@@ -107,147 +95,50 @@ func resolveCodexExecutable(lookPath func(string) (string, error), getenv func(s
 	return "", errors.New("找到了 Codex 启动脚本，但未找到原生 codex.exe；请检查官方 CLI 安装")
 }
 
-type processConnection struct {
-	io.Reader
-	io.Writer
-	cmd  *exec.Cmd
-	once sync.Once
-}
+const codexMetadataClientName = "claude_codex_session_manager"
 
-func (p *processConnection) Close() error {
-	p.once.Do(func() {
-		p.Writer.(io.Closer).Close()
-		done := make(chan struct{})
-		go func() { _ = p.cmd.Wait(); close(done) }()
-		timer := time.NewTimer(2 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
-			_ = p.cmd.Process.Kill()
-			<-done
-		}
-		p.Reader.(io.Closer).Close()
-	})
-	return nil
-}
-
-type rpcMessage struct {
-	ID     *int            `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
-	Result json.RawMessage `json:"result"`
-	Error  *struct {
-		Message string `json:"message"`
-	} `json:"error"`
-}
-type rpcRead struct {
-	msg rpcMessage
-	err error
-}
-type rpcSession struct {
-	ctx      context.Context
-	conn     io.ReadWriteCloser
-	reads    <-chan rpcRead
-	nextID   int
-	protocol string
-	jsonRPC  bool
-}
-
-func newRPCSession(ctx context.Context, conn io.ReadWriteCloser) *rpcSession {
-	return newRPCSessionWithNotificationFilter(ctx, conn, false)
-}
-
-// Metadata-only connections must keep draining notifications even while idle.
-// Other RPC consumers retain the notification stream used by integration clients.
-func newMetadataRPCSession(ctx context.Context, conn io.ReadWriteCloser) *rpcSession {
-	return newRPCSessionWithNotificationFilter(ctx, conn, true)
-}
-func newRPCSessionWithNotificationFilter(ctx context.Context, conn io.ReadWriteCloser, dropNotifications bool) *rpcSession {
-	reads := make(chan rpcRead)
-	go func() {
-		defer close(reads)
-		sc := bufio.NewScanner(conn)
-		sc.Buffer(make([]byte, 8192), 16<<20)
-		for sc.Scan() {
-			var msg rpcMessage
-			err := json.Unmarshal(sc.Bytes(), &msg)
-			if err == nil && dropNotifications && msg.ID == nil {
-				continue
-			}
-			select {
-			case reads <- rpcRead{msg, err}:
-			case <-ctx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-		err := sc.Err()
-		if err == nil {
-			err = io.EOF
-		}
-		select {
-		case reads <- rpcRead{err: err}:
-		case <-ctx.Done():
-		}
-	}()
-	return &rpcSession{ctx: ctx, conn: conn, reads: reads}
-}
-
-func (r *rpcSession) call(method string, params any, result any) error {
-	return r.callContext(r.ctx, method, params, result)
-}
-
-func (r *rpcSession) callContext(ctx context.Context, method string, params any, result any) error {
-	protocol := r.protocol
-	if protocol == "" {
-		protocol = "Codex"
+func initializeCodexRPC(ctx context.Context, conn io.ReadWriteCloser, rpc *rpc.Session, clientName string) error {
+	var result map[string]any
+	if err := rpc.CallContext(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": clientName, "version": "1"}}, &result); err != nil {
+		return err
 	}
-	r.nextID++
-	id := r.nextID
-	message := map[string]any{"id": id, "method": method, "params": params}
-	if r.jsonRPC {
-		message["jsonrpc"] = "2.0"
-	}
-	request, err := json.Marshal(message)
+	_, err := conn.Write([]byte("{\"method\":\"initialized\"}\n"))
+	return err
+}
+
+// Keep open and handshake failures distinguishable for operations that offer
+// different recovery guidance, without changing the underlying diagnostics.
+type codexSessionStartError struct {
+	initializing bool
+	err          error
+}
+
+func (e *codexSessionStartError) Error() string { return e.err.Error() }
+func (e *codexSessionStartError) Unwrap() error { return e.err }
+
+func (c *CodexRPC) withSession(parent context.Context, timeout time.Duration, clientName string, dropNotifications bool, fn func(context.Context, *rpc.Session) error) error {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	conn, err := c.Open(ctx)
 	if err != nil {
+		return &codexSessionStartError{err: err}
+	}
+	defer conn.Close()
+	session := rpc.NewSession(ctx, conn, rpc.SessionOptions{Protocol: "Codex", DropNotifications: dropNotifications})
+	if err := initializeCodexRPC(ctx, conn, session, clientName); err != nil {
+		return &codexSessionStartError{initializing: true, err: err}
+	}
+	return fn(ctx, session)
+}
+
+func withCodexSession[T any](c *CodexRPC, parent context.Context, timeout time.Duration, clientName string, fn func(context.Context, *rpc.Session) (T, error)) (T, error) {
+	var result T
+	err := c.withSession(parent, timeout, clientName, true, func(ctx context.Context, rpc *rpc.Session) error {
+		var err error
+		result, err = fn(ctx, rpc)
 		return err
-	}
-	if _, err = r.conn.Write(append(request, '\n')); err != nil {
-		return err
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case read, ok := <-r.reads:
-			if !ok {
-				return io.EOF
-			}
-			if read.err != nil {
-				return fmt.Errorf("%s protocol: %w", protocol, read.err)
-			}
-			m := read.msg
-			if m.ID == nil {
-				continue
-			}
-			if m.Method != "" {
-				return fmt.Errorf("unexpected %s server request during metadata operation", protocol)
-			}
-			if *m.ID != id {
-				return fmt.Errorf("unexpected %s response ID", protocol)
-			}
-			if m.Error != nil {
-				return fmt.Errorf("%s %s: %s", protocol, method, m.Error.Message)
-			}
-			if len(m.Result) == 0 || string(m.Result) == "null" {
-				return fmt.Errorf("missing %s result", protocol)
-			}
-			return json.Unmarshal(m.Result, result)
-		}
-	}
+	})
+	return result, err
 }
 
 func (c *CodexRPC) ListSessions(parent context.Context) ([]Session, error) {
@@ -261,21 +152,12 @@ func (c *CodexRPC) listSessions(parent context.Context, archived bool) ([]Sessio
 // Deletion verification cannot use the navigation filters: a native thread
 // excluded from the UI must still count as present.
 func (c *CodexRPC) listSessionHistory(parent context.Context, archived, exhaustive bool) ([]Session, error) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	conn, err := c.Open(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	r := newRPCSession(ctx, conn)
-	var init map[string]any
-	if err := r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "claude_codex_session_manager", "version": "1"}}, &init); err != nil {
-		return nil, err
-	}
-	if _, err := conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
-		return nil, err
-	}
+	return withCodexSession(c, parent, 15*time.Second, codexMetadataClientName, func(_ context.Context, rpc *rpc.Session) ([]Session, error) {
+		return readCodexSessionHistory(rpc, archived, exhaustive)
+	})
+}
+
+func readCodexSessionHistory(r *rpc.Session, archived, exhaustive bool) ([]Session, error) {
 	var out []Session
 	cursor := ""
 	seenCursors := map[string]bool{}
@@ -297,7 +179,7 @@ func (c *CodexRPC) listSessionHistory(parent context.Context, archived, exhausti
 			} `json:"data"`
 			NextCursor *string `json:"nextCursor"`
 		}
-		if err := r.call("thread/list", params, &response); err != nil {
+		if err := r.Call("thread/list", params, &response); err != nil {
 			return nil, err
 		}
 		if response.Data == nil {
@@ -345,20 +227,8 @@ func (c *CodexRPC) Rename(parent context.Context, id, name string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	conn, err := c.Open(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	r := newRPCSession(ctx, conn)
-	var result map[string]any
-	if err := r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "claude_codex_session_manager", "version": "1"}}, &result); err != nil {
-		return err
-	}
-	if _, err := conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
-		return err
-	}
-	return r.call("thread/name/set", map[string]string{"threadId": id, "name": name}, &result)
+	return c.withSession(parent, 15*time.Second, codexMetadataClientName, true, func(_ context.Context, r *rpc.Session) error {
+		var result map[string]any
+		return r.Call("thread/name/set", map[string]string{"threadId": id, "name": name}, &result)
+	})
 }

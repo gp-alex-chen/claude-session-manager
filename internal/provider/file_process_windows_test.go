@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 	"golang.org/x/sys/windows"
 )
 
@@ -22,7 +23,7 @@ func TestFileProcessChild(t *testing.T) {
 func TestFileProcessGuardRejectsExitCreationAndForeignRoot(t *testing.T) {
 	command := exec.Command(os.Args[0], "-test.run=^TestFileProcessChild$")
 	command.Env = append(os.Environ(), "THEONE_FILE_PROCESS_CHILD=1")
-	configureRPCProcess(command)
+	winproc.ConfigureHidden(command)
 	output, err := command.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

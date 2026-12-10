@@ -1,9 +1,7 @@
 package provider
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +10,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
 type NativeDeleteCapability struct {
@@ -52,27 +53,21 @@ func DeleteClaude(parent context.Context, lookup func(string) (string, error), i
 	if !uuidPattern.MatchString(id) || strings.TrimSpace(dir) == "" {
 		return errors.New("Claude 删除目标无效")
 	}
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	node, err := lookup("node")
-	if err != nil {
-		return fmt.Errorf("Claude 原生删除需要 Node.js: %w", err)
-	}
-	payload, _ := json.Marshal(map[string]string{"operation": "delete", "sessionId": id, "dir": dir})
-	cmd := exec.CommandContext(ctx, node, "-", string(payload))
-	configureRPCProcess(cmd)
-	cmd.Stdin = bytes.NewReader(claudeRenameHelper)
-	var stdout, stderr reviewModelOutput
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err = cmd.Run(); err != nil {
-		return fmt.Errorf("Claude SDK 删除未确认: %w", err)
-	}
 	var result struct {
 		SessionID string `json:"sessionId"`
 		Deleted   bool   `json:"deleted"`
 	}
-	if json.Unmarshal(stdout.Bytes(), &result) != nil || !result.Deleted || result.SessionID != id {
+	payload := map[string]string{"operation": "delete", "sessionId": id, "dir": dir}
+	_, failure := runClaudeHelper(parent, lookup, 15*time.Second, payload, claudeHelperOutputLimit, claudeHelperOutputLimit, "Claude SDK 删除输出超过限制", &result)
+	if failure != nil {
+		switch failure.stage {
+		case claudeHelperLookup:
+			return fmt.Errorf("Claude 原生删除需要 Node.js: %w", failure.err)
+		case claudeHelperEncode, claudeHelperRun:
+			return fmt.Errorf("Claude SDK 删除未确认: %w", failure.err)
+		}
+	}
+	if failure != nil || !result.Deleted || result.SessionID != id {
 		return errors.New("Claude SDK 未确认目标会话的删除")
 	}
 	return nil
@@ -114,22 +109,10 @@ func (c *CodexRPC) DeleteNativeSession(parent context.Context, id, dir string) e
 	if !uuidPattern.MatchString(id) {
 		return errors.New("Codex 删除需要完整会话 UUID")
 	}
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	conn, err := c.Open(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	r := newMetadataRPCSession(ctx, conn)
-	var result map[string]any
-	if err = r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "TheOne", "version": "1"}}, &result); err != nil {
-		return err
-	}
-	if _, err = conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
-		return err
-	}
-	return r.call("thread/delete", map[string]string{"threadId": id}, &result)
+	return c.withSession(parent, 15*time.Second, "TheOne", true, func(_ context.Context, r *rpc.Session) error {
+		var result map[string]any
+		return r.Call("thread/delete", map[string]string{"threadId": id}, &result)
+	})
 }
 func (c *CodexRPC) FindNativeSessionForDelete(ctx context.Context, id string) (Session, bool, error) {
 	for _, archived := range []bool{false, true} {
@@ -161,21 +144,18 @@ func (p *AntigravityAdapter) NativeDeleteCapability(parent context.Context) (Nat
 		return NativeDeleteCapability{Instructions: agNativeDeleteInstructions}, nil
 	}
 	cmd := exec.CommandContext(ctx, bin, "conversations", "clean", "--help")
-	configureRPCProcess(cmd)
+	winproc.ConfigureHidden(cmd)
 	cmd.Env = append(os.Environ(), antigravityDisableAutoUpdateEnv)
 	cmd.Dir = os.TempDir()
 	return probeAGNativeDelete(ctx, cmd)
 }
 
 func probeAGNativeDelete(ctx context.Context, cmd *exec.Cmd) (NativeDeleteCapability, error) {
-	var out reviewModelOutput
-	// Expose only Write so io.Copy cannot use the embedded bytes.Buffer's
-	// ReadFrom method to bypass the output limit.
-	sink := struct{ io.Writer }{&out}
-	cmd.Stdout = sink
+	out := newBoundedBuffer(1<<20, "Antigravity 删除能力探测输出超过限制")
+	cmd.Stdout = out
 	// agy 1.5.22 writes successful --help output to stderr. Use the same
 	// bounded writer for both streams; os/exec serializes writes to it.
-	cmd.Stderr = sink
+	cmd.Stderr = out
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return NativeDeleteCapability{}, ctx.Err()
@@ -203,12 +183,11 @@ func (p *AntigravityAdapter) DeleteNativeSession(parent context.Context, id, dir
 		return err
 	}
 	cmd := exec.CommandContext(ctx, bin, "conversations", "clean", "--yes", id)
-	configureRPCProcess(cmd)
+	winproc.ConfigureHidden(cmd)
 	cmd.Env = append(os.Environ(), antigravityDisableAutoUpdateEnv)
 	cmd.Dir = os.TempDir()
 	cmd.Stderr = io.Discard
-	var out reviewModelOutput
-	cmd.Stdout = &out
+	cmd.Stdout = newBoundedBuffer(1<<20, "Antigravity 原生删除输出超过限制")
 	if err = cmd.Run(); err != nil {
 		return fmt.Errorf("Antigravity 原生删除未确认: %w", err)
 	}

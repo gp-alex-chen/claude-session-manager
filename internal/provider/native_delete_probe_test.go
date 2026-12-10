@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
 // A subprocess fixture makes the stream/exit contract deterministic without
@@ -49,7 +51,7 @@ func TestNativeDeleteAGProbeAcceptsHelpOnEitherStreamAndRequiresSuccessfulBounde
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin, "-test.run=^TestAGNativeDeleteHelpFixture$", "--", mode)
 			cmd.Env = append(os.Environ(), "THEONE_AGY_HELP_FIXTURE=1")
-			configureRPCProcess(cmd)
+			winproc.ConfigureHidden(cmd)
 			capability, err := probeAGNativeDelete(ctx, cmd)
 			want := mode == "stdout" || mode == "stderr" || mode == "split"
 			if err != nil || capability.Supported != want {

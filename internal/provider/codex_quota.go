@@ -9,6 +9,8 @@ import (
 	"math"
 	"sort"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 type codexQuotaBucket struct {
@@ -27,25 +29,12 @@ func (c *CodexRPC) AccountQuota(parent context.Context) (QuotaSnapshot, error) {
 	return c.accountQuota(parent, false)
 }
 func (c *CodexRPC) accountQuota(parent context.Context, details bool) (QuotaSnapshot, error) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	conn, err := c.Open(ctx)
-	if err != nil {
-		return QuotaSnapshot{}, err
-	}
-	defer conn.Close()
-	r := newRPCSession(ctx, conn)
-	var init map[string]any
-	if err = r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "claude_codex_session_manager", "version": "1"}}, &init); err != nil {
-		return QuotaSnapshot{}, err
-	}
-	if _, err = conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
-		return QuotaSnapshot{}, err
-	}
-	return c.readAccountQuota(r, details)
+	return withCodexSession(c, parent, 15*time.Second, codexMetadataClientName, func(_ context.Context, rpc *rpc.Session) (QuotaSnapshot, error) {
+		return c.readAccountQuota(rpc, details)
+	})
 }
 
-func (c *CodexRPC) readAccountQuota(r *rpcSession, details bool) (QuotaSnapshot, error) {
+func (c *CodexRPC) readAccountQuota(r *rpc.Session, details bool) (QuotaSnapshot, error) {
 	var err error
 	var responseAccount struct {
 		Account          json.RawMessage `json:"account"`
@@ -54,7 +43,7 @@ func (c *CodexRPC) readAccountQuota(r *rpcSession, details bool) (QuotaSnapshot,
 			BackendOrigin    string `json:"backendOrigin"`
 		} `json:"workspaceRouting"`
 	}
-	if err = r.call("account/read", map[string]bool{"refreshToken": false}, &responseAccount); err != nil {
+	if err = r.Call("account/read", map[string]bool{"refreshToken": false}, &responseAccount); err != nil {
 		return QuotaSnapshot{}, err
 	}
 	if len(responseAccount.Account) == 0 {
@@ -90,7 +79,7 @@ func (c *CodexRPC) readAccountQuota(r *rpcSession, details bool) (QuotaSnapshot,
 		ResetCredits *ResetCreditsSummary         `json:"rateLimitResetCredits"`
 		AccountID    string                       `json:"accountId"`
 	}
-	if err = r.call("account/rateLimits/read", map[string]any{"excludeResetCreditDetails": !details}, &response); err != nil {
+	if err = r.Call("account/rateLimits/read", map[string]any{"excludeResetCreditDetails": !details}, &response); err != nil {
 		return q, err
 	}
 	q.ResetCredits = response.ResetCredits

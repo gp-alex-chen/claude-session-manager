@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"sync"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 var errAntigravityACPStopped = errors.New("Antigravity metadata service is stopped")
@@ -12,7 +14,7 @@ var errAntigravityACPStopped = errors.New("Antigravity metadata service is stopp
 type antigravityACPConnection struct {
 	bin         string
 	conn        io.ReadWriteCloser
-	rpc         *rpcSession
+	rpc         *rpc.Session
 	cancel      context.CancelFunc
 	once        sync.Once
 	initialized bool // query gate owns this flag and the RPC request counter.
@@ -27,18 +29,6 @@ func (c *antigravityACPConnection) close(abort bool) {
 		}
 		c.cancel()
 	})
-}
-
-// Abort is used only for a dirty/cancelled metadata transport. Normal Close
-// still allows the native helper its bounded graceful shutdown interval.
-func (p *processConnection) Abort() error {
-	p.once.Do(func() {
-		_ = p.cmd.Process.Kill()
-		_ = p.Writer.(io.Closer).Close()
-		_ = p.Reader.(io.Closer).Close()
-		_ = p.cmd.Wait()
-	})
-	return nil
 }
 
 type antigravityACPOpenAttempt struct{ cancel context.CancelFunc }
@@ -201,10 +191,8 @@ func (s *sharedAntigravityACP) getConnection(ctx context.Context, bin string, ep
 		s.opening = nil
 	}
 	if err == nil && valid {
-		rpc := newMetadataRPCSession(processCtx, conn)
-		rpc.protocol = "Antigravity ACP"
-		rpc.jsonRPC = true
-		entry := &antigravityACPConnection{bin: bin, conn: conn, rpc: rpc, cancel: cancel}
+		session := rpc.NewSession(processCtx, conn, rpc.SessionOptions{Protocol: "Antigravity ACP", JSONRPC: true, DropNotifications: true})
+		entry := &antigravityACPConnection{bin: bin, conn: conn, rpc: session, cancel: cancel}
 		s.current = entry
 		s.mu.Unlock()
 		return entry, nil

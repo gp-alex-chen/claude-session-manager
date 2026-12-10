@@ -65,9 +65,18 @@ func TestReviewModelCatalogRejectsMissingDataAndPaginationLoops(t *testing.T) {
 			t.Fatal("invalid model result accepted or connection leaked", err, f.closed)
 		}
 	}
-	var output reviewModelOutput
+	output := newBoundedBuffer(1<<20, "模型列表输出超过限制")
 	if _, err := output.Write(make([]byte, (1<<20)+1)); err == nil {
 		t.Fatal("oversized output accepted")
+	}
+}
+
+func TestReviewModelOutputCannotBypassLimitWithIOCopy(t *testing.T) {
+	output := newBoundedBuffer(1<<20, "模型列表输出超过限制")
+	// Hide the source's WriterTo to exercise the destination's ReaderFrom.
+	src := struct{ io.Reader }{strings.NewReader(strings.Repeat("x", (1<<20)+1))}
+	if _, err := io.Copy(output, src); err == nil || err.Error() != "模型列表输出超过限制" || len(output.Bytes()) > 1<<20 {
+		t.Fatal("io.Copy bypassed the output limit")
 	}
 }
 

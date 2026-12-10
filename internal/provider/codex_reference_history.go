@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 func (c *CodexRPC) ReadConversation(parent context.Context, id, cursor string) (ReferencePage, error) {
@@ -13,21 +15,12 @@ func (c *CodexRPC) ReadConversation(parent context.Context, id, cursor string) (
 	if len(cursor) > 4096 {
 		return ReferencePage{}, errors.New("分页游标过长")
 	}
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	conn, err := c.Open(ctx)
-	if err != nil {
-		return ReferencePage{}, err
-	}
-	defer conn.Close()
-	rpc := newRPCSession(ctx, conn)
-	var initialized map[string]any
-	if err = rpc.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "theone_referenced_history", "version": "1"}}, &initialized); err != nil {
-		return ReferencePage{}, err
-	}
-	if _, err = conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
-		return ReferencePage{}, err
-	}
+	return withCodexSession(c, parent, 15*time.Second, "theone_referenced_history", func(_ context.Context, rpc *rpc.Session) (ReferencePage, error) {
+		return readCodexReferenceConversation(rpc, id, cursor)
+	})
+}
+
+func readCodexReferenceConversation(rpc *rpc.Session, id, cursor string) (ReferencePage, error) {
 	params := map[string]any{"threadId": id, "limit": 5, "sortDirection": "desc", "itemsView": "full"}
 	if cursor != "" {
 		params["cursor"] = cursor
@@ -46,7 +39,7 @@ func (c *CodexRPC) ReadConversation(parent context.Context, id, cursor string) (
 		}
 		NextCursor *string
 	}
-	if err = rpc.call("thread/turns/list", params, &page); err != nil {
+	if err := rpc.Call("thread/turns/list", params, &page); err != nil {
 		return ReferencePage{}, err
 	}
 	if page.Data == nil {

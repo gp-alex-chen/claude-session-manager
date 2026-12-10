@@ -1,13 +1,19 @@
 package provider
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 type rpcFixture struct {
@@ -48,12 +54,72 @@ func TestCodexHistoryHandshakePaginationAndMetadata(t *testing.T) {
 	if !reflect.DeepEqual(methods, []string{"initialize", "initialized", "thread/list", "thread/list"}) {
 		t.Fatalf("requests: %v", methods)
 	}
+	info := f.requests[0]["params"].(map[string]any)["clientInfo"].(map[string]any)
+	if info["name"] != "claude_codex_session_manager" || info["version"] != "1" {
+		t.Fatal("changed client identity", info)
+	}
 	if f.requests[3]["params"].(map[string]any)["cursor"] != "page-2" || !f.closed {
 		t.Fatalf("cursor/close: %#v", f)
 	}
 	params := f.requests[2]["params"].(map[string]any)
 	if !reflect.DeepEqual(params["sourceKinds"], []any{"cli", "vscode", "appServer"}) || !reflect.DeepEqual(params["modelProviders"], []any{}) {
 		t.Fatalf("native remote/custom-model sessions excluded from history: %v", params)
+	}
+}
+
+func TestCodexMetadataSessionDrainsIdleNotifications(t *testing.T) {
+	conn, server := net.Pipe()
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	drained := make(chan struct{})
+	serverDone := make(chan error, 1)
+	go func() {
+		defer server.Close()
+		sc := bufio.NewScanner(server)
+		if !sc.Scan() {
+			serverDone <- io.ErrUnexpectedEOF
+			return
+		}
+		if _, err := io.WriteString(server, "{\"id\":1,\"result\":{}}\n"); err != nil {
+			serverDone <- err
+			return
+		}
+		if !sc.Scan() {
+			serverDone <- io.ErrUnexpectedEOF
+			return
+		}
+		// Multiple messages must be drained even while the callback is not
+		// making an RPC call (an unfiltered reader would block here).
+		for i := 0; i < 3; i++ {
+			if _, err := io.WriteString(server, "{\"method\":\"thread/started\"}\n"); err != nil {
+				serverDone <- err
+				return
+			}
+		}
+		close(drained)
+		if !sc.Scan() {
+			serverDone <- io.ErrUnexpectedEOF
+			return
+		}
+		_, err := io.WriteString(server, "{\"id\":2,\"result\":{}}\n")
+		serverDone <- err
+	}()
+	c := &CodexRPC{Open: func(context.Context) (io.ReadWriteCloser, error) { return conn, nil }}
+	err := c.withSession(ctx, 5*time.Second, "fixture", true, func(ctx context.Context, r *rpc.Session) error {
+		select {
+		case <-drained:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		var result map[string]any
+		return r.Call("fixture/read", map[string]any{}, &result)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -116,5 +182,12 @@ func TestCodexHistoryDoesNotAcceptRepeatedPaginationCursor(t *testing.T) {
 	c := &CodexRPC{Open: func(context.Context) (io.ReadWriteCloser, error) { return f, nil }}
 	if _, err := c.ListSessions(context.Background()); err == nil {
 		t.Fatal("accepted pagination loop")
+	}
+}
+
+func TestCodexRPCFailedStartReturnsNoTransport(t *testing.T) {
+	conn, err := openCodexRPCProcess(context.Background(), filepath.Join(t.TempDir(), "missing.exe"), nil)
+	if err == nil || conn != nil {
+		t.Fatal("failed start must not return a transport", err)
 	}
 }

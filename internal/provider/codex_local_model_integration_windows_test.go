@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/UserExistsError/conpty"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 // The installed Codex executes a synthetic turn against a loopback Responses
@@ -100,8 +101,8 @@ func TestCodexNativeTokenUsageLocalModelIntegration(t *testing.T) {
 	defer cancel()
 	changed := make(chan struct{}, 1)
 	lookup := func(string) (string, error) { return bin, nil }
-	rpc := &CodexRPC{Open: func(ctx context.Context) (io.ReadWriteCloser, error) { return openCodexRPCProcess(ctx, bin, env) }}
-	live := NewCodexLive(NewCodex(rpc), codexRelayFactoryWithStderr(lookup, env, diagnostics), func() {
+	metadata := &CodexRPC{Open: func(ctx context.Context) (io.ReadWriteCloser, error) { return openCodexRPCProcess(ctx, bin, env) }}
+	live := NewCodexLive(NewCodex(metadata), codexRelayFactoryWithStderr(lookup, env, diagnostics), func() {
 		select {
 		case changed <- struct{}{}:
 		default:
@@ -206,21 +207,21 @@ func TestCodexNativeTokenUsageLocalModelIntegration(t *testing.T) {
 	live.SealRestoration()
 	once.Do(func() { p.Close() })
 	spec.Close()
-	conn, err := rpc.Open(ctx)
+	conn, err := metadata.Open(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	r := newRPCSession(ctx, conn)
+	r := rpc.NewSession(ctx, conn, rpc.SessionOptions{Protocol: "Codex"})
 	var initialized map[string]any
-	if err := r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "saved_thread_restore_test", "version": "test"}}, &initialized); err != nil {
+	if err := r.Call("initialize", map[string]any{"clientInfo": map[string]string{"name": "saved_thread_restore_test", "version": "test"}}, &initialized); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
 		t.Fatal(err)
 	}
 	var restored struct{ Thread struct{ ID string } }
-	if err := r.call("thread/resume", map[string]string{"threadId": ids[0]}, &restored); err != nil || restored.Thread.ID != ids[0] {
+	if err := r.Call("thread/resume", map[string]string{"threadId": ids[0]}, &restored); err != nil || restored.Thread.ID != ids[0] {
 		t.Fatalf("saved native thread could not resume after shutdown: %v %v", restored, err)
 	}
 }

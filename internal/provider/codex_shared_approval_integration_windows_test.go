@@ -83,14 +83,14 @@ func TestCodexSharedApprovalIsolationIntegration(t *testing.T) {
 	ra, rb, rm := initializeSharedFixture(t, ctx, a), initializeSharedFixture(t, ctx, b), initializeSharedFixture(t, ctx, metadata)
 	var ta, tb struct{ Thread struct{ ID string } }
 	params := map[string]any{"cwd": dir, "approvalPolicy": "on-request", "sandbox": "read-only"}
-	if err := ra.call("thread/start", params, &ta); err != nil {
+	if err := ra.Call("thread/start", params, &ta); err != nil {
 		t.Fatal(err)
 	}
-	if err := rb.call("thread/start", params, &tb); err != nil {
+	if err := rb.Call("thread/start", params, &tb); err != nil {
 		t.Fatal(err)
 	}
 	var result any
-	if err := rb.call("turn/start", map[string]any{"threadId": tb.Thread.ID, "input": []any{map[string]string{"type": "text", "text": "B_CONTINUES"}}}, &result); err != nil {
+	if err := rb.Call("turn/start", map[string]any{"threadId": tb.Thread.ID, "input": []any{map[string]string{"type": "text", "text": "B_CONTINUES"}}}, &result); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -98,16 +98,16 @@ func TestCodexSharedApprovalIsolationIntegration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("B did not start", ctx.Err())
 	}
-	if err := ra.call("turn/start", map[string]any{"threadId": ta.Thread.ID, "input": []any{map[string]string{"type": "text", "text": "A_REQUIRES_APPROVAL"}}}, &result); err != nil {
+	if err := ra.Call("turn/start", map[string]any{"threadId": ta.Thread.ID, "input": []any{map[string]string{"type": "text", "text": "A_REQUIRES_APPROVAL"}}}, &result); err != nil {
 		t.Fatal(err)
 	}
 	for {
 		select {
-		case read := <-ra.reads:
-			if read.err != nil {
-				t.Fatal(read.err)
+		case read := <-ra.Reads():
+			if read.Err != nil {
+				t.Fatal(read.Err)
 			}
-			if read.msg.ID != nil && strings.Contains(read.msg.Method, "requestApproval") {
+			if read.Message.ID != nil && strings.Contains(read.Message.Method, "requestApproval") {
 				goto approved
 			}
 		case <-ctx.Done():
@@ -116,27 +116,27 @@ func TestCodexSharedApprovalIsolationIntegration(t *testing.T) {
 	}
 approved:
 	// A metadata operation would fail on any misrouted server request.
-	if err := rm.call("thread/loaded/list", map[string]any{}, &result); err != nil {
+	if err := rm.Call("thread/loaded/list", map[string]any{}, &result); err != nil {
 		t.Fatal("approval leaked to metadata", err)
 	}
 	a.Close()
 	// B must remain usable while its model request is pending. A misrouted
 	// approval would fail this call before receiving its ordinary response.
-	if err := rb.call("thread/loaded/list", map[string]any{}, &result); err != nil {
+	if err := rb.Call("thread/loaded/list", map[string]any{}, &result); err != nil {
 		t.Fatal("approval leaked to B or A close stopped B", err)
 	}
 	// A single release value wakes the one pending B response.
 	release <- struct{}{}
 	for {
 		select {
-		case read := <-rb.reads:
-			if read.err != nil {
-				t.Fatal(read.err)
+		case read := <-rb.Reads():
+			if read.Err != nil {
+				t.Fatal(read.Err)
 			}
-			if read.msg.ID != nil && read.msg.Method != "" {
-				t.Fatal("approval leaked to B", read.msg.Method)
+			if read.Message.ID != nil && read.Message.Method != "" {
+				t.Fatal("approval leaked to B", read.Message.Method)
 			}
-			if read.msg.Method == "turn/completed" {
+			if read.Message.Method == "turn/completed" {
 				return
 			}
 		case <-ctx.Done():

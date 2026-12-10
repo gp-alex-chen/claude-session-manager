@@ -10,13 +10,15 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
-func initializeSharedFixture(t *testing.T, ctx context.Context, conn io.ReadWriteCloser) *rpcSession {
+func initializeSharedFixture(t *testing.T, ctx context.Context, conn io.ReadWriteCloser) *rpc.Session {
 	t.Helper()
-	rpc := newRPCSession(ctx, conn)
+	rpc := rpc.NewSession(ctx, conn, rpc.SessionOptions{Protocol: "Codex"})
 	var result map[string]any
-	if err := rpc.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "theone_shared_fixture", "version": "test"}}, &result); err != nil {
+	if err := rpc.Call("initialize", map[string]any{"clientInfo": map[string]string{"name": "theone_shared_fixture", "version": "test"}}, &result); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
@@ -55,7 +57,7 @@ func TestCodexSharedHistoryEventsIntegration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("history observer did not initialize")
 	}
-	if err := actor.call("thread/resume", map[string]any{"threadId": id}, &map[string]any{}); err != nil {
+	if err := actor.Call("thread/resume", map[string]any{"threadId": id}, &map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := p.ListSessions(ctx)
@@ -63,7 +65,7 @@ func TestCodexSharedHistoryEventsIntegration(t *testing.T) {
 		t.Fatalf("initial snapshot: %v, %v", rows, err)
 	}
 	const title = "Changed on the other WebSocket"
-	if err := actor.call("thread/name/set", map[string]any{"threadId": id, "name": title}, &map[string]any{}); err != nil {
+	if err := actor.Call("thread/name/set", map[string]any{"threadId": id, "name": title}, &map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -121,10 +123,10 @@ func TestCodexSharedWebSocketConnectionsIntegration(t *testing.T) {
 		Thread struct{ ID, Cwd string }
 		Model  string
 	}
-	if err := ra.call("thread/start", map[string]any{"cwd": pa}, &ta); err != nil {
+	if err := ra.Call("thread/start", map[string]any{"cwd": pa}, &ta); err != nil {
 		t.Fatal(err)
 	}
-	if err := rb.call("thread/start", map[string]any{"cwd": pb}, &tb); err != nil {
+	if err := rb.Call("thread/start", map[string]any{"cwd": pb}, &tb); err != nil {
 		t.Fatal(err)
 	}
 	if ta.Thread.ID == tb.Thread.ID || ta.Thread.Cwd != pa || tb.Thread.Cwd != pb {
@@ -135,7 +137,7 @@ func TestCodexSharedWebSocketConnectionsIntegration(t *testing.T) {
 	}
 	a.Close()
 	var loaded struct{ Data []string }
-	if err := rb.call("thread/loaded/list", map[string]any{}, &loaded); err != nil {
+	if err := rb.Call("thread/loaded/list", map[string]any{}, &loaded); err != nil {
 		t.Fatal(err)
 	}
 	found := false
@@ -153,11 +155,11 @@ func TestCodexSharedWebSocketConnectionsIntegration(t *testing.T) {
 	}
 	rm := initializeSharedFixture(t, ctx, metadata)
 	var summary map[string]any
-	if err := rm.call("thread/read", map[string]any{"threadId": tb.Thread.ID}, &summary); err != nil {
+	if err := rm.Call("thread/read", map[string]any{"threadId": tb.Thread.ID}, &summary); err != nil {
 		t.Fatal(err)
 	}
 	metadata.Close()
-	if err := rb.call("thread/loaded/list", map[string]any{}, &loaded); err != nil {
+	if err := rb.Call("thread/loaded/list", map[string]any{}, &loaded); err != nil {
 		t.Fatal("metadata close stopped terminal", err)
 	}
 	owner.Close()
@@ -174,7 +176,7 @@ func TestCodexSharedWebSocketConnectionsIntegration(t *testing.T) {
 		t.Fatal("restart reused old generation")
 	}
 	rc := initializeSharedFixture(t, ctx, c)
-	if err := rc.call("thread/start", map[string]any{"cwd": pa}, &ta); err != nil {
+	if err := rc.Call("thread/start", map[string]any{"cwd": pa}, &ta); err != nil {
 		t.Fatal(err)
 	}
 	process, err := os.FindProcess(restarted.pid)
@@ -198,7 +200,7 @@ func TestCodexSharedWebSocketConnectionsIntegration(t *testing.T) {
 		t.Fatal("crash reused old generation")
 	}
 	rd := initializeSharedFixture(t, ctx, d)
-	if err := rd.call("thread/start", map[string]any{"cwd": pb}, &tb); err != nil {
+	if err := rd.Call("thread/start", map[string]any{"cwd": pb}, &tb); err != nil {
 		t.Fatal("fresh connection after crash failed", err)
 	}
 }

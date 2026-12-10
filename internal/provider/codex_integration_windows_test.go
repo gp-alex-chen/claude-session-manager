@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/UserExistsError/conpty"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
 // This test uses the installed CLI but only synthetic transcripts in an
@@ -30,16 +31,16 @@ func TestCodexCLIHistoryAndResumeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	r := newRPCSession(ctx, conn)
+	r := rpc.NewSession(ctx, conn, rpc.SessionOptions{Protocol: "Codex"})
 	var result map[string]any
-	if err := r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "session_manager_integration", "version": "test"}}, &result); err != nil {
+	if err := r.Call("initialize", map[string]any{"clientInfo": map[string]string{"name": "session_manager_integration", "version": "test"}}, &result); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
 		t.Fatal(err)
 	}
 	var resumed struct{ Thread struct{ ID string } }
-	if err := r.call("thread/resume", map[string]string{"threadId": id}, &resumed); err != nil {
+	if err := r.Call("thread/resume", map[string]string{"threadId": id}, &resumed); err != nil {
 		t.Fatal(err)
 	}
 	if resumed.Thread.ID != id {

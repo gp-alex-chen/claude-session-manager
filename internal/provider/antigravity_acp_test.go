@@ -108,3 +108,10 @@ func TestAntigravityACPLimitsAllRowsAndDetectsIdentityConflictsWithoutTimestamp(
 		}
 	}
 }
+
+func TestAntigravityACPFailedStartReturnsNoTransport(t *testing.T) {
+	conn, err := openAntigravityACPProcess(context.Background(), filepath.Join(t.TempDir(), "missing.exe"))
+	if err == nil || conn != nil {
+		t.Fatal("failed start must not return a transport", err)
+	}
+}

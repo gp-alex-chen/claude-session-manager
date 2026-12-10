@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +10,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
 type ReviewModel struct {
@@ -41,21 +43,12 @@ func (p *CodexAdapter) ListReviewModels(ctx context.Context) ([]ReviewModel, err
 	return source.ListReviewModels(ctx)
 }
 func (c *CodexRPC) ListReviewModels(parent context.Context) ([]ReviewModel, error) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	conn, err := c.Open(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	r := newMetadataRPCSession(ctx, conn)
-	var init map[string]any
-	if err = r.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "claude_codex_session_manager", "version": "1"}}, &init); err != nil {
-		return nil, err
-	}
-	if _, err = conn.Write([]byte("{\"method\":\"initialized\"}\n")); err != nil {
-		return nil, err
-	}
+	return withCodexSession(c, parent, 15*time.Second, codexMetadataClientName, func(_ context.Context, rpc *rpc.Session) ([]ReviewModel, error) {
+		return readCodexReviewModels(rpc)
+	})
+}
+
+func readCodexReviewModels(r *rpc.Session) ([]ReviewModel, error) {
 	out := []ReviewModel{}
 	cursor := ""
 	seenCursor := map[string]bool{}
@@ -78,7 +71,7 @@ func (c *CodexRPC) ListReviewModels(parent context.Context) ([]ReviewModel, erro
 			} `json:"data"`
 			NextCursor *string `json:"nextCursor"`
 		}
-		if err = r.call("model/list", params, &response); err != nil {
+		if err := r.Call("model/list", params, &response); err != nil {
 			return nil, err
 		}
 		if response.Data == nil {
@@ -129,14 +122,6 @@ func validReviewModelID(id string) bool {
 	return strings.TrimSpace(id) != "" && len(id) <= 160 && !strings.HasPrefix(id, "-") && !strings.ContainsAny(id, "\x00\r\n")
 }
 
-type reviewModelOutput struct{ bytes.Buffer }
-
-func (b *reviewModelOutput) Write(data []byte) (int, error) {
-	if b.Len()+len(data) > 1<<20 {
-		return 0, errors.New("模型列表输出超过限制")
-	}
-	return b.Buffer.Write(data)
-}
 func (p *AntigravityAdapter) ListReviewModels(parent context.Context) ([]ReviewModel, error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
@@ -145,11 +130,11 @@ func (p *AntigravityAdapter) ListReviewModels(parent context.Context) ([]ReviewM
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, bin, "models")
-	configureRPCProcess(cmd)
+	winproc.ConfigureHidden(cmd)
 	cmd.Dir = os.TempDir()
 	cmd.Env = append(os.Environ(), "NO_COLOR=1", antigravityDisableAutoUpdateEnv)
-	var output reviewModelOutput
-	cmd.Stdout = &output
+	output := newBoundedBuffer(1<<20, "模型列表输出超过限制")
+	cmd.Stdout = output
 	cmd.Stderr = io.Discard
 	if err = cmd.Run(); err != nil {
 		return nil, fmt.Errorf("读取 Antigravity 模型列表失败: %w", err)
