@@ -1,11 +1,15 @@
+import {createDeliveryRecord} from '../ui/delivery-history.js';
+import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
+
 const DEFAULT_INSTRUCTION = '按文件中的要求执行，并在当前会话说明结果。';
 
 export function createFileInstructionController({backend, documentRef, el, workspaceRoot, setStatus, onFocusTarget, writeClipboard, setIntervalFn = setInterval, clearIntervalFn = clearInterval}) {
   let overlay, dialog, pathNode, instruction, preview, message, history, send, choose, closeButton, dismissButton, readyNote;
   let title, instructionField, continuationText, continuationField;
-  let target = null, file = null, activeTaskID = '', busy = false, attempted = false, generation = 0, historyRequest = 0, timer = null, previousFocus;
+  let target = null, file = null, activeTaskID = '', busy = false, attempted = false, generation = 0, historyRequest = 0, timer = null;
+  let modal;
   let continuation = null;
-  const button = (text, cls, action) => {const node = el('button', cls, text);node.type = 'button';node.addEventListener('click', action);return node;};
+  const button = (text, cls, action) => createButton(el, text, cls, action);
   const manualContinuation = () => continuation && target?.provider === 'claude';
   function ensure() {
     if (overlay) return;
@@ -16,11 +20,11 @@ export function createFileInstructionController({backend, documentRef, el, works
     const targetNode = el('p', 'review-parent');targetNode.id = 'file-instruction-target';
     const fileRow = el('div', 'review-save-row');choose = button('选择本地文本文件', 'review-secondary', chooseFile);choose.id = 'file-instruction-choose';
     pathNode = el('p', 'review-note file-instruction-path', '尚未选择文件');pathNode.id = 'file-instruction-path';fileRow.append(choose);
-    instructionField = el('label', 'review-field');instruction = el('input', 'review-requirement');instruction.type = 'text';instruction.maxLength = 1024;instruction.id = 'file-instruction-requirement';
-    instruction.addEventListener('input', update);instructionField.append(el('span', 'review-field-label', '操作要求'), instruction);
-    continuationField = el('label', 'review-field review-continuation-field');continuationField.hidden = true;
+    instruction = el('input', 'review-requirement');instruction.type = 'text';instruction.maxLength = 1024;instruction.id = 'file-instruction-requirement';
+    instruction.addEventListener('input', update);instructionField = createField(el, '操作要求', instruction);
     continuationText = el('textarea', 'review-requirement');continuationText.rows = 6;continuationText.readOnly = true;
-    continuationField.append(el('span', 'review-field-label', '本轮复审材料'), continuationText);
+    continuationField = createField(el, '本轮复审材料', continuationText);
+    continuationField.className = 'review-field review-continuation-field';continuationField.hidden = true;
     preview = el('p', 'review-note file-instruction-path');preview.id = 'file-instruction-preview';
     readyNote = el('p', 'review-note', '请确认 AG 当前为普通输入区、输入框为空且没有打开菜单。');
     message = el('p', 'review-note');message.id = 'file-instruction-message';message.setAttribute('role', 'status');
@@ -28,13 +32,12 @@ export function createFileInstructionController({backend, documentRef, el, works
     const footer = el('div', 'review-footer');dismissButton = button('关闭', 'review-secondary', () => close(true));dismissButton.id = 'file-instruction-close';
     send = button('发送指令', 'review-primary', submit);send.id = 'file-instruction-send';footer.append(dismissButton, send);
     dialog.append(header, targetNode, fileRow, pathNode, instructionField, continuationField, preview, readyNote, message, history, footer);overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
-    overlay.addEventListener('click', event => {if (event.target === overlay) close();});
-    overlay.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {event.preventDefault();event.stopPropagation();close();}
-      if (event.key === 'Tab') {const nodes = [...dialog.querySelectorAll('button, input, textarea')].filter(node => !node.hidden && !node.disabled), first = nodes[0], last = nodes.at(-1);
-        if (event.shiftKey && documentRef.activeElement === first) {event.preventDefault();last?.focus();}
-        else if (!event.shiftKey && documentRef.activeElement === last) {event.preventDefault();first?.focus();}}
-    });
+    modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
+      focusableSelector: 'button, input, textarea', onRequestClose: close,
+      onBeforeOpen: () => {
+        onFocusTarget?.(target.id, target.runtimeToken);
+        overlay.querySelector('#file-instruction-target').textContent = '目标会话 · ' + target.name;
+      }});
   }
   function update() {
     if (!overlay) return;
@@ -64,8 +67,7 @@ export function createFileInstructionController({backend, documentRef, el, works
       const latest = visibleItems.find(item => item.id === activeTaskID);
       if (attempted && latest && ['accepted','submitted','unknown','canceled'].includes(latest.stage)) message.textContent = latest.message || '';
       history.innerHTML = '';
-      const labels = {prepared:'待确认', dispatching:'发送中', submitted:'接收待核验', accepted:'已接收', unknown:'结果未知', canceled:'未发送'};
-      for (const item of visibleItems.slice(-8).reverse()) {const row = el('div', 'review-feedback-record');row.dataset.taskId = item.id;row.append(el('strong', '', labels[item.stage] || item.stage), el('span', '', item.message || ''));row.title = item.path;history.appendChild(row);}
+      for (const item of visibleItems.slice(-8).reverse()) history.appendChild(createDeliveryRecord({el, item, kind: 'file'}));
     } catch (error) {
       if (target === selected && current === generation && request === historyRequest && (!continuation || !message.textContent)) {
         message.textContent = '读取投递记录失败：' + error;
@@ -128,8 +130,8 @@ export function createFileInstructionController({backend, documentRef, el, works
     title.textContent = !continuation ? '发送文件指令' : manualContinuation() ? '复审材料' : '确认继续审核';
     continuationText.value = continuation?.body || '';
     message.textContent = preset.message || (manualContinuation() ? '复制本轮材料，在该 Claude 审核会话中粘贴并提交。' : '');
-    previousFocus = documentRef.activeElement;onFocusTarget?.(session.id, session.runtimeToken);overlay.querySelector('#file-instruction-target').textContent = '目标会话 · ' + session.name;
-    overlay.hidden = false;if (workspaceRoot) workspaceRoot.inert = true;update();
+    modal.open();
+    update();
     if (continuation) dismissButton.focus();else choose.focus();
     if (manualContinuation()) return;
     const opened = target, current = generation;
@@ -140,11 +142,10 @@ export function createFileInstructionController({backend, documentRef, el, works
     generation++;target = null;
     if (timer !== null) clearIntervalFn(timer);
     timer = null;
-    if (overlay) overlay.hidden = true;
-    if (workspaceRoot) workspaceRoot.inert = false;
     const onDismiss = continuation?.onDismiss;
     continuation = null;
-    if (onDismiss) onDismiss(back && !attempted);else previousFocus?.focus?.();
+    modal?.close({restoreFocus: !onDismiss});
+    if (onDismiss) onDismiss(back && !attempted);
   }
   function stop() {busy = false;continuation = null;close();}
   return {open, close, stop, refreshStatus:loadHistory};

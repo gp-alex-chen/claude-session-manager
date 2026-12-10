@@ -1,3 +1,5 @@
+import {isLiveTerminal, resolveLiveSessionToken} from '../sessions/identity.js';
+import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
 import { dirIdentity } from '../sessions/view.js';
 
 const providerNames = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity'};
@@ -23,7 +25,7 @@ export function createReviewController({
   let models = [];
   let modelNote, modelRetry;
   let overlay, dialog, input, nameInput, ruleList, agent, model, effort, errorNode, startButton, saveButton, closeButton, cancelButton, parentLabel;
-  let previousFocus;
+  let modal;
   let generation = 0;
   let loadGeneration = 0;
   let signature = '';
@@ -62,17 +64,8 @@ export function createReviewController({
     } catch (error) { setStatus('读取审核记录失败: ' + error, 'warn'); }
   }
 
-  function button(text, className, action) {
-    const node = el('button', className, text);
-    node.type = 'button';
-    node.addEventListener('click', action);
-    return node;
-  }
-  function field(text, node) {
-    const label = el('label', 'review-field');
-    label.append(el('span', 'review-field-label', text), node);
-    return label;
-  }
+  const button = (text, className, action) => createButton(el, text, className, action);
+  const field = (text, node) => createField(el, text, node);
   function ensureView() {
     if (overlay) return;
     overlay = el('div', 'review-overlay');
@@ -141,16 +134,8 @@ export function createReviewController({
     dialog.append(header, parentLabel, sessionOptions, field('本轮审核要求', input), saveRow, rulesHeader, ruleList,
       handoffGroup, handoffNote, reportNote, errorNode, footer);
     overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
-    overlay.addEventListener('click', event => {if (event.target === overlay) close();});
-    overlay.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {event.preventDefault();event.stopPropagation();close();}
-      if (event.key === 'Tab') {
-        const nodes = [...dialog.querySelectorAll('button, input, textarea, select')].filter(v => !v.disabled && !v.hidden);
-        const first = nodes[0], last = nodes.at(-1);
-        if (event.shiftKey && documentRef.activeElement === first) {event.preventDefault();last?.focus();}
-        else if (!event.shiftKey && documentRef.activeElement === last) {event.preventDefault();first?.focus();}
-      }
-    });
+    modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
+      focusableSelector: 'button, input, textarea, select', onRequestClose: close});
   }
 
   function availableReviews() {
@@ -220,30 +205,27 @@ export function createReviewController({
 
   function reviewTerminal(record) {
     const id = record.childId;
-    const live = token => {
-      const terminal = state.terminals.get(token);
-      return terminal && !terminal.exited && !state.closedTokens.has(token);
-    };
+    if (state.closedTokens.has(id)) return {token: id, status: 'closed'};
     const canonical = state.realToNew.get(id) || id;
-    const owner = state.newToReal.get(canonical);
-    if (live(canonical) && (!owner || owner === id)) return {token: canonical, status: 'open'};
-    if (canonical !== id && live(id) && (!state.newToReal.has(id) || state.newToReal.get(id) === id)) {
-      return {token: id, status: 'open'};
-    }
+    const resolved = resolveLiveSessionToken(state, id) || resolveLiveSessionToken(state, id, id);
+    if (resolved) return {token: resolved, status: 'open'};
     // The original AG terminal can stay under a temporary runtime token.
     if (record.provider === 'antigravity') {
-      const pending = state.pendingNew.find(item => item.provider === 'antigravity' && live(item.token)
+      const pending = state.pendingNew.find(item => item.provider === 'antigravity' && isLiveTerminal(state, item.token)
         && (item.renameID === id || item.observedID === id));
-      if (pending) return {token: pending.token, status: pending.renameID === id ? 'open' : 'waiting'};
+      if (pending) {
+        if (resolveLiveSessionToken(state, id, pending.token)) return {token: pending.token, status: 'open'};
+        return {token: pending.token, status: pending.observedID && pending.observedID !== id ? 'switched' : 'waiting'};
+      }
     }
     const runtime = record.runtimeToken;
-    if (live(runtime)) {
+    if (isLiveTerminal(state, runtime)) {
       const pending = state.pendingNew.find(item => item.token === runtime);
-      if (pending?.renameID === id || state.newToReal.get(runtime) === id) return {token: runtime, status: 'open'};
+      if (resolveLiveSessionToken(state, id, runtime)) return {token: runtime, status: 'open'};
       const activeID = pending?.observedID || state.newToReal.get(runtime);
       return {token: runtime, status: activeID && activeID !== id ? 'switched' : 'waiting'};
     }
-    if (live(canonical)) return {token: canonical, status: 'switched'};
+    if (isLiveTerminal(state, canonical)) return {token: canonical, status: 'switched'};
     return {token: id, status: 'closed'};
   }
 
@@ -442,12 +424,12 @@ export function createReviewController({
       if (dismissConfirmation !== onDismiss) return;
       dismissConfirmation = null;
       if (!back) {close();return;}
-      overlay.hidden = false;
-      if (workspaceRoot) workspaceRoot.inert = true;
+      modal.open();
       renderReviewOptions();updateButtons();
       if (startButton.disabled) input.focus();else startButton.focus();
     };
     dismissConfirmation = onDismiss;
+    // Keep the parent modal's workspace ownership and return focus during confirmation.
     overlay.hidden = true;
     try {
       await onContinueReview({...session, name: reviewLabel(record)}, {
@@ -498,17 +480,14 @@ export function createReviewController({
     }
     agent.value = state.agentProviders.has(session.provider || 'claude') ? session.provider || 'claude' : agent.options[0]?.value || 'claude';
     renderRules();
-    previousFocus = documentRef.activeElement;overlay.hidden = false;
-    if (workspaceRoot) workspaceRoot.inert = true;
-    input.focus();void loadModels();void load();void readHandoff(false);
+    modal.open(input);void loadModels();void load();void readHandoff(false);
   }
   function close() {
     if (!overlay || busy) return;
-    generation++;overlay.hidden = true;target = null;dismissConfirmation = null;
+    generation++;target = null;dismissConfirmation = null;
     ++handoffGeneration;
     ++modelGeneration;modelLoading = false;
-    if (workspaceRoot) workspaceRoot.inert = false;
-    previousFocus?.focus?.();
+    modal.close();
   }
   function stop() {generation++;loadGeneration++;busy = false;close();}
   return {load, open, close, stop, refreshReuse};

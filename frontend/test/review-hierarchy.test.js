@@ -13,6 +13,36 @@ test('review children follow their parent once, including cross-provider filtere
  assert.equal(rows[2].reviewParentId,'parent');
  assert.deepEqual(retainReviewParents(rows,[rows[2]]).map(v=>v.id),['parent','codex:child']);
 });
+
+test('review parent context prefers structured session provider over history and key prefix',()=>{
+ const state=createAppState();
+ const parentId='codex:legacy-parent';
+ state.sessionProviders.set(parentId,'antigravity');
+ const child={id:rec.childId,dir:'work',name:'审阅',provider:'codex'};
+ const original={id:parentId,provider:'claude',name:'历史标题'};
+ const rows=reviewHierarchy([child],[{...rec,parentId}],state,[original]);
+ assert.deepEqual(rows.map(row=>row.id),[parentId,child.id]);
+ assert.equal(rows[0].provider,'antigravity');
+ assert.equal(rows[0].name,original.name);
+ assert.equal(rows[0].reviewContext,true);
+ assert.equal(rows[1].provider,'codex');
+ assert.equal(original.provider,'claude');
+ assert.equal(state.sessionProviders.get(parentId),'antigravity');
+});
+
+test('review parent context uses explicit history provider and supports older untyped keys',()=>{
+ const cases=[
+  {id:'codex:explicit',history:[{id:'codex:explicit',provider:'antigravity'}],want:'antigravity'},
+  {id:'codex:old',history:[],want:'codex'},
+  {id:'antigravity:old',history:[],want:'antigravity'},
+  {id:'old-claude',history:[],want:'claude'},
+ ];
+ for(const {id,history,want} of cases){
+  const state=createAppState();
+  const rows=reviewHierarchy([{id:rec.childId,provider:'codex'}],[{...rec,parentId:id}],state,history);
+  assert.equal(rows.find(row=>row.id===id).provider,want,id);
+ }
+});
 test('live review remains visible before native history and does not migrate on runtime /new',()=>{
  const state=createAppState();state.terminals.set('runtime',{exited:false});
  state.newToReal.set('runtime','codex:child');

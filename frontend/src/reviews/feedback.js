@@ -1,13 +1,16 @@
+import {providerForSession} from '../sessions/identity.js';
+import {createDeliveryRecord} from '../ui/delivery-history.js';
+import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
+
 const DEFAULT_INSTRUCTION = '请读取这份审核报告，并在当前会话反馈核对结果。';
 
-export function createReviewFeedbackController({backend, documentRef, el, setStatus, workspaceRoot, onOpenParent, onFocusParent, onFileFeedback, setIntervalFn = setInterval, clearIntervalFn = clearInterval}) {
+export function createReviewFeedbackController({state, backend, documentRef, el, setStatus, workspaceRoot, onOpenParent, onFocusParent, onFileFeedback, setIntervalFn = setInterval, clearIntervalFn = clearInterval}) {
   let overlay, dialog, body, reportPreview, meta, reportLocation, message, history, send, closeButton, refreshButton, parentButton;
-  let target = null, view = null, generation = 0, busy = false, loading = null, timer = null, previousFocus;
+  let target = null, view = null, generation = 0, busy = false, loading = null, timer = null;
+  let modal;
 
-  function button(text, cls, action) {
-    const node = el('button', cls, text);node.type = 'button';node.addEventListener('click', action);return node;
-  }
-  function field(text, input) { const label = el('label', 'review-field');label.append(el('span', 'review-field-label', text), input);return label; }
+  const button = (text, cls, action) => createButton(el, text, cls, action);
+  const field = (text, input) => createField(el, text, input);
   function ensure() {
     if (overlay) return;
     overlay = el('div', 'review-overlay');overlay.id = 'review-feedback-overlay';overlay.hidden = true;
@@ -33,13 +36,8 @@ export function createReviewFeedbackController({backend, documentRef, el, setSta
     footer.append(cancel, send);
     dialog.append(header, meta, reportLocation, actions, details, field('待回传意见（可选）', body), message, history, footer);
     overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
-    overlay.addEventListener('click', event => {if(event.target === overlay) close();});
-    overlay.addEventListener('keydown', event => {
-      if(event.key === 'Escape') {event.preventDefault();event.stopPropagation();close();}
-      if(event.key === 'Tab') {const nodes = [...dialog.querySelectorAll('button, textarea, summary')].filter(node => !node.hidden && !node.disabled), first = nodes[0], last = nodes.at(-1);
-        if(event.shiftKey && documentRef.activeElement === first) {event.preventDefault();last?.focus();}
-        else if(!event.shiftKey && documentRef.activeElement === last) {event.preventDefault();first?.focus();}}
-    });
+    modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
+      focusableSelector: 'button, textarea, summary', onRequestClose: close});
   }
   function update() {
     if (!overlay) return;
@@ -51,12 +49,10 @@ export function createReviewFeedbackController({backend, documentRef, el, setSta
   }
   function renderHistory() {
     history.innerHTML = '';
-    const labels = {queued:'旧队列待发送', prepared:'待确认', submitted:'接收待核验', dispatching:'发送中', accepted:'已接收', unknown:'结果未知', canceled:'已取消'};
     const legacyPending = (view?.feedback || []).filter(item => ['queued','dispatching','unknown'].includes(item.stage));
     const recent = [...(view?.feedback || []).filter(item => !legacyPending.includes(item)), ...(view?.fileTasks || [])].slice(-8).reverse();
     for (const item of [...legacyPending, ...recent]) {
-      const row = el('div', 'review-feedback-record');row.dataset.feedbackId = item.id;
-      row.append(el('strong', '', labels[item.stage] || item.stage), el('span', '', item.message || ''));
+      const row = createDeliveryRecord({el, item});
       if(item.stage === 'queued') row.appendChild(button('取消发送', 'review-secondary', async () => {
         if(busy) return;busy = true;update();
         try {await backend.CancelReviewFeedback(item.id);await load(false, true);} catch(error) {message.textContent = '取消失败：' + error;}
@@ -104,7 +100,7 @@ export function createReviewFeedbackController({backend, documentRef, el, setSta
         const file = await backend.SaveReviewFeedbackFile({reviewId:selected.reviewId,reportId:reportID,body:body.value,instruction:''});
         if (target !== selected || overlay.hidden) return;
         const rec = reviewed.review;
-        const session = {id:rec.parentId,name:rec.parentName,dir:rec.dir,provider:rec.parentId.startsWith('codex:')?'codex':'antigravity'};
+        const session = {id:rec.parentId,name:rec.parentName,dir:rec.dir,provider:providerForSession(state, rec.parentId, {explicitProvider: rec.parentProvider})};
         busy = false;close();
         const message = hasOpinions ? '补充意见已保存，尚未投递。' : '审核报告已准备，尚未投递。';
         setStatus(message + '文件：' + file.path, 'ok');
@@ -131,24 +127,23 @@ export function createReviewFeedbackController({backend, documentRef, el, setSta
   async function openParent() {
     if(!view || busy) return;
     const rec = view.review;close();
-    try {await onOpenParent?.({id:rec.parentId, name:rec.parentName, dir:rec.dir, provider:rec.parentId.startsWith('codex:')?'codex':rec.parentId.startsWith('antigravity:')?'antigravity':'claude'});}
+    try {await onOpenParent?.({id:rec.parentId, name:rec.parentName, dir:rec.dir, provider:providerForSession(state, rec.parentId, {explicitProvider: rec.parentProvider})});}
     catch(error) {setStatus('打开原会话失败：' + error, 'warn');}
   }
   async function open(session) {
     ensure();if(busy || !session.reviewId) return;
     generation++;target = {...session};view = null;body.value = '';reportPreview.textContent = '';reportLocation.textContent = '';history.innerHTML = '';message.textContent = '正在读取审核结果…';
     if(reportPreview.parentElement) reportPreview.parentElement.open = false;
-    previousFocus = documentRef.activeElement;overlay.hidden = false;if(workspaceRoot) workspaceRoot.inert = true;
+    modal.open();
     const selected = target;
     await load(false);if(overlay.hidden || target !== selected) return;body.focus();
     if(timer === null) timer = setIntervalFn(() => {if(!busy && !loading && target) return load(false,true);}, 2000);
   }
   function close() {
     if(busy || !overlay) return;
-    generation++;overlay.hidden = true;target = null;loading = null;
+    generation++;target = null;loading = null;
     if(timer !== null) {clearIntervalFn(timer);timer = null;}
-    if(workspaceRoot) workspaceRoot.inert = false;
-    previousFocus?.focus?.();
+    modal.close();
   }
   function stop() {busy = false;close();}
   return {open, close, stop, refreshStatus:()=>load(false,true)};

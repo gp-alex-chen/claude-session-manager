@@ -1,8 +1,10 @@
+import {attachModalBehavior, createButton} from '../ui/modal.js';
+
 export function createReviewDeletionController({state,backend,documentRef,el,workspaceRoot,setStatus,onDeleted,onChange}) {
   let overlay,dialog,title,details,scope,instructions,message,remove,verify,refresh,cancel;
-  let target,info,previousFocus;
+  let target,info,modal;
   let busy=false,loading=false,generation=0;
-  function button(text,cls,fn){const node=el('button',cls,text);node.type='button';node.addEventListener('click',fn);return node;}
+  const button = (text, cls, fn) => createButton(el, text, cls, fn);
   function ensure(){
     if(overlay)return;
     overlay=el('div','review-overlay');overlay.id='review-delete-overlay';overlay.hidden=true;
@@ -13,12 +15,8 @@ export function createReviewDeletionController({state,backend,documentRef,el,wor
     const footer=el('div','review-footer');cancel=button('取消','review-secondary',close);refresh=button('刷新状态','review-delete-refresh',()=>loadInfo());
     verify=button('核验删除结果','review-delete-verify',()=>run('verify'));remove=button('确认原生删除','review-delete-confirm',()=>run('delete'));
     footer.append(cancel,refresh,verify,remove);dialog.append(title,details,scope,instructions,message,footer);overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
-    overlay.addEventListener('click',event=>{if(event.target===overlay)close();});
-    overlay.addEventListener('keydown',event=>{
-      if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}
-      if(event.key==='Tab'){const nodes=[...dialog.querySelectorAll('button')].filter(v=>!v.hidden&&!v.disabled),first=nodes[0],last=nodes.at(-1);
-        if(event.shiftKey&&documentRef.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&documentRef.activeElement===last){event.preventDefault();first?.focus();}}
-    });
+    modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
+      focusableSelector: 'button', onRequestClose: close});
   }
   function update(){cancel.disabled=busy;refresh.disabled=busy||loading;verify.disabled=busy||loading||!info||info.running;remove.disabled=busy||loading||!info?.supported||info.pending||!info.exists;remove.hidden=Boolean(info&&!info.supported);remove.textContent=busy?'正在处理…':'确认原生删除';}
   async function loadInfo(keepMessage=false){
@@ -46,8 +44,8 @@ export function createReviewDeletionController({state,backend,documentRef,el,wor
       busy=false;await loadInfo(true);
     }catch(error){if(request===generation)message.textContent='操作未完成：'+error;}finally{if(request===generation){busy=false;update();}}
   }
-  function open(row){ensure();if(busy)return;target={...row};info=null;previousFocus=documentRef.activeElement;overlay.hidden=false;if(workspaceRoot)workspaceRoot.inert=true;cancel.focus?.();void loadInfo();}
-  function close(){if(!overlay||busy)return;++generation;loading=false;overlay.hidden=true;target=null;if(workspaceRoot)workspaceRoot.inert=false;previousFocus?.focus?.();}
+  function open(row){ensure();if(busy)return;target={...row};info=null;modal.open(cancel);void loadInfo();}
+  function close(){if(!overlay||busy)return;++generation;loading=false;target=null;modal.close();}
   function stop(){busy=false;close();}
   return{open,close,stop};
 }

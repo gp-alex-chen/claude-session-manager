@@ -1,3 +1,4 @@
+import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { createAppState } from '../state/app-state.js';
 import { createTermOptions, THEMES } from '../themes/catalog.js';
 import { createAgentController } from '../agents/controller.js';
@@ -98,17 +99,18 @@ export function createApplication(deps) {
   const reviewDeletionController = createReviewDeletionController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     onDeleted: result => sessionController?.forgetDeletedReview?.(result),
     onChange: async () => {await reviewController.load();await sessionController?.loadSessions?.({quiet:true});}});
-  const reviewFeedbackController = createReviewFeedbackController({backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
+  const reviewFeedbackController = createReviewFeedbackController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     onFileFeedback: ({session,file,instruction,message}) => fileInstructionController.open(session,{file,instruction,message}),
-    onFocusParent: id => {const token=state.realToNew.get(id)||id;if(state.terminals.has(token)&&!state.terminals.get(token).exited)paneController?.showSession(token);},
+    onFocusParent: id => {
+      const token = resolveLiveSessionToken(state, id);
+      if (token) paneController?.showSession(token);
+    },
     onOpenParent: session => sessionController.openFromList(session)});
   const fileInstructionController = createFileInstructionController({backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     writeClipboard: text => runtime.ClipboardSetText(text),
     onFocusTarget: (id, runtimeToken) => {
-      const token = runtimeToken || state.realToNew.get(id) || id;
-      const terminal = state.terminals.get(token);
-      if (terminal && !terminal.exited && !state.closedTokens.has(token)
-        && (!state.newToReal.has(token) || state.newToReal.get(token) === id)) paneController?.showSession(token);
+      const token = resolveLiveSessionToken(state, id, runtimeToken);
+      if (token) paneController?.showSession(token);
     }});
   workspaceController = createWorkspaceController({ state, nodes, storage: preferences, documentRef,
     classifyAgent: id => agentController?.classifyAgent(id) || 'idle',
@@ -134,6 +136,14 @@ export function createApplication(deps) {
       paneController?.view?.updateStatuses?.(state, id => agentController.classifyAgent?.(id) || 'idle');
     },
   });
+  function syncActiveSession(token) {
+    completionController.activate(token);
+    usageController?.onActivate(token);
+    sessionController?.syncActiveHighlight();
+    agentController.renderUnreadMarks();
+    workspaceController.refreshContext();
+    quotaController?.sync();
+  }
   const terminalController = createTerminal({
     state,
     backend: { TermWrite: backend.TermWrite, TermResize: backend.TermResize, TermKill: backend.TermKill,
@@ -153,14 +163,7 @@ export function createApplication(deps) {
       ? (callback) => windowRef.requestAnimationFrame(callback)
       : undefined,
     storageRef: preferences,
-    onActivate: (token) => {
-      completionController.activate(token ?? state.activeToken);
-      usageController?.onActivate(token ?? state.activeToken);
-      sessionController?.syncActiveHighlight();
-      agentController.renderUnreadMarks();
-      workspaceController.refreshContext();
-      quotaController?.sync();
-    },
+    onActivate: token => syncActiveSession(token ?? state.activeToken),
     onBeforeClose: completionController.dismiss,
     onExit: (token) => {
       completionController.sync();
@@ -189,14 +192,7 @@ export function createApplication(deps) {
     storageRef: preferences,
     el,
     setStatus,
-    onFocus: (token) => {
-      completionController.activate(token);
-      usageController?.onActivate(token);
-      sessionController?.syncActiveHighlight();
-      agentController.renderUnreadMarks();
-      workspaceController.refreshContext();
-      quotaController?.sync();
-    },
+    onFocus: syncActiveSession,
     onChange: () => {
       paneController?.view?.updateStatuses?.(state, id => agentController.classifyAgent?.(id) || 'idle');
       usageView?.render(state);

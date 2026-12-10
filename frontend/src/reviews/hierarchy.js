@@ -1,3 +1,5 @@
+import {providerForSession} from '../sessions/identity.js';
+
 export function reviewHierarchy(list, records = [], state, history = []) {
   const byID = new Map(list.map(row => [row.id, { ...row }]));
   const pending = new Set((state.reviewDeletions || []).map(op => op.reviewId));
@@ -23,7 +25,7 @@ export function reviewHierarchy(list, records = [], state, history = []) {
       const original = history.find(row => row.id === rec.parentId);
       byID.set(rec.parentId, { ...original, id: rec.parentId, dir: rec.dir,
         name: original?.name || rec.parentName || '原会话',
-        provider: original?.provider || (rec.parentId.startsWith('codex:') ? 'codex' : rec.parentId.startsWith('antigravity:') ? 'antigravity' : 'claude'),
+        provider: providerForSession(state, rec.parentId, {explicitProvider: original?.provider}),
         time: '原会话', reviewContext: true });
     }
   }
