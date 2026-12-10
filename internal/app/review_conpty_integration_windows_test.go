@@ -72,7 +72,9 @@ func (p *reviewPTYProvider) DeleteNativeSession(_ context.Context, id, dir strin
 }
 
 func (p *reviewPTYProvider) PrepareLaunch(context.Context, provider.OpenRequest) (provider.LaunchSpec, error) {
-	return provider.LaunchSpec{Command: "claude", Executable: p.executable, Env: append(os.Environ(), "THEONE_REVIEW_PROVIDER_ENV=preserved"), Close: func() { p.closed.Add(1) }}, nil
+	// LaunchSpec.Env contains overrides, not the inherited Windows block.
+	// Manager merges that block itself (including drive-directory entries).
+	return provider.LaunchSpec{Command: "claude", Executable: p.executable, Env: []string{"THEONE_REVIEW_PROVIDER_ENV=preserved"}, Close: func() { p.closed.Add(1) }}, nil
 }
 
 // Only a synthetic CLI is launched. The driver gives the host the same GUI PE

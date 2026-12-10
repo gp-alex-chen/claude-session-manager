@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
@@ -96,14 +97,22 @@ func TestReviewAutoCloseCancelsPendingTargetAndWaitsWithoutGlobalLocks(t *testin
 	finished := make(chan ReviewDeleteResult, 1)
 	go func() { result, _ := a.DeleteNativeReview(rec.ID); finished <- result }()
 	<-pending.ctx.Done()
-	if !a.launchMu.TryLock() {
-		t.Fatal("close wait held launch lock")
+	// The cancel signal closes while the claim still owns its short-lived
+	// locks. Verify both locks become acquirable before pending.done closes,
+	// rather than depending on which goroutine runs immediately after cancel.
+	unlocked := make(chan struct{})
+	go func() {
+		a.launchMu.Lock()
+		a.agentLaunchMu.Lock()
+		a.agentLaunchMu.Unlock()
+		a.launchMu.Unlock()
+		close(unlocked)
+	}()
+	select {
+	case <-unlocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close wait held a global lock")
 	}
-	a.launchMu.Unlock()
-	if !a.agentLaunchMu.TryLock() {
-		t.Fatal("close wait held preparation lock")
-	}
-	a.agentLaunchMu.Unlock()
 	if err := a.commitAgentLaunch(rec.ChildID, pending, func() error { t.Error("late canceled preparation committed"); return nil }); err == nil {
 		t.Fatal("canceled preparation accepted")
 	}
