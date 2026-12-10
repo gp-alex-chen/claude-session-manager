@@ -6,6 +6,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/notify"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
@@ -64,10 +65,19 @@ func (a *App) TestNotification(event string) error {
 	return service.Test(event)
 }
 
+func (a *App) bridgeNotificationStatus(ctx context.Context, id provider.ID, list []agent.AgentInfo) {
+	// Only providers with authoritative completion observations feed this state
+	// machine. AG status remains UI/attention data, never a success claim.
+	switch id {
+	case provider.Claude, provider.Codex:
+		a.observeNotificationSource(ctx, string(id), list)
+	}
+}
+
 func (a *App) observeNotificationSource(ctx context.Context, source string, list []agent.AgentInfo) {
 	a.lifecycle.mu.Lock()
 	service := a.notificationProgram
-	current := a.lifecycle.ctx == ctx && ctx.Err() == nil
+	current := a.lifecycle.ctx == ctx && !a.lifecycle.stopping && ctx.Err() == nil
 	a.lifecycle.mu.Unlock()
 	if current && service != nil {
 		service.Observe(source, list)

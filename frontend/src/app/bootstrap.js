@@ -386,9 +386,11 @@ export function createApplication(deps) {
       else terminalController.resizeActive();
     };
     windowRef.addEventListener('resize', resizeHandler);
-    subscribe('agents:update', (list, antigravityQuotaRevision) => {
-      agentController.applyAgents(list);
-      quotaController.observeAntigravityQuota(antigravityQuotaRevision);
+    subscribe('agents:update', list => {
+      if (current()) agentController.applyAgents(list);
+    });
+    subscribe('quota:changed', event => {
+      if (current()) quotaController.observeQuotaEvent(event);
     });
     subscribe('sessions:history-changed', ids => {
       if (current() && Array.isArray(ids)) return sessionController.requestHistoryRefresh(ids).catch(() => {});

@@ -34,6 +34,7 @@ type Config struct {
 	HelperExecutable string
 	UserSettingsPath string
 	TempRoot         string
+	EventSink        provider.EventSink
 	OnChange         func()
 	OnHistoryChanged func()
 	// Native identity observation is distinct from permission to restore. Review
@@ -325,15 +326,23 @@ func (p *Adapter) prepareLaunch(ctx context.Context, req provider.OpenRequest, s
 			cancel()
 			<-r.done
 			p.mu.Lock()
-			if p.runtimes[req.RuntimeToken] == r {
+			var revision uint64
+			removed := p.runtimes[req.RuntimeToken] == r
+			if removed {
 				if r.quota.Status == "available" {
 					p.quotaVersion++
+					revision = p.quotaVersion
 				}
 				delete(p.runtimes, req.RuntimeToken)
 			}
 			p.mu.Unlock()
 			p.removeRuntime(root)
-			p.changed()
+			if revision != 0 {
+				p.emit(provider.Event{Kind: provider.EventQuotaChanged, Revision: revision})
+			}
+			if removed {
+				p.changed()
+			}
 		})
 	}
 	go func() {
@@ -363,7 +372,15 @@ func (p *Adapter) prepareLaunch(ctx context.Context, req provider.OpenRequest, s
 	return provider.LaunchSpec{Command: "agy", Executable: bin, Args: args, Env: env, Close: cleanup}, nil
 }
 
+func (p *Adapter) emit(e provider.Event) {
+	if p.config.EventSink != nil {
+		e.Provider = provider.Antigravity
+		p.config.EventSink(e)
+	}
+}
+
 func (p *Adapter) changed() {
+	p.emit(provider.Event{Kind: provider.EventStatusChanged})
 	if p.config.OnChange != nil {
 		p.config.OnChange()
 	}
@@ -427,11 +444,14 @@ func (p *Adapter) refresh(token string, r *antigravityRuntime) {
 	}
 	r.last = string(data)
 	quota := antigravityQuota(snapshot)
+	var quotaRevision uint64
 	if antigravityQuotaChanged(r.quota, quota) {
 		p.quotaVersion++
+		quotaRevision = p.quotaVersion
 	}
 	r.quota = quota
-	wasConfirmed := r.info.IdentityConfirmed
+	previous := r.info
+	wasConfirmed := previous.IdentityConfirmed
 	r.info = antigravityAgent(token, snapshot)
 	if r.expectedID == "" && provider.ValidUUID(snapshot.ConversationID) {
 		r.expectedID = snapshot.ConversationID
@@ -461,14 +481,29 @@ func (p *Adapter) refresh(token string, r *antigravityRuntime) {
 	if historyChanged && r.info.Name != "" {
 		r.historyTitle = r.info.Name
 	}
+	statusChanged := previous != r.info
 	p.mu.Unlock()
-	if identity != "" && p.config.OnIdentity != nil {
-		p.config.OnIdentity(token, identity)
+	if identity != "" {
+		p.emit(provider.Event{Kind: provider.EventIdentityObserved, RuntimeToken: token, SessionID: identity})
+		if p.config.OnIdentity != nil {
+			p.config.OnIdentity(token, identity)
+		}
 	}
-	if historyChanged && p.config.OnHistoryChanged != nil {
-		p.config.OnHistoryChanged()
+	if historyChanged {
+		p.emit(provider.Event{Kind: provider.EventHistoryChanged})
+		if p.config.OnHistoryChanged != nil {
+			p.config.OnHistoryChanged()
+		}
 	}
-	p.changed()
+	if quotaRevision != 0 {
+		p.emit(provider.Event{Kind: provider.EventQuotaChanged, Revision: quotaRevision})
+	}
+	if statusChanged {
+		p.changed()
+	} else if p.config.OnChange != nil {
+		// Legacy callback clients observed all changed snapshots.
+		p.config.OnChange()
+	}
 }
 
 func antigravityAgent(token string, s antigravitySnapshot) agent.AgentInfo {

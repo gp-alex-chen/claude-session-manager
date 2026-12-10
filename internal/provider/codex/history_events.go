@@ -17,6 +17,7 @@ func (p *Live) SetHistoryChanged(changed func()) {
 
 func (p *Live) notifyHistoryChanged() {
 	p.invalidateHistory()
+	p.emit(provider.Event{Kind: provider.EventHistoryChanged})
 	if p.historyChanged != nil {
 		p.historyChanged()
 	}

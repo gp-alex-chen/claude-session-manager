@@ -113,7 +113,11 @@ func TestReconcileBlockedHistoryLeavesProjectionAndTerminalOperationsFree(t *tes
 		f.a.lifecycle.ctx = ctx
 		f.a.lifecycle.watcher = agent.NewWatcher(nil)
 		emitted := make(chan struct{}, 1)
-		f.a.emitAgentsFn = func(context.Context, []agent.AgentInfo, uint64) { emitted <- struct{}{} }
+		f.a.emitEventFn = func(_ context.Context, name string, args ...interface{}) {
+			if name == "agents:update" && len(args) == 1 {
+				emitted <- struct{}{}
+			}
+		}
 		reconciled := make(chan struct{})
 		go func() { f.a.reconcileRestorableIdentities(ctx, false); close(reconciled) }()
 		<-entered
@@ -359,10 +363,14 @@ func TestIdleAgentProjectionAndReconcileHaveNoStoreOrFirstFetchDependency(t *tes
 	a.lifecycle.ctx = ctx
 	a.lifecycle.watcher = agent.NewWatcher(nil)
 	pushed := 0
-	a.emitAgentsFn = func(_ context.Context, list []agent.AgentInfo, revision uint64) {
+	a.emitEventFn = func(_ context.Context, name string, args ...interface{}) {
 		pushed++
-		if list == nil || len(list) != 0 || revision != 0 {
-			t.Fatal(list, revision)
+		if name != "agents:update" || len(args) != 1 {
+			t.Fatal(name, args)
+		}
+		list, ok := args[0].([]agent.AgentInfo)
+		if !ok || list == nil || len(list) != 0 {
+			t.Fatal(args)
 		}
 	}
 	for range 3 {

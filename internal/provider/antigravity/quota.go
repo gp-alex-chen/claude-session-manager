@@ -117,8 +117,8 @@ func antigravityQuotaChanged(previous, next provider.QuotaSnapshot) bool {
 		!previous.ReadAt.Equal(next.ReadAt) || !slices.Equal(previous.Windows, next.Windows)
 }
 
-// QuotaRevision lets the UI reread local quota when an observation changes
-// without putting quota data into the agent status event.
+// QuotaRevision is retained for explicit observation/compatibility tests.
+// Production quota invalidation is carried by EventQuotaChanged.
 func (p *Adapter) QuotaRevision() uint64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()

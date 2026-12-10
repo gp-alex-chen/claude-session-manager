@@ -138,3 +138,27 @@ func TestAntigravityQuotaKeepsModelGroupsAndWindowDurations(t *testing.T) {
 		t.Fatal("absent groups/windows retained or zero discarded", q)
 	}
 }
+
+func TestAntigravityQuotaEventsDoNotRequireStatusChange(t *testing.T) {
+	var events []provider.Event
+	p := New(Config{EventSink: func(e provider.Event) { events = append(events, e) }})
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	token := "new-antigravity-quota"
+	p.runtimes[token] = &antigravityRuntime{snapshotPath: path, info: antigravityAgent(token, antigravitySnapshot{})}
+	if err := os.WriteFile(path, []byte(`{"agent_state":"working"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = p.Status(context.Background())
+	events = nil
+	if err := os.WriteFile(path, []byte(`{"agent_state":"working","quota_observed_at":1000,"quota":{"gemini-5h":{"remaining_fraction":0.25}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = p.Status(context.Background())
+	if len(events) != 1 || events[0] != (provider.Event{Kind: provider.EventQuotaChanged, Provider: provider.Antigravity, Revision: 1}) {
+		t.Fatalf("quota event must be independent of unchanged status: %+v", events)
+	}
+	_, _ = p.Status(context.Background())
+	if len(events) != 1 {
+		t.Fatal("unchanged snapshot replayed quota", events)
+	}
+}

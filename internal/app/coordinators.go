@@ -96,9 +96,3 @@ func (c *fileTaskCoordinator) forget(id string) {
 	defer c.mu.Unlock()
 	delete(c.targets, id)
 }
-
-type historyNotifier struct {
-	statusChanged  chan struct{}
-	historyChanged chan struct{}
-	dirtyProviders sync.Map
-}

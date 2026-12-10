@@ -352,3 +352,19 @@ func TestRestorableHistoryRejectsABAFromAlreadyQueuedIdentityReplies(t *testing.
 		t.Fatal("fresh applied identity could not be confirmed", ids, err)
 	}
 }
+
+func TestCodexTypedSinkKeepsIdentityStatusAndHistoryDistinct(t *testing.T) {
+	live := NewLive(New(nil), nil, nil)
+	var events []provider.Event
+	live.SetEventSink(func(e provider.Event) { events = append(events, e) })
+	o := seedTelemetry(t, live, "new-codex-events")
+	if len(events) != 2 || events[0] != (provider.Event{Kind: provider.EventIdentityObserved, Provider: provider.Codex, RuntimeToken: o.token, SessionID: telemetryID}) ||
+		events[1].Kind != provider.EventStatusChanged || events[1].Provider != provider.Codex {
+		t.Fatalf("identity/status events: %+v", events)
+	}
+	events = nil
+	live.notifyHistoryChanged()
+	if len(events) != 1 || events[0].Kind != provider.EventHistoryChanged || events[0].Provider != provider.Codex {
+		t.Fatalf("history did not use its domain event: %+v", events)
+	}
+}

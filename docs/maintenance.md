@@ -131,13 +131,21 @@ update state/progress -> update controller -> settings menu
 
 App 的 `identityReconciler` 合并唤醒，按生命周期保存 Claude 审核待确认记录、Codex 成功绑定证明与待重试状态。只有存在未确认身份或失败的确认工作时才查询原生历史；启动时初始化一次审核索引，之后空闲不重读 reviews.json。历史查询在 launch 锁外，提交时复核生命周期、Manager 精确 PTY 实例凭证及 Codex observation/revision；Manager lifecycle 锁先于 provider identity guard。同步核验早于 PTY 注册的启动回复也在 launch 锁外执行。误标的其他 Agent runtime 不可被绑定或取消绑定；只有精确原生保存确认与本地快照保存均成功才投影 `restorable=true`，隐式 canonical 回退及未成功持久化的绑定不能作为证明。Manager 保留 PTY token，恢复清单写 canonical `codex:<UUID>`。`/new` 切到未保存线程时，以空绑定显式禁止旧 token 回退进入恢复清单；新的历史确认后再绑定。前端同步正式行和标题，历史尚未返回时使用正式 fallback 行，失败/未保存时保留等待行；状态使用 canonical 行身份，Token 仍按 runtime token 查询。恢复 token 被原生切换后，旧历史的显示、打开、关闭和重命名都检查终端归属，避免作用到新会话。
 
-Claude watcher 与 Codex observer 向容量为 1 的合并队列发信号；`GetAgents` 和状态推送只读取内存快照，不发起 CLI fetch、目录查询、审核 JSON 读取或绑定写入。Shutdown 固定原生身份（seal）后释放 launch 锁，使用独立有界 context 同步 force 对账，复核退出代次后持久化并关闭 PTY。更新在锁外预确认，但保留 Manager 的最终 save-first capture 事务：保存成功才 seal，失败不终止 PTY 或丢弃在途原生回复，恢复后台对账。最终事务仅在必要时重新确认晚到身份。原生重命名仍使用 `RenameProvider`：Claude 调用内嵌 SDK 的离线 `renameSession`，Codex 调用 `thread/name/set`，成功后刷新缓存。原生名称不被本地 alias 覆盖，普通归档仍保留 hidden 语义；审核原生删除使用独立流程。依赖、打包和独立集成测试见 [原生重命名](native-rename.md)。
+Claude watcher、Codex 和 Antigravity 通过 `provider.EventSink` 向各生命周期独占的 `app.eventDispatcher` 发出类型化失效通知；容量为 1 的 wake 与各领域的 dirty set 独立合并，停止/旧代次不发送。`GetAgents` 和状态推送只读取内存快照，不发起 CLI fetch、目录查询、审核 JSON 读取或绑定写入。Shutdown 固定原生身份（seal）后释放 launch 锁，使用独立有界 context 同步 force 对账，复核退出代次后持久化并关闭 PTY。更新在锁外预确认，但保留 Manager 的最终 save-first capture 事务：保存成功才 seal，失败不终止 PTY 或丢弃在途原生回复，恢复后台对账。最终事务仅在必要时重新确认晚到身份。原生重命名仍使用 `RenameProvider`：Claude 调用内嵌 SDK 的离线 `renameSession`，Codex 调用 `thread/name/set`，成功后刷新缓存。原生名称不被本地 alias 覆盖，普通归档仍保留 hidden 语义；审核原生删除使用独立流程。依赖、打包和独立集成测试见 [原生重命名](native-rename.md)。
 
 普通消息保持原始内容与顺序，只添加/去除换行 framing；原生会话宿主仅为托管的初始化、新建和首次恢复请求补充协议能力或项目目录，保留其他字段和工具，接管自有 item/tool/call 并回答；观察器接收副本，不回答审批或用户输入请求。转发器只绑定 `127.0.0.1:0`、使用 256-bit 随机 bearer、拒绝浏览器 Origin 和第二客户端。凭据仅加入该 PTY 环境，大小写不敏感地替换同名环境变量，不写入父进程环境、日志或状态文件。`LaunchSpec.Env` 与 `Close` 将单条上游连接/relay 作为终端专属资源交给 Manager，启动失败时 App 清理，成功后 reader 退出、替换、Kill 和 CloseAll 均由幂等 `ptyRef.Close` 清理。共享 server 的运行期由应用控制，启动 context 不从属于单个等待者或 Wails context；single-flight 合并并发启动，一个查询取消不会杀掉其他终端。Shutdown 先 seal 禁止服务重启、确认并持久化身份，关闭终端后再关闭共享服务；更新走同一顺序，替换失败后允许下次连接重新启动服务。Windows suspended start → Job Object → resume 管理整个进程树。服务退出时旧连接失效，不自动重放 turn/start；新连接可创建新 generation。启动与关闭由 App launch 锁串行。
 
 中继双向单条 JSON 消息上限统一为 64 MiB，以容纳超过旧 16 MiB 上限的远程 `plugin/list` 目录响应。stdio 读取为 LF/CRLF 结束符额外预留两个字节，结束符不计入消息大小；超过 64 MiB 的消息仍关闭专属传输。回归测试覆盖大目录原样转发、64 MiB 临界消息、后续消息 framing、反向大消息及超限关闭。
 
-Codex `thread/status/changed` 映射 active/idle/systemError/notLoaded 与审批/输入标记，`turn/completed` 保留 completed/failed/interrupted。断线显示 unknown，只有显式 completed 才产生成功提示；Claude 原有状态推断不变。Claude watcher 与 Codex 事件合并后推送同一 `agents:update`，Codex 通过 runtimeToken 更新临时行，外部终端不猜测。
+Codex `thread/status/changed` 映射 active/idle/systemError/notLoaded 与审批/输入标记，`turn/completed` 保留 completed/failed/interrupted。断线显示 unknown，只有显式 completed 才产生成功提示；Claude 原有状态推断不变。Claude/Codex/AG 状态统一推送 `agents:update(list)`，只有状态列表一个参数；Codex 通过 runtimeToken 更新临时行，外部终端不猜测。
+
+领域事件契约（所有事件仅表示快照/历史失效，不授权恢复、投递或审批）：
+- `agents:update(list)`：纯状态投影；统一通知桥保留 Claude 每次成功采样的顺序与初始基线，Codex 接收状态投影，AG 不推断任务成功。
+- `sessions:history-changed(providerIds)`：按来源合并的历史失效。
+- `usage:changed([{provider,runtimeToken?,sessionId?}])`：按来源和具体身份合并的用量失效（canonical sessionId）。
+- `quota:changed({provider,revision})`：独立账户额度事件；每个来源只发送最新版本。AG 快照额度改变及终端移除均独立发射，未改变状态不需要状态事件。
+- `delivery:changed({kind,targetId?,reviewId?})`：按投递类型与目标合并的持久化流程失效。
+- `identity` 为内部领域事件；AG 的首次审核原生身份观察仍在回调边界同步持久化，即使终端立即关闭或 WebView 已停止也不会丢失；其余身份确认唤醒独立对账器。
 
 Codex 用量只采用 `thread/tokenUsage/updated` 的累计 total 与最近 last 快照，重复事件替换而不累加。input 已含 cache read/write，适配时扣除缓存部分得到普通 input；reasoning 是 output 的明细，不额外加到总量。校验非负、分类范围、必需字段和 total=input+output；异常保留旧快照并标旧。模型请求数、缓存层级和项目总量不猜测；Codex 不进入 Claude project prefetch/cache。新开终端时，快照缓存以 1024 项为收敛目标，优先清理最旧的非活动项；活动终端保留，应用重启后不宣称旧快照可用。公开 thread/read/resume/Turn schema 没有历史 usage 字段，0.161.0 的合成历史恢复实验未回放旧 token 事件。
 

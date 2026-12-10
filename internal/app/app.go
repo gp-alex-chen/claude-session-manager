@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
@@ -63,7 +64,7 @@ type App struct {
 	adoptions           adoptionTracker
 	review              reviewCoordinator
 	fileTasks           fileTaskCoordinator
-	history             historyNotifier
+	events              atomic.Pointer[eventDispatcher]
 	identities          identityReconciler
 	renameMu            sync.Mutex
 	notificationMu      sync.Mutex // serializes notification configuration
@@ -71,7 +72,7 @@ type App struct {
 	store               *state.Store
 	lookPath            func(string) (string, error)
 	debugLog            func(string)
-	emitAgentsFn        func(context.Context, []agent.AgentInfo, uint64)
+	emitEventFn         func(context.Context, string, ...interface{})
 	chooseDirFn         func(context.Context, runtime.OpenDialogOptions) (string, error)
 	usageScanner        *usage.Scanner
 	providers           *provider.Registry
@@ -100,11 +101,9 @@ func NewAppWithStore(store *state.Store) *App {
 		adoptions: adoptionTracker{
 			pending: make(map[string]*pendingAdoption), cancelled: make(map[string]struct{}),
 		},
-		history: historyNotifier{
-			statusChanged: make(chan struct{}, 1), historyChanged: make(chan struct{}, 1),
-		},
 		review: reviewCoordinator{feedbackWake: make(chan struct{}, 1)},
 	}
+	a.events.Store(newEventDispatcher())
 	a.terms = terminal.NewManager(terminal.Callbacks{}, func(ids []string) error {
 		return a.store.SaveOpen(ids)
 	})
@@ -137,12 +136,16 @@ func (a *App) startup(ctx context.Context) {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	observeClaudeHistory := a.claudeHistoryObserver()
+	dispatcher := newEventDispatcher()
+	sink := func(e provider.Event) { a.acceptEventOn(dispatcher, e) }
+	observeClaudeHistory := claudeHistoryObserver(sink)
 	watcher := agent.NewWatcherWithObserver(func([]agent.AgentInfo) {
-		a.signalProviderUpdate()
+		sink(provider.Event{Kind: provider.EventStatusChanged, Provider: provider.Claude})
 	}, func(list []agent.AgentInfo) {
 		observeClaudeHistory(list)
-		a.observeNotificationSource(ctx, "claude", list)
+		// Every successful Claude snapshot (including the first empty one)
+		// reaches the notification state machine in observation order.
+		a.bridgeNotificationStatus(ctx, provider.Claude, list)
 	})
 	// Register the candidate before stopping the old watcher. Stop may wait on
 	// its fetch loop, so it must never run while lifecycle.mu is held.
@@ -155,6 +158,7 @@ func (a *App) startup(ctx context.Context) {
 	a.lifecycle.id++
 	lifecycleID := a.lifecycle.id
 	identityState := a.identities.reset(lifecycleID)
+	a.events.Store(dispatcher)
 	a.lifecycle.ctx = ctx
 	a.lifecycle.stopping = false
 	_, startupRefsErr := a.captureStartupRestoreReferencesLocked()
@@ -198,8 +202,8 @@ func (a *App) startup(ctx context.Context) {
 			Exit: func(token string) { runtime.EventsEmit(ctx, "term:exit", token) },
 		})
 		watcher.Start(ctx)
-		go a.watchProviderUpdates(ctx)
-		a.signalProviderUpdate()
+		go a.runProviderEvents(ctx, dispatcher)
+		sink(provider.Event{Kind: provider.EventStatusChanged})
 	}
 	a.lifecycle.mu.Unlock()
 	a.notificationMu.Unlock()

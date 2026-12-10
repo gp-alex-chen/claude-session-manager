@@ -83,7 +83,7 @@ func TestReviewAntigravityIdentitySurvivesCloseBeforeAnyFrontendPoll(t *testing.
 		t.Fatal(err)
 	}
 	nativeID := "01900000-0000-7000-8000-000000000001"
-	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, OnIdentity: a.noteAntigravityReviewIdentity, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: nativeID}, Dir: root}}}})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, EventSink: a.acceptProviderEvent, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: nativeID}, Dir: root}}}})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}

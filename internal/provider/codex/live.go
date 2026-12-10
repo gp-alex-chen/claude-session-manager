@@ -23,6 +23,7 @@ type Live struct {
 	open              preparedRelayFactory
 	changed           func()
 	historyChanged    func()
+	eventSink         provider.EventSink
 	mu                sync.Mutex
 	records           map[string]*codexObservation
 	sequence          uint64
@@ -144,7 +145,19 @@ func (p *Live) observe(token, dir string) *codexObservation {
 	p.mu.Unlock()
 	return o
 }
+
+// SetEventSink is called by the composition root before runtime/service start.
+func (p *Live) SetEventSink(sink provider.EventSink) { p.eventSink = sink }
+
+func (p *Live) emit(e provider.Event) {
+	if p.eventSink != nil {
+		e.Provider = provider.Codex
+		p.eventSink(e)
+	}
+}
+
 func (p *Live) notify() {
+	p.emit(provider.Event{Kind: provider.EventStatusChanged})
 	if p.changed != nil {
 		p.changed()
 	}
@@ -453,6 +466,7 @@ func (o *codexObservation) server(data []byte) {
 	json.Unmarshal(m.Result, &identity)
 	knownCatalog := o.owner.nativeCatalogKnown(identity.Thread.ID)
 	registeredID := ""
+	observedID := ""
 	o.owner.referenceMu.Lock()
 	o.mu.Lock()
 	changed := false
@@ -501,6 +515,7 @@ func (o *codexObservation) server(data []byte) {
 				registeredID = result.Thread.ID
 			}
 			o.id = result.Thread.ID
+			observedID = o.id
 			if result.Thread.Cwd != "" {
 				o.dir = result.Thread.Cwd
 			}
@@ -532,6 +547,9 @@ func (o *codexObservation) server(data []byte) {
 	o.owner.referenceMu.Unlock()
 	if registeredID != "" {
 		o.owner.rememberNativeCatalog(registeredID)
+	}
+	if observedID != "" {
+		o.owner.emit(provider.Event{Kind: provider.EventIdentityObserved, RuntimeToken: o.token, SessionID: observedID})
 	}
 	saveHint := o.takeSaveHint()
 	if changed && m.Method == "turn/completed" {

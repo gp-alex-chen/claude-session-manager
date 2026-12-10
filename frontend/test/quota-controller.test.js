@@ -153,17 +153,17 @@ test('Antigravity quota events ignore duplicates and coalesce changes during a r
   const snapshot = (status, plan) => ({ provider: 'antigravity', status, plan, windows: [] });
   f.requests[0].resolve(snapshot('available', 'initial'));
   await Promise.resolve();
-  f.controller.observeAntigravityQuota(1);
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 1});
   assert.equal(f.requests.length, 2);
   f.requests[1].resolve(snapshot('available', 'fresh'));
   await Promise.resolve();
-  f.controller.observeAntigravityQuota(1);
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 1});
   assert.equal(f.requests.length, 2);
 
-  f.controller.observeAntigravityQuota(2);
-  f.controller.observeAntigravityQuota(3);
-  f.controller.observeAntigravityQuota(4);
-  f.controller.observeAntigravityQuota(3);
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 2});
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 3});
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 4});
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 3});
   assert.equal(f.requests.length, 3);
   f.requests[2].resolve(snapshot('available', 'obsolete'));
   await Promise.resolve();
@@ -175,7 +175,7 @@ test('Antigravity quota events ignore duplicates and coalesce changes during a r
 
   f.controller.setSource('claude');
   const count = f.requests.length;
-  f.controller.observeAntigravityQuota(5);
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 5});
   assert.equal(f.requests.length, count);
   f.controller.stop();
 });
@@ -278,4 +278,72 @@ test('polling and focus syncs never fetch card details without explicit View', a
  const manual = f.controller.refresh(true);
  f.requests.at(-1).resolve({ provider: 'codex', status: 'signed_out', windows: [] }); await manual;
  assert.equal(reads, 1); f.controller.stop();
+});
+
+test('provider quota events supersede in-flight reads and coalesce duplicate and out-of-order revisions', async () => {
+  for (const provider of ['antigravity', 'codex', 'claude']) {
+    const f = fixture(() => 0);f.controller.start();f.controller.setSource(provider);
+    const snapshot = plan => ({provider, status: 'available', plan, windows: []});
+    f.requests[0].resolve(snapshot('initial'));await Promise.resolve();
+    f.controller.observeQuotaEvent({provider, revision: 1});assert.equal(f.requests.length, 2);
+    assert.equal(f.requests[1].force, false, 'event reads retain the normal backend cache contract');
+    f.controller.observeQuotaEvent({provider, revision: 1});f.controller.observeQuotaEvent({provider, revision: 0});
+    f.controller.observeQuotaEvent({provider, revision: 3});f.controller.observeQuotaEvent({provider, revision: 2});
+    assert.equal(f.requests.length, 2);
+    f.requests[1].resolve(snapshot('obsolete'));await Promise.resolve();
+    assert.equal(f.requests.length, 3);assert.equal(f.rendered.at(-1).snapshot.plan, 'initial');
+    f.requests[2].resolve(snapshot('latest'));await Promise.resolve();
+    assert.equal(f.rendered.at(-1).snapshot.plan, 'latest');
+    assert.ok(f.intervals.every(ms => ms === 900_000));f.controller.stop();
+  }
+});
+
+test('quota event revisions are independent per provider and invalidate inactive cached providers', async () => {
+  const f = fixture(() => 0);f.controller.start();f.controller.setSource('codex');
+  f.requests[0].resolve({provider: 'codex', status: 'available', windows: []});await Promise.resolve();
+  f.controller.setSource('claude');f.requests[1].resolve({provider: 'claude', status: 'available', windows: []});await Promise.resolve();
+  f.controller.observeQuotaEvent({provider: 'codex', revision: 10});assert.equal(f.requests.length, 2);
+  f.controller.observeQuotaEvent({provider: 'claude', revision: 1});assert.equal(f.requests.length, 3);
+  f.requests[2].resolve({provider: 'claude', status: 'available', windows: []});await Promise.resolve();
+  f.controller.setSource('codex');assert.equal(f.requests.length, 4, 'inactive event must bypass the frontend TTL on next selection');
+  f.controller.stop();
+});
+
+test('quota events validate object payloads and reset revision tracking across stop and restart', async () => {
+  const f = fixture(() => 0);f.controller.start();f.controller.setSource('antigravity');
+  f.requests[0].resolve({provider: 'antigravity', status: 'available', windows: []});await Promise.resolve();
+  for (const event of [null, [], [{provider: 'antigravity', revision: 1}], {provider: 'auto', revision: 1},
+    {provider: 'unknown', revision: 1}, {provider: 'antigravity', revision: NaN}, {provider: 'antigravity', revision: 1.5},
+    {provider: 'antigravity', revision: Number.MAX_SAFE_INTEGER + 1}]) f.controller.observeQuotaEvent(event);
+  assert.equal(f.requests.length, 1);
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 99});assert.equal(f.requests.length, 2);
+  f.controller.stop();f.controller.observeQuotaEvent({provider: 'antigravity', revision: 100});
+  f.controller.start();f.controller.setSource('antigravity');
+  f.requests[1].resolve({provider: 'antigravity', status: 'available', plan: 'old', windows: []});await Promise.resolve();
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 1});
+  f.requests[2].resolve({provider: 'antigravity', status: 'available', plan: 'superseded', windows: []});await Promise.resolve();
+  assert.equal(f.requests.length, 4);assert.notEqual(f.rendered.at(-1).snapshot?.plan, 'old');
+  f.requests[3].resolve({provider: 'antigravity', status: 'available', plan: 'fresh', windows: []});await Promise.resolve();
+  assert.equal(f.rendered.at(-1).snapshot.plan, 'fresh');f.controller.stop();
+});
+
+test('quota events do not supersede explicit Codex reset detail or redemption results', async () => {
+  let finishDetails, finishUse, uses = 0;
+  const snapshot = percent => ({provider: 'codex', status: 'available', windows: [{usedPercent: percent}]});
+  const f = fixture(() => 0, undefined, {
+    GetCodexResetCredits: () => new Promise(resolve => {finishDetails = resolve;}),
+    ConsumeCodexResetCredit: () => {uses++;return new Promise(resolve => {finishUse = resolve;});},
+  });
+  f.state.activeToken = 'new-codex-1';f.controller.start();
+  const details = f.controller.viewResetCredits();f.controller.observeQuotaEvent({provider: 'codex', revision: 1});
+  finishDetails({snapshot: snapshot(90), offerToken: 'offer'});await details;
+  assert.equal(f.rendered.at(-1).resetDetails.offerToken, 'offer');
+  f.requests[0].resolve(snapshot(99));await Promise.resolve();
+  const consuming = f.controller.consumeResetCredit('offer', 'card');
+  f.controller.observeQuotaEvent({provider: 'codex', revision: 2});
+  finishUse({outcome: 'reset', message: 'done', snapshot: snapshot(0)});await consuming;
+  assert.equal(uses, 1);assert.equal(f.requests.length, 1);
+  assert.equal(f.rendered.at(-1).snapshot.windows[0].usedPercent, 0);
+  assert.equal(f.rendered.at(-1).resetDetails.offerToken, '');assert.equal(f.rendered.at(-1).resetMessage, 'done');
+  f.controller.stop();
 });

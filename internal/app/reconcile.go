@@ -427,8 +427,8 @@ func (a *App) reconcileIdentities(ctx context.Context, s *identityReconcileState
 		}
 		s.mu.Unlock()
 		if applied && err == nil && key != "" && newlyBound {
-			a.history.signalHistory(provider.Codex)
-			a.history.signalStatus()
+			a.signalHistoryChanged(provider.Codex)
+			a.signalProviderUpdate()
 		}
 	}
 	for _, candidate := range confirmedClaude {
@@ -448,8 +448,8 @@ func (a *App) reconcileIdentities(ctx context.Context, s *identityReconcileState
 				delete(s.claude, token)
 			}
 			s.mu.Unlock()
-			a.history.signalHistory(provider.Claude)
-			a.history.signalStatus()
+			a.signalHistoryChanged(provider.Claude)
+			a.signalProviderUpdate()
 		}
 	}
 	a.launch.mu.Unlock()

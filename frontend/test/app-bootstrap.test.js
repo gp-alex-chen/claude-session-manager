@@ -276,7 +276,7 @@ test('start is idempotent and initializes session/settings once', async () => {
   const first = fixture.app.start();
   const second = fixture.app.start();
   assert.equal(first, second);
-  assert.equal(fixture.runtimeListeners.size, 6);
+  assert.equal(fixture.runtimeListeners.size, 7);
   assert.equal(fixture.windowListeners.size, 1);
   assert.deepEqual(fixture.calls.starts, { agent: 0, terminal: 0, session: 0, settings: 0, usage: 0 });
   await first;
@@ -360,7 +360,7 @@ test('stop falls back to EventsOff when EventsOn returns no cancel function', ()
   fixture.app.start();
   fixture.app.stop();
   assert.deepEqual(fixture.eventsOff, [
-    'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'agents:update',
+    'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'quota:changed', 'agents:update',
   ]);
 });
 
@@ -372,7 +372,7 @@ test('stop permits a clean second start and fresh initialization', async () => {
   await ready;
   assert.deepEqual(fixture.calls.starts, { agent: 2, terminal: 0, session: 2, settings: 2, usage: 2 });
   assert.deepEqual(fixture.calls.initializes, { agent: 0, terminal: 0, session: 2, settings: 2, usage: 0 });
-  assert.equal(fixture.runtimeListeners.size, 6);
+  assert.equal(fixture.runtimeListeners.size, 7);
 });
 
 test('initializer failure is contained while the other initializer still runs', async () => {
@@ -457,7 +457,7 @@ test('bootstrap quota follows actual terminal activation and clears on an empty 
   f.app.stop();
 });
 
-test('bootstrap updates the Antigravity quota from the agent event revision', async () => {
+test('bootstrap keeps status updates separate from Antigravity quota revisions', async () => {
   const queries = [];
   const f = makeFixture({
     LoadPreferences: async () => ({ 'quota-source': 'antigravity' }),
@@ -470,16 +470,45 @@ test('bootstrap updates the Antigravity quota from the agent event revision', as
     await f.app.start();
     assert.deepEqual(queries, ['antigravity']);
     const emitAgents = f.runtimeListeners.get('agents:update');
-    emitAgents([{ provider: 'antigravity' }], 1);
+    emitAgents([{ provider: 'antigravity' }]);
+    assert.equal(queries.length, 1);
+    const emitQuota = f.runtimeListeners.get('quota:changed');
+    emitQuota({provider: 'antigravity', revision: 1});
     await Promise.resolve();
     assert.deepEqual(queries, ['antigravity', 'antigravity']);
-    emitAgents([], 1);
+    emitAgents([]);emitQuota({provider: 'antigravity', revision: 1});
     assert.equal(queries.length, 2);
-    emitAgents([], 2);
+    emitQuota({provider: 'antigravity', revision: 2});
     assert.equal(queries.length, 3);
   } finally {
     f.app.stop();
   }
+});
+
+test('independent quota events refresh without an agent update and reject old lifecycle handlers', async () => {
+  const queries = [];
+  const f = makeFixture({LoadPreferences: async () => ({'quota-source': 'antigravity'}),
+    GetAccountQuota: async provider => {queries.push(provider);return {provider, status: 'available', windows: []};}});
+  try {
+    await f.app.start();
+    const quotaEvent = f.runtimeListeners.get('quota:changed');
+    const agentsEvent = f.runtimeListeners.get('agents:update');
+    assert.equal(typeof quotaEvent, 'function');
+    quotaEvent({provider: 'antigravity', revision: 1});await Promise.resolve();
+    assert.deepEqual(queries, ['antigravity', 'antigravity']);
+    assert.equal(f.calls.routed.filter(([type]) => type === 'agents').length, 0);
+    quotaEvent({provider: 'antigravity', revision: 1});assert.equal(queries.length, 2);
+    f.runtimeListeners.get('agents:update')([{provider: 'antigravity'}]);
+    assert.equal(queries.length, 2, 'pure status must not carry a quota revision');
+    f.app.stop();quotaEvent({provider: 'antigravity', revision: 2});assert.equal(queries.length, 2);
+    await f.app.start();const afterRestart = queries.length;
+    const statusCount = f.calls.routed.filter(([type]) => type === 'agents').length;
+    agentsEvent([{provider: 'codex'}]);
+    assert.equal(f.calls.routed.filter(([type]) => type === 'agents').length, statusCount, 'retired status listener must not apply');
+    quotaEvent({provider: 'antigravity', revision: 99});assert.equal(queries.length, afterRestart);
+    f.runtimeListeners.get('quota:changed')({provider: 'antigravity', revision: 1});
+    assert.equal(queries.length, afterRestart + 1);
+  } finally {f.app.stop();}
 });
 
 test('pairing acknowledges completed canonical identity only when its original runtime is currently viewed', async () => {

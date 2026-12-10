@@ -12,7 +12,6 @@ import (
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
@@ -43,8 +42,8 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 	})
 	if withCodex {
 		lookup := func(name string) (string, error) { return a.lookPath(name) }
-		codex := codexprovider.NewSharedLive(lookup, a.signalProviderUpdate, a.store)
-		codex.SetHistoryChanged(func() { a.signalHistoryChanged(provider.Codex) })
+		codex := codexprovider.NewSharedLive(lookup, nil, a.store)
+		codex.SetEventSink(a.acceptProviderEvent)
 		_ = r.Register(codex)
 		userSettings := ""
 		runtimeRoot := ""
@@ -53,12 +52,10 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 			runtimeRoot = filepath.Join(home, ".cache", "TheOne", "antigravity-runtime")
 		}
 		_ = r.Register(antigravity.New(antigravity.Config{
-			Lookup: lookup, OnChange: a.signalProviderUpdate,
-			OnHistoryChanged: func() { a.signalHistoryChanged(provider.Antigravity) },
+			Lookup: lookup, EventSink: a.acceptProviderEvent,
 			UserSettingsPath: userSettings,
 			OnError:          func(err error) { a.log("清理 Antigravity 临时文件失败: " + err.Error()) },
 			TempRoot:         runtimeRoot,
-			OnIdentity:       a.noteAntigravityReviewIdentity,
 		}))
 	}
 	return r
@@ -176,59 +173,24 @@ func (a *App) closeProviderServices() {
 }
 
 func (a *App) signalProviderUpdate() {
-	a.history.signalStatus()
-	a.identities.signal()
+	a.acceptProviderEvent(provider.Event{Kind: provider.EventStatusChanged})
 }
 
-func (h *historyNotifier) signalStatus() {
-	select {
-	case h.statusChanged <- struct{}{}:
-	default:
-	}
-}
-
-func (a *App) watchProviderUpdates(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-a.history.statusChanged:
-			a.emitAgentUpdate(ctx)
-		case <-a.history.historyChanged:
-			a.emitHistoryChanged(ctx)
-		}
-	}
-}
-
-func (a *App) emitAgentUpdate(ctx context.Context) {
-	a.lifecycle.mu.Lock()
-	current := a.lifecycle.ctx == ctx && !a.lifecycle.stopping && ctx.Err() == nil
-	watcher := a.lifecycle.watcher
-	a.lifecycle.mu.Unlock()
-	if !current || watcher == nil {
-		return
+func (a *App) emitAgentUpdate(ctx context.Context) bool {
+	if !a.lifecycle.runningContext(ctx) {
+		return false
 	}
 	list := a.statusSnapshot(ctx)
-	var antigravityQuotaRevision uint64
-	p, _ := a.providers.Lookup(provider.Antigravity)
-	if source, ok := p.(interface{ QuotaRevision() uint64 }); ok {
-		antigravityQuotaRevision = source.QuotaRevision()
-	}
-	if !a.lifecycle.runningContext(ctx) {
-		return
-	}
+	// Claude's observer already delivers every successful fetch. Codex
+	// receives the same projected status through the shared notification bridge.
 	codex := make([]agent.AgentInfo, 0, len(list))
 	for _, info := range list {
 		if info.Provider == string(provider.Codex) {
 			codex = append(codex, info)
 		}
 	}
-	a.observeNotificationSource(ctx, "codex", codex)
-	if a.emitAgentsFn != nil {
-		a.emitAgentsFn(ctx, list, antigravityQuotaRevision)
-	} else {
-		runtime.EventsEmit(ctx, "agents:update", list, antigravityQuotaRevision)
-	}
+	a.bridgeNotificationStatus(ctx, provider.Codex, codex)
+	return a.publishProviderEvent(ctx, "agents:update", list)
 }
 
 // ListAgentProviders describes the capabilities available in TheOne.
