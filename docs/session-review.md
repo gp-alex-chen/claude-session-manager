@@ -149,11 +149,11 @@ CLI 参数依据官方说明：[Claude CLI](https://code.claude.com/docs/en/cli-
 | `go vet ./...` | 通过；最终 app/provider/state/terminal 再次通过 |
 | `go test -tags integration ./internal/app -run '^TestReviewNativeConPTYFromGUIHostIntegration$' -count=1` | 通过，真实 GUI PE/ConPTY、argv、TTY、输入、resize、TermKill 和 Shutdown |
 | 同一真实 ConPTY 集成测试加 `-race` | 通过 |
-| `go test -race ./internal/app ./internal/provider ./internal/state -run NativeDelete -count=1` | 通过，app/provider 删除相关用例；state 由 App 用例覆盖，单独包无匹配用例 |
-| `go test -race ./internal/provider -run '^TestNativeDeleteAGProbe' -count=1` | 通过，帮助的两种输出流、混合输出、失败和超限；修复前 stderr / split 用例失败 |
-| `go test -race ./internal/app ./internal/provider ./internal/terminal -run 'ReviewAutoClose\|NativeDelete\|ReviewClose\|ClaimCloseSession' -count=1` | 通过，含锁外关闭、精确实例、忙碌重试及关闭失败/超时边界 |
-| `go test -tags integration ./internal/provider -run '^TestAntigravityNativeDeleteCapabilityIntegration$' -count=1 -v` | 通过，真实 CLI 1.5.22，仅执行版本和帮助查询，返回 supported |
-| `go test -tags integration ./internal/provider -run '^TestCodexNative(DeleteSyntheticHistory\|RenamePersistsAcrossFreshServers)Integration$' -count=1 -v` | 通过，Codex 0.166.0，合成活动/归档会话真实原生删除及原有改名回归 |
+| `go test -race ./internal/app ./internal/provider/... ./internal/state -run NativeDelete -count=1` | 通过，app/provider 删除相关用例；state 由 App 用例覆盖，单独包无匹配用例 |
+| `go test -race ./internal/provider/... -run '^TestNativeDeleteAGProbe' -count=1` | 通过，帮助的两种输出流、混合输出、失败和超限；修复前 stderr / split 用例失败 |
+| `go test -race ./internal/app ./internal/provider/... ./internal/terminal -run 'ReviewAutoClose\|NativeDelete\|ReviewClose\|ClaimCloseSession' -count=1` | 通过，含锁外关闭、精确实例、忙碌重试及关闭失败/超时边界 |
+| `go test -tags integration ./internal/provider/... -run '^TestAntigravityNativeDeleteCapabilityIntegration$' -count=1 -v` | 通过，真实 CLI 1.5.22，仅执行版本和帮助查询，返回 supported |
+| `go test -tags integration ./internal/provider/... -run '^TestCodexNative(DeleteSyntheticHistory\|RenamePersistsAcrossFreshServers)Integration$' -count=1 -v` | 通过，Codex 0.166.0，合成活动/归档会话真实原生删除及原有改名回归 |
 | 隔离 Chrome 生产组件检查 | 15 组通过，含明暗主题、模板完整操作、独立子终端、AG canonical host 复用与原生删除流程 |
 | Windows 生产 tags 构建 | 通过，`GOOS=windows GOARCH=amd64 CGO_ENABLED=0`、`webview2 production` |
 

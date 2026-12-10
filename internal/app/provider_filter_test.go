@@ -10,6 +10,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
+	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 )
 
@@ -28,7 +29,7 @@ func TestFilteredHistorySkipsUnselectedAdaptersAndFiltersArchive(t *testing.T) {
 	a, store, _, _ := testApp(t)
 	id := "01900000-0000-7000-8000-000000000001"
 	h := &countedFilterHistory{rows: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: id}, Dir: "fixture", Name: "Codex"}}}
-	if err := a.providers.Register(provider.NewCodex(h)); err != nil {
+	if err := a.providers.Register(codexprovider.New(h)); err != nil {
 		t.Fatal(err)
 	}
 	claudeCalls := 0
@@ -70,7 +71,7 @@ func TestRefreshHistoryBypassesOnlyTheRequestedCache(t *testing.T) {
 	a, _, _, _ := testApp(t)
 	ref := provider.SessionRef{Provider: provider.Codex, ID: "01900000-0000-7000-8000-000000000001"}
 	history := &countedFilterHistory{rows: []provider.Session{{Ref: ref, Dir: "fixture", Name: "before"}}}
-	if err := a.providers.Register(provider.NewCodex(history)); err != nil {
+	if err := a.providers.Register(codexprovider.New(history)); err != nil {
 		t.Fatal(err)
 	}
 	claude, _ := a.providers.Lookup(provider.Claude)
@@ -107,7 +108,7 @@ func TestFilteredHistoryFailureIsNotReportedAsAnEmptySuccessfulBaseline(t *testi
 		}
 	}
 	h := &countedFilterHistory{err: errors.New("Codex unavailable")}
-	if err := a.providers.Register(provider.NewCodex(h)); err != nil {
+	if err := a.providers.Register(codexprovider.New(h)); err != nil {
 		t.Fatal(err)
 	}
 	result, err := a.ListSessionsForProviders([]string{"codex"})
@@ -118,7 +119,7 @@ func TestFilteredHistoryFailureIsNotReportedAsAnEmptySuccessfulBaseline(t *testi
 
 func TestOpenSessionRefsDecodeProviderIdentityAndSkipInvalidKeys(t *testing.T) {
 	a, store, logs, _ := testApp(t)
-	if err := a.providers.Register(provider.NewCodex(nil)); err != nil {
+	if err := a.providers.Register(codexprovider.New(nil)); err != nil {
 		t.Fatal(err)
 	}
 	id := "01900000-0000-7000-8000-000000000001"

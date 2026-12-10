@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
 
 type lifecycleCodex struct {
-	*provider.CodexAdapter
+	*codexprovider.Adapter
 	mu            sync.Mutex
 	begin, closed int
 	onClose       func()
@@ -32,7 +33,7 @@ func (p *lifecycleCodex) CloseService() {
 
 func TestSharedProviderShutdownPersistStartupRestore(t *testing.T) {
 	a, store, _, dir := testApp(t)
-	p := &lifecycleCodex{CodexAdapter: provider.NewCodex(fakeCodexHistory{})}
+	p := &lifecycleCodex{Adapter: codexprovider.New(fakeCodexHistory{})}
 	a.providers = a.newProviderRegistry(false)
 	a.providers.Register(p)
 	a.lookPath = func(name string) (string, error) { return name + ".exe", nil }
@@ -74,7 +75,7 @@ func TestSharedProviderShutdownPersistStartupRestore(t *testing.T) {
 
 func TestSharedProviderUpdateClosesAfterPersistenceAndReopensOnFailure(t *testing.T) {
 	a, store, _, dir := testApp(t)
-	p := &lifecycleCodex{CodexAdapter: provider.NewCodex(fakeCodexHistory{})}
+	p := &lifecycleCodex{Adapter: codexprovider.New(fakeCodexHistory{})}
 	a.providers = a.newProviderRegistry(false)
 	a.providers.Register(p)
 	a.lookPath = func(name string) (string, error) { return name + ".exe", nil }
@@ -118,7 +119,7 @@ func (h fakeCodexHistory) ListSessions(context.Context) ([]provider.Session, err
 
 func installTestCodex(a *App, h fakeCodexHistory) {
 	a.providers = a.newProviderRegistry(false)
-	_ = a.providers.Register(provider.NewCodex(h))
+	_ = a.providers.Register(codexprovider.New(h))
 	a.lookPath = func(name string) (string, error) { return name + ".exe", nil }
 }
 

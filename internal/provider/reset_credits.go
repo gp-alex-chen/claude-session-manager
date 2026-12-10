@@ -90,7 +90,9 @@ func (s *ResetCreditService) Read(ctx context.Context) (ResetCreditView, error) 
 	view.OfferToken = token
 	return view, nil
 }
-func validResetCredit(summary *ResetCreditsSummary, id string, now time.Time) bool {
+
+// ValidResetCredit applies the same eligibility check before an offer and a native redemption.
+func ValidResetCredit(summary *ResetCreditsSummary, id string, now time.Time) bool {
 	if summary == nil || summary.AvailableCount <= 0 {
 		return false
 	}
@@ -135,7 +137,7 @@ func (s *ResetCreditService) Consume(ctx context.Context, token, creditID string
 		return result, nil
 	}
 	if !offer.sent {
-		if s.now().Sub(offer.created) > 5*time.Minute || !validResetCredit(offer.summary, creditID, s.now()) {
+		if s.now().Sub(offer.created) > 5*time.Minute || !ValidResetCredit(offer.summary, creditID, s.now()) {
 			return ResetCreditRedemption{}, errors.New("这张重置卡当前不可使用，请刷新详情")
 		}
 		for _, other := range s.offers {

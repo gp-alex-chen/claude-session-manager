@@ -8,6 +8,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
+	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
@@ -73,7 +74,7 @@ func TestResetCreditBindingsRejectOldOffersAfterShutdown(t *testing.T) {
 }
 
 type appResetFixture struct {
-	*provider.CodexAdapter
+	*codexprovider.Adapter
 	mu    sync.Mutex
 	calls int
 	read  func(context.Context) (provider.QuotaSnapshot, error)
@@ -94,7 +95,7 @@ func (p *appResetFixture) RedeemResetCredit(context.Context, string, string, str
 }
 func TestResetCreditBindingsShareCacheAndInvalidateOffersOnLifecycleChange(t *testing.T) {
 	a := NewAppWithStore(state.NewStore(t.TempDir()))
-	fake := &appResetFixture{CodexAdapter: provider.NewCodex(nil)}
+	fake := &appResetFixture{Adapter: codexprovider.New(nil)}
 	a.providers = provider.NewRegistry()
 	a.providers.Register(fake)
 	view, err := a.GetCodexResetCredits()
@@ -124,7 +125,7 @@ func TestResetCreditBindingsShareCacheAndInvalidateOffersOnLifecycleChange(t *te
 func TestResetCreditBindingUsesCancellableLifecycleContext(t *testing.T) {
 	a := NewAppWithStore(state.NewStore(t.TempDir()))
 	entered := make(chan struct{})
-	fake := &appResetFixture{CodexAdapter: provider.NewCodex(nil), read: func(ctx context.Context) (provider.QuotaSnapshot, error) {
+	fake := &appResetFixture{Adapter: codexprovider.New(nil), read: func(ctx context.Context) (provider.QuotaSnapshot, error) {
 		close(entered)
 		<-ctx.Done()
 		return provider.QuotaSnapshot{}, ctx.Err()

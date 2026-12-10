@@ -11,6 +11,7 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
+	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
@@ -119,7 +120,7 @@ func TestReviewCodexKeepsFirstChildAcrossNewThreadShutdownAndRestart(t *testing.
 	first := "01900000-0000-7000-8000-000000000001"
 	second := "01900000-0000-7000-8000-000000000002"
 	var native func(string)
-	live := provider.NewCodexLive(provider.NewCodex(codexHistoryFunc(func(context.Context) ([]provider.Session, error) {
+	live := codexprovider.NewLive(codexprovider.New(codexHistoryFunc(func(context.Context) ([]provider.Session, error) {
 		return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: first}, Dir: root}, {Ref: provider.SessionRef{Provider: provider.Codex, ID: second}, Dir: root}}, nil
 	})), func(_ context.Context, _ string, client, server func([]byte), _ func()) (provider.LaunchSpec, error) {
 		native = func(id string) {

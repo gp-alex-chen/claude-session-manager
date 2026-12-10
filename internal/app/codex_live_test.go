@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
 
@@ -25,7 +26,7 @@ func TestNewCodexIdentityPersistsThroughShutdownAndNativeRestore(t *testing.T) {
 			if early {
 				savedHistory = []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: id}, Dir: `C:\work`}}
 			}
-			live := provider.NewCodexLive(provider.NewCodex(codexHistoryFunc(func(context.Context) ([]provider.Session, error) { return savedHistory, nil })), func(_ context.Context, _ string, client, server func([]byte), _ func()) (provider.LaunchSpec, error) {
+			live := codexprovider.NewLive(codexprovider.New(codexHistoryFunc(func(context.Context) ([]provider.Session, error) { return savedHistory, nil })), func(_ context.Context, _ string, client, server func([]byte), _ func()) (provider.LaunchSpec, error) {
 				sendIdentity = func() {
 					client([]byte(`{"id":1,"method":"thread/start","params":{}}`))
 					server([]byte(`{"id":1,"result":{"thread":{"id":"` + id + `","status":{"type":"idle"}}}}`))
@@ -83,7 +84,7 @@ func TestCodexUpdateSaveFailureLetsPendingResumeComplete(t *testing.T) {
 		{Ref: provider.SessionRef{Provider: provider.Codex, ID: first}, Dir: dir},
 		{Ref: provider.SessionRef{Provider: provider.Codex, ID: second}, Dir: dir},
 	}}
-	live := provider.NewCodexLive(provider.NewCodex(history), func(_ context.Context, _ string, c, s func([]byte), _ func()) (provider.LaunchSpec, error) {
+	live := codexprovider.NewLive(codexprovider.New(history), func(_ context.Context, _ string, c, s func([]byte), _ func()) (provider.LaunchSpec, error) {
 		client, server = c, s
 		return provider.LaunchSpec{Command: "codex", Close: func() {}}, nil
 	}, nil)
@@ -154,7 +155,7 @@ func TestCodexBindingWaitsForSuccessfulPersistenceAndCannotReviveAfterKill(t *te
 	a, store, logs, _ := testApp(t)
 	id := "01900000-0000-7000-8000-000000000001"
 	var client, server func([]byte)
-	live := provider.NewCodexLive(provider.NewCodex(fakeCodexHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: id}, Dir: `C:\work`}}}), func(_ context.Context, _ string, c, s func([]byte), _ func()) (provider.LaunchSpec, error) {
+	live := codexprovider.NewLive(codexprovider.New(fakeCodexHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: id}, Dir: `C:\work`}}}), func(_ context.Context, _ string, c, s func([]byte), _ func()) (provider.LaunchSpec, error) {
 		client, server = c, s
 		return provider.LaunchSpec{Command: "codex", Close: func() {}}, nil
 	}, nil)
@@ -194,7 +195,7 @@ func TestCodexOwnedLaunchQueriesStatusUsageAndClosesOnShutdown(t *testing.T) {
 	a, store, _, _ := testApp(t)
 	var client, server func([]byte)
 	var cleanup atomic.Int32
-	live := provider.NewCodexLive(provider.NewCodex(fakeCodexHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: "01900000-0000-7000-8000-000000000001"}, Dir: `C:\work`}}}), func(_ context.Context, _ string, c, s func([]byte), _ func()) (provider.LaunchSpec, error) {
+	live := codexprovider.NewLive(codexprovider.New(fakeCodexHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: "01900000-0000-7000-8000-000000000001"}, Dir: `C:\work`}}}), func(_ context.Context, _ string, c, s func([]byte), _ func()) (provider.LaunchSpec, error) {
 		client, server = c, s
 		return provider.LaunchSpec{Command: "codex", Args: []string{"--remote", "ws://127.0.0.1:1234"}, Env: []string{"FYNE_TEST_TOKEN=synthetic"}, Close: func() { cleanup.Add(1) }}, nil
 	}, nil)
@@ -267,7 +268,7 @@ func TestCodexOwnedShutdownPersistsBeforeRuntimeCancellationAndRestores(t *testi
 func TestCodexPTYFailureReleasesPreparedTransport(t *testing.T) {
 	a, _, _, _ := testApp(t)
 	var cleanup atomic.Int32
-	live := provider.NewCodexLive(provider.NewCodex(nil), func(context.Context, string, func([]byte), func([]byte), func()) (provider.LaunchSpec, error) {
+	live := codexprovider.NewLive(codexprovider.New(nil), func(context.Context, string, func([]byte), func([]byte), func()) (provider.LaunchSpec, error) {
 		return provider.LaunchSpec{Command: "codex", Close: func() { cleanup.Add(1) }}, nil
 	}, nil)
 	a.providers = provider.NewRegistry()

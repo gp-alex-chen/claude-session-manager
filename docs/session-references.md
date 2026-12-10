@@ -43,8 +43,8 @@ TheOne 在用户会话的 `thread/start.dynamicTools` 中注册固定命名空�
 回归测试使用临时 CODEX_HOME、合成凭据与本地 Responses 服务，不读取真实用户会话，也不调用外部模型：
 
 ```powershell
-go test ./internal/provider ./internal/app ./internal/state
-go test -tags integration ./internal/provider -run 'TestCodexReferenceNativeDeliveryIntegration|TestCodexNativeTools|TestNativeToolSends|TestCodexShared' -count=1 -timeout=120s
+go test ./internal/provider/... ./internal/app ./internal/state
+go test -tags integration ./internal/provider/... -run 'TestCodexReferenceNativeDeliveryIntegration|TestCodexNativeTools|TestNativeToolSends|TestCodexShared' -count=1 -timeout=120s
 ```
 
 验证范围包括原生工具实际调用、读取结果、双终端消息显示、目标草稿保留、新旧会话兼容、工具 catalog 持久化、引用撤权、临时标题任务、项目目录、审批隔离与共享服务恢复。正式构建不启用应用调试日志。

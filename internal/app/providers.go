@@ -10,6 +10,7 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
+	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -42,7 +43,7 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 	})
 	if withCodex {
 		lookup := func(name string) (string, error) { return a.lookPath(name) }
-		codex := provider.NewSharedCodexLive(lookup, a.signalProviderUpdate, a.store)
+		codex := codexprovider.NewSharedLive(lookup, a.signalProviderUpdate, a.store)
 		codex.SetHistoryChanged(func() { a.signalHistoryChanged(provider.Codex) })
 		_ = r.Register(codex)
 		userSettings := ""

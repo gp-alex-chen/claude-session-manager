@@ -34,7 +34,7 @@ type SessionRef struct {
 // Legacy Claude keys stay unchanged. ':' is not valid in a Claude raw ID,
 // so namespaced keys cannot collide with existing application state.
 func EncodeKey(ref SessionRef) (string, error) {
-	if err := validateRef(ref); err != nil {
+	if err := ValidateRef(ref); err != nil {
 		return "", err
 	}
 	if ref.Provider == Claude {
@@ -52,7 +52,7 @@ func DecodeKey(key string) (SessionRef, error) {
 		}
 		ref = SessionRef{ID(p), raw}
 	}
-	if err := validateRef(ref); err != nil {
+	if err := ValidateRef(ref); err != nil {
 		return ref, err
 	}
 	canonical, err := EncodeKey(ref)
@@ -69,7 +69,8 @@ func ValidUUID(id string) bool { return uuidPattern.MatchString(id) }
 
 var providerPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-func validateRef(ref SessionRef) error {
+// ValidateRef validates a provider-local reference without changing its identity.
+func ValidateRef(ref SessionRef) error {
 	switch ref.Provider {
 	case Claude:
 		return session.ValidateID(ref.ID)
@@ -120,8 +121,6 @@ type LaunchSpec struct {
 	Identity   *SessionRef
 	Env        []string
 	Close      func()
-	rpc        *codexRelay
-	shared     *sharedCodexInstance
 }
 
 type AgentProvider interface {
@@ -166,7 +165,7 @@ func (r *Registry) Rename(ctx context.Context, ref SessionRef, name string) erro
 	if err != nil {
 		return err
 	}
-	if err := validateRef(ref); err != nil {
+	if err := ValidateRef(ref); err != nil {
 		return err
 	}
 	p, err := r.Lookup(ref.Provider)
