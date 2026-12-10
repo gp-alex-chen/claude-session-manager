@@ -99,6 +99,7 @@ func (a *App) applyDownloadedUpdate(downloaded string, apply func(string, bool) 
 	defer a.completeStop(generation, done, true)
 	a.cancelAgentLaunches(generation)
 	refs := a.antigravityRestoreReferences()
+	confirmedClaude := a.prepareIdentityExit(context.Background(), generation)
 	a.launch.mu.Lock()
 	defer a.launch.mu.Unlock()
 	a.lifecycle.mu.Lock()
@@ -107,7 +108,7 @@ func (a *App) applyDownloadedUpdate(downloaded string, apply func(string, bool) 
 	if !current {
 		return fmt.Errorf("应用生命周期已变化，更新已取消")
 	}
-	if err := a.finishTerminals(refs, generation, true); err != nil {
+	if err := a.finishTerminals(refs, generation, true, confirmedClaude); err != nil {
 		return fmt.Errorf("无法保存会话恢复清单，已取消更新: %w", err)
 	}
 	a.closeProviderServices()
@@ -178,7 +179,7 @@ func filterCodexExitBindings(refs map[string]string) map[string]string {
 	return bindings
 }
 
-func (a *App) finishTerminals(refs map[string]string, generation uint64, updating bool) error {
+func (a *App) finishTerminals(refs map[string]string, generation uint64, updating bool, confirmedClaude ...[]claudeReviewIdentity) error {
 	if a.terms == nil {
 		return nil
 	}
@@ -201,18 +202,38 @@ func (a *App) finishTerminals(refs map[string]string, generation uint64, updatin
 	if !updating {
 		return a.terms.CloseAllWithOptions(options)
 	}
-	ctx := a.runtimeContext()
+	captureState := a.identities.state(generation)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
 	options.CaptureExtra = func() (map[string]string, func(bool)) {
+		bindings := map[string]string{}
+		if len(confirmedClaude) > 0 {
+			bindings = a.claudeExitBindings(confirmedClaude[0])
+		}
 		p, _ := a.providers.Lookup(provider.Codex)
 		source, ok := p.(codexUpdateReferencesSource)
 		if !ok {
-			return nil, nil
+			return bindings, nil
 		}
-		bindings, finish, err := source.CaptureUpdateReferences(ctx)
+		codexBindings, finish, err := source.CaptureUpdateReferences(ctx)
 		if err != nil {
+			if captureState.generation == generation {
+				captureState.mu.Lock()
+				captureState.retryNative = true
+				captureState.mu.Unlock()
+			}
 			a.log("更新前确认 Codex 原生会话失败: " + err.Error())
 		}
-		return filterCodexExitBindings(bindings), finish
+		for token, key := range filterCodexExitBindings(codexBindings) {
+			if key != "" && strings.HasPrefix(token, "new-codex-review-") {
+				if err := a.store.BindReviewRuntime(token, key); err != nil {
+					a.log("保存审核关联失败: " + err.Error())
+					continue
+				}
+			}
+			bindings[token] = key
+		}
+		return bindings, finish
 	}
 	return a.terms.CloseAllWithOptions(options)
 }

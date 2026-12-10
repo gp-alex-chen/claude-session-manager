@@ -33,6 +33,8 @@ type Live struct {
 	catalogMu         sync.Mutex
 	referenceMu       sync.Mutex
 	shared            *sharedCodexOwner
+	restorationMu     sync.Mutex
+	restorationQuery  *restorationHistoryQuery
 }
 
 // NewLive accepts a launch-only factory for injected terminal transports.
@@ -198,38 +200,48 @@ func (p *Live) CaptureUpdateReferences(ctx context.Context) (map[string]string, 
 }
 
 func (p *Live) RestorableSessions(ctx context.Context, force bool) ([]string, error) {
-	p.mu.Lock()
-	records := make([]*codexObservation, 0, len(p.records))
-	for _, o := range p.records {
-		records = append(records, o)
+	type candidate struct {
+		observation *codexObservation
+		id          string
+		revision    uint64
 	}
-	p.mu.Unlock()
+	p.mu.Lock()
+	records := make([]candidate, 0, len(p.records))
 	needsHistory := false
-	for _, o := range records {
+	for _, o := range p.records {
 		o.mu.Lock()
-		needsHistory = needsHistory || (o.active && o.id != "" && !o.saved)
+		if o.active && o.id != "" {
+			records = append(records, candidate{o, o.id, o.restorationRevision})
+			needsHistory = needsHistory || !o.saved
+		}
 		o.mu.Unlock()
 	}
+	p.mu.Unlock()
 	var history []provider.Session
 	var err error
 	if needsHistory {
 		if force {
 			p.invalidateHistory()
 		}
-		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		history, err = p.ListSessions(ctx)
+		history, err = p.readRestorationHistory(ctx, force)
+	}
+
+	if ctx.Err() != nil {
+		err = ctx.Err()
+		history = nil
 	}
 	ids := map[string]bool{}
-	for _, s := range history {
-		if s.Ref.Provider == provider.Codex {
-			ids[s.Ref.ID] = true
+	for _, row := range history {
+		if row.Ref.Provider == provider.Codex {
+			ids[row.Ref.ID] = true
 		}
 	}
 	out := []string{}
-	for _, o := range records {
+	p.mu.Lock()
+	for _, candidate := range records {
+		o := candidate.observation
 		o.mu.Lock()
-		if o.active && o.id != "" {
+		if p.records[o.token] == o && o.active && o.id == candidate.id && o.restorationRevision == candidate.revision {
 			if err == nil && ids[o.id] {
 				o.saved = true
 			}
@@ -239,7 +251,45 @@ func (p *Live) RestorableSessions(ctx context.Context, force bool) ([]string, er
 		}
 		o.mu.Unlock()
 	}
+	p.mu.Unlock()
+	if ctx.Err() != nil {
+		return out, ctx.Err()
+	}
 	return out, errors.Join(err, p.persistNativeCatalogs(out))
+}
+
+func (p *Live) RestorationIdentities() []provider.RestorationIdentity {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]provider.RestorationIdentity, 0, len(p.records))
+	for _, o := range p.records {
+		o.mu.Lock()
+		if o.active && o.id != "" {
+			out = append(out, provider.RestorationIdentity{RuntimeToken: o.token, SessionID: o.id, Sequence: o.sequence, Revision: o.restorationRevision})
+		}
+		o.mu.Unlock()
+	}
+	return out
+}
+
+// Manager takes its lifecycle lock before this guard takes referenceMu.
+// The returned release keeps a verified revision stable through persistence.
+func (p *Live) GuardRestorationIdentity(identity provider.RestorationIdentity) (func(), bool) {
+	p.referenceMu.Lock()
+	p.mu.Lock()
+	o := p.records[identity.RuntimeToken]
+	valid := false
+	if o != nil {
+		o.mu.Lock()
+		valid = o.active && o.sequence == identity.Sequence && o.restorationRevision == identity.Revision && o.id == identity.SessionID
+		o.mu.Unlock()
+	}
+	p.mu.Unlock()
+	if !valid {
+		p.referenceMu.Unlock()
+		return nil, false
+	}
+	return p.referenceMu.Unlock, true
 }
 
 func (p *Live) Status(context.Context) ([]agent.AgentInfo, error) {
@@ -314,6 +364,7 @@ type codexObservation struct {
 	nativeTurns                                                      map[string]nativeTurnReservation
 	internalSend                                                     bool
 	referenceEpoch                                                   uint64
+	restorationRevision                                              uint64
 	nativeTools                                                      bool
 	turnRevision                                                     uint64
 	generation                                                       uint64
@@ -386,6 +437,7 @@ func (o *codexObservation) client(data []byte) {
 		}
 		o.identitySequence++
 		o.referenceEpoch++
+		o.restorationRevision++
 		o.references = nil
 		o.nativeTools = false
 		o.pending[string(m.ID)] = codexIdentityRequest{params.ThreadID, o.identitySequence, hasNativeReferenceTools(m.Params)}
@@ -433,6 +485,7 @@ func (o *codexObservation) server(data []byte) {
 		}
 		if json.Unmarshal(m.Result, &result) == nil && !result.Thread.Ephemeral && request.sequence >= o.appliedIdentitySequence && provider.ValidateRef(provider.SessionRef{Provider: provider.Codex, ID: result.Thread.ID}) == nil && result.Thread.ParentThreadID == nil && (expected == "" || expected == result.Thread.ID) {
 			o.appliedIdentitySequence = request.sequence
+			o.restorationRevision++
 			if o.id != result.Thread.ID {
 				o.references = nil
 				o.nativeTurns = nil
@@ -655,4 +708,61 @@ func (o *codexObservation) finished() {
 	o.references = nil
 	o.mu.Unlock()
 	o.owner.notify()
+}
+
+// Snapshot is the explicit in-memory status projection.
+func (p *Live) Snapshot(ctx context.Context) ([]agent.AgentInfo, error) { return p.Status(ctx) }
+
+// A cancelled adapter source may ignore its context. Keep one owner until it
+// really returns; later callers wait without adding blocked history goroutines.
+type restorationHistoryQuery struct {
+	done    chan struct{}
+	list    []provider.Session
+	err     error
+	aborted bool
+}
+
+func (p *Live) readRestorationHistory(ctx context.Context, force bool) ([]provider.Session, error) {
+	ctx, cancelWait := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelWait()
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		p.restorationMu.Lock()
+		run := p.restorationQuery
+		owned := run == nil
+		if run == nil {
+			query, cancel := context.WithTimeout(ctx, 3*time.Second)
+			run = &restorationHistoryQuery{done: make(chan struct{})}
+			p.restorationQuery = run
+			if force {
+				p.invalidateHistory()
+			}
+			go func() {
+				run.list, run.err = p.ListSessions(query)
+				run.aborted = query.Err() != nil
+				if run.aborted {
+					p.invalidateHistory()
+				}
+				cancel()
+				close(run.done)
+			}()
+		}
+		p.restorationMu.Unlock()
+		select {
+		case <-run.done:
+			p.restorationMu.Lock()
+			if p.restorationQuery == run {
+				p.restorationQuery = nil
+			}
+			p.restorationMu.Unlock()
+			if !owned || run.aborted {
+				continue
+			}
+			return run.list, run.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }

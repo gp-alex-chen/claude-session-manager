@@ -42,6 +42,7 @@ func (h *historyNotifier) claudeObserver() func([]agent.AgentInfo) {
 
 func (a *App) signalHistoryChanged(id provider.ID) {
 	a.history.signalHistory(id)
+	a.identities.signal()
 }
 
 func (h *historyNotifier) signalHistory(id provider.ID) {

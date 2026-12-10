@@ -57,6 +57,7 @@ func TestAntigravityStartsWithStalePathReportsStatusAndDoesNotPersistUnverifiedI
 	if err := antigravity.WriteSnapshot(strings.NewReader(`{"agent_state":"working","conversation_title":"Synthetic title","conversation_id":"12345678-abcd-ef01-2345-6789abcdef01"}`), snapshot); err != nil {
 		t.Fatal(err)
 	}
+	_, _ = p.Status(context.Background())
 	list := a.GetAgents()
 	if len(list) != 1 || list[0].RuntimeToken != token || list[0].State != "working" || list[0].Name != "Synthetic title" || list[0].Restorable {
 		t.Fatalf("status not delivered: %#v", list)
@@ -153,6 +154,8 @@ func TestAntigravityKnownHistoryShutdownPersistStartupAndManualReopen(t *testing
 	if err := antigravity.WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`","conversation_title":"Durable native title","agent_state":"idle"}`), snapshot); err != nil {
 		t.Fatal(err)
 	}
+	source, _ := a.providers.Lookup(provider.Antigravity)
+	_, _ = source.(provider.StatusSource).Status(context.Background())
 	if list := a.GetAgents(); len(list) != 1 || list[0].State != "idle" || list[0].Restorable {
 		t.Fatal("known native identity not observed safely", list)
 	}
@@ -216,6 +219,8 @@ func TestAntigravityRuntimeRenameRequiresConfirmedIdentity(t *testing.T) {
 		if err := antigravity.WriteSnapshot(strings.NewReader(content), snapshot); err != nil {
 			t.Fatal(err)
 		}
+		source, _ := a.providers.Lookup(provider.Antigravity)
+		_, _ = source.(provider.StatusSource).Status(context.Background())
 		a.GetAgents()
 	}
 	id := "01900000-0000-7000-8000-000000000001"

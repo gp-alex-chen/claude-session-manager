@@ -81,8 +81,17 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 		return a.startAntigravityPTYWithReview(token, ref, dir, nil, nil, review)
 	}
 	runtimeCtx := a.runtimeContext()
+	var earlyIdentity *identityReconcileState
 	a.launch.mu.Lock()
-	defer a.launch.mu.Unlock()
+	defer func() {
+		a.launch.mu.Unlock()
+		// A native identity already observed during PTY startup gets the same
+		// initial confirmation opportunity as before. Neither other launches
+		// nor the state projection wait behind its external history query.
+		if earlyIdentity != nil {
+			a.reconcileIdentities(runtimeCtx, earlyIdentity, false)
+		}
+	}()
 	_, _, closed := a.lifecycle.launchSnapshot()
 	if closed {
 		return errors.New("应用已关闭，无法启动终端")
@@ -107,72 +116,27 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 	if err != nil && spec.Close != nil {
 		spec.Close()
 	}
-	if err == nil && id == provider.Codex {
-		// A fast native reply can arrive before Manager registers the PTY.
-		a.codexStatusLocked(a.runtimeContext(), false)
-		a.signalProviderUpdate()
+	if err == nil {
+		if review != nil && id == provider.Claude {
+			a.trackClaudeReview(review.record)
+		}
+		// A native reply can precede Manager's PTY registration. Always kick after
+		// successful registration too; the reconciliation itself runs outside this lock.
+		if id == provider.Codex {
+			s := a.identityState()
+			a.signalProviderUpdate()
+			source, _ := a.codexIdentitySources()
+			if source != nil && a.terms.IsRunning(token) {
+				for _, identity := range source.RestorationIdentities() {
+					if identity.RuntimeToken == token {
+						earlyIdentity = s
+						break
+					}
+				}
+			}
+		}
 	}
 	return err
-}
-
-// The launch lock orders status snapshots with starts and shutdown. Do not
-// call this from a transport observer: PTY startup also owns Manager's lock.
-func (a *App) codexStatusLocked(ctx context.Context, force bool) []agent.AgentInfo {
-	a.confirmClaudeReviewsLocked()
-	confirmed := map[string]bool{}
-	if p, err := a.providers.Lookup(provider.Codex); err == nil {
-		if source, ok := p.(provider.RestorableSource); ok {
-			ids, err := source.RestorableSessions(ctx, force)
-			if err != nil {
-				a.log("确认 Codex 原生会话保存失败: " + err.Error())
-			}
-			for _, id := range ids {
-				confirmed["codex:"+id] = true
-			}
-		}
-	}
-	list, warnings := a.providers.StatusExcept(ctx, provider.Claude)
-	for _, warning := range warnings {
-		a.log(warning.Error())
-	}
-	for i := range list {
-		info := &list[i]
-		if info.Provider != string(provider.Codex) || info.RuntimeToken == "" || a.terms == nil || !a.terms.IsRunning(info.RuntimeToken) {
-			continue
-		}
-		// Both binding and suppression require a genuine Codex runtime and
-		// canonical target. A misclassified status must not suppress another
-		// provider's saved identity or write a review association.
-		if !isCodexRuntimeToken(info.RuntimeToken) || !isCodexSessionKey(info.SessionID) {
-			info.Restorable = false
-			continue
-		}
-		if !confirmed[info.SessionID] {
-			if err := a.terms.UnbindIdentity(info.RuntimeToken); err != nil {
-				a.log("保存 Codex 待确认状态失败: " + err.Error())
-			}
-			continue
-		}
-		if strings.HasPrefix(info.RuntimeToken, "new-codex-review-") {
-			if err := a.store.BindReviewRuntime(info.RuntimeToken, info.SessionID); err != nil {
-				a.log("保存审核关联失败: " + err.Error())
-				continue
-			}
-		}
-		wasBound := a.terms.IsSession(info.RuntimeToken, info.SessionID)
-		if err := a.terms.BindIdentity(info.RuntimeToken, info.SessionID, true); err != nil {
-			if !a.terms.IsSession(info.RuntimeToken, info.SessionID) {
-				_ = a.terms.UnbindIdentity(info.RuntimeToken)
-			}
-			a.log("绑定 Codex 原生会话失败: " + err.Error())
-			continue
-		}
-		info.Restorable = true
-		if !wasBound {
-			a.signalHistoryChanged(provider.Codex)
-		}
-	}
-	return list
 }
 
 func isCodexSessionKey(key string) bool {
@@ -213,6 +177,7 @@ func (a *App) closeProviderServices() {
 
 func (a *App) signalProviderUpdate() {
 	a.history.signalStatus()
+	a.identities.signal()
 }
 
 func (h *historyNotifier) signalStatus() {
@@ -236,35 +201,32 @@ func (a *App) watchProviderUpdates(ctx context.Context) {
 }
 
 func (a *App) emitAgentUpdate(ctx context.Context) {
-	// Only the update worker takes this lock; watcher callbacks merely queue.
-	// Recheck lifecycle after waiting so an old worker cannot emit after exit.
-	a.launch.mu.Lock()
 	a.lifecycle.mu.Lock()
-	current := a.lifecycle.ctx == ctx && ctx.Err() == nil
+	current := a.lifecycle.ctx == ctx && !a.lifecycle.stopping && ctx.Err() == nil
 	watcher := a.lifecycle.watcher
 	a.lifecycle.mu.Unlock()
-	var list, others []agent.AgentInfo
+	if !current || watcher == nil {
+		return
+	}
+	list := a.statusSnapshot(ctx)
 	var antigravityQuotaRevision uint64
-	if current && watcher != nil {
-		list = watcher.Snapshot()
-		others = a.codexStatusLocked(ctx, false)
-		list = append(list, others...)
-		p, _ := a.providers.Lookup(provider.Antigravity)
-		if source, ok := p.(interface{ QuotaRevision() uint64 }); ok {
-			antigravityQuotaRevision = source.QuotaRevision()
+	p, _ := a.providers.Lookup(provider.Antigravity)
+	if source, ok := p.(interface{ QuotaRevision() uint64 }); ok {
+		antigravityQuotaRevision = source.QuotaRevision()
+	}
+	if !a.lifecycle.runningContext(ctx) {
+		return
+	}
+	codex := make([]agent.AgentInfo, 0, len(list))
+	for _, info := range list {
+		if info.Provider == string(provider.Codex) {
+			codex = append(codex, info)
 		}
 	}
-	a.launch.mu.Unlock()
-	if current && watcher != nil {
-		// Only Codex has a verified completion event. Other native providers
-		// still update UI/approval attention, without inheriting its source.
-		codex := make([]agent.AgentInfo, 0, len(others))
-		for _, info := range others {
-			if info.Provider == string(provider.Codex) {
-				codex = append(codex, info)
-			}
-		}
-		a.observeNotificationSource(ctx, "codex", codex)
+	a.observeNotificationSource(ctx, "codex", codex)
+	if a.emitAgentsFn != nil {
+		a.emitAgentsFn(ctx, list, antigravityQuotaRevision)
+	} else {
 		runtime.EventsEmit(ctx, "agents:update", list, antigravityQuotaRevision)
 	}
 }
@@ -281,19 +243,4 @@ func (a *App) ListAgentProviders() []provider.Descriptor {
 	return descriptors
 }
 
-func (a *App) GetAgents() []agent.AgentInfo {
-	list, warnings := a.providers.StatusOnly(a.runtimeContext(), provider.Claude)
-	for _, warning := range warnings {
-		a.log(warning.Error())
-	}
-	a.launch.mu.Lock()
-	others := a.codexStatusLocked(a.runtimeContext(), false)
-	a.launch.mu.Unlock()
-	out := []agent.AgentInfo{}
-	for _, info := range list {
-		if info.Provider == string(provider.Claude) {
-			out = append(out, info)
-		}
-	}
-	return append(out, others...)
-}
+func (a *App) GetAgents() []agent.AgentInfo { return a.statusSnapshot(a.runtimeContext()) }

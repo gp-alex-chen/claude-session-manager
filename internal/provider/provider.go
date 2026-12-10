@@ -137,6 +137,25 @@ type StatusSource interface {
 	Status(context.Context) ([]agent.AgentInfo, error)
 }
 
+// StatusSnapshotSource provides an in-memory projection. An active Status API
+// may refresh external state separately; projection callers prefer Snapshot.
+type StatusSnapshotSource interface {
+	Snapshot(context.Context) ([]agent.AgentInfo, error)
+}
+
+// RestorationIdentity is an immutable observation/revision proof, not an
+// authority to restore. A provider revalidates it under its identity lock.
+type RestorationIdentity struct {
+	RuntimeToken string
+	SessionID    string
+	Sequence     uint64
+	Revision     uint64
+}
+type RestorationIdentitySource interface {
+	RestorationIdentities() []RestorationIdentity
+	GuardRestorationIdentity(RestorationIdentity) (func(), bool)
+}
+
 // RestorableSource confirms native persistence separately from ID allocation.
 // Returned IDs are provider-local; force bypasses a cached negative result.
 type RestorableSource interface {
@@ -340,29 +359,43 @@ func (r *Registry) querySessions(ctx context.Context, ids []ID, fresh bool) ([]S
 }
 
 func (r *Registry) Status(ctx context.Context) ([]agent.AgentInfo, []error) {
-	return r.status(ctx, nil)
+	return r.status(ctx, nil, false)
 }
 
 func (r *Registry) StatusOnly(ctx context.Context, id ID) ([]agent.AgentInfo, []error) {
-	return r.status(ctx, func(candidate ID) bool { return candidate == id })
+	return r.status(ctx, func(candidate ID) bool { return candidate == id }, false)
 }
 
 func (r *Registry) StatusExcept(ctx context.Context, excluded ID) ([]agent.AgentInfo, []error) {
-	return r.status(ctx, func(candidate ID) bool { return candidate != excluded })
+	return r.status(ctx, func(candidate ID) bool { return candidate != excluded }, false)
 }
 
-func (r *Registry) status(ctx context.Context, include func(ID) bool) ([]agent.AgentInfo, []error) {
+func (r *Registry) StatusSnapshots(ctx context.Context) ([]agent.AgentInfo, []error) {
+	return r.status(ctx, nil, true)
+}
+
+func (r *Registry) status(ctx context.Context, include func(ID) bool, snapshot bool) ([]agent.AgentInfo, []error) {
 	var out []agent.AgentInfo
 	var warnings []error
 	for _, p := range r.providers {
 		if include != nil && !include(p.Descriptor().ID) {
 			continue
 		}
-		s, ok := p.(StatusSource)
-		if !ok {
-			continue
+		var list []agent.AgentInfo
+		var err error
+		if snapshot {
+			memory, ok := p.(StatusSnapshotSource)
+			if !ok {
+				continue
+			}
+			list, err = memory.Snapshot(ctx)
+		} else {
+			source, ok := p.(StatusSource)
+			if !ok {
+				continue
+			}
+			list, err = source.Status(ctx)
 		}
-		list, err := s.Status(ctx)
 		if err != nil {
 			warnings = append(warnings, err)
 			continue

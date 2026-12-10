@@ -600,3 +600,76 @@ func TestDecodeInputRejectsInvalidBase64(t *testing.T) {
 		t.Fatal("expected invalid input error")
 	}
 }
+
+func TestIdentityTicketRejectsReplacementAndIgnoresInputRevision(t *testing.T) {
+	m := NewManagerWithStart(Callbacks{}, nil, func(string, string, int, int, []string) (Pty, error) { return &fakePty{read: make(chan struct{})}, nil })
+	defer m.CloseAll()
+	if err := m.StartUnboundWithOptions("runtime", "fixture", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := m.CaptureIdentity("runtime")
+	m.Write("runtime", []byte("manual typing must not invalidate identity proof"))
+	if !m.IdentityCurrent(old) {
+		t.Fatal("input edits invalidated the terminal identity ticket")
+	}
+	if err := m.StartUnboundWithOptions("runtime", "replacement", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	guarded := false
+	applied, err := m.ChangeIdentity(old, "old-identity", true, func() (func(), bool) { guarded = true; return nil, true })
+	if applied || err != nil || guarded {
+		t.Fatal("replacement accepted the old ticket", applied, err, guarded)
+	}
+	current, _ := m.CaptureIdentity("runtime")
+	if current == old {
+		t.Fatal("replacement reused identity ticket")
+	}
+	if applied, err = m.ChangeIdentity(current, "current-identity", true, nil); !applied || err != nil || !m.IdentityBound(current, "current-identity") {
+		t.Fatal(applied, err)
+	}
+}
+
+func TestConditionalIdentityBindingSuppressesConflictsAndRetainsDirtyTarget(t *testing.T) {
+	var fail atomic.Bool
+	diskFailure := errors.New("synthetic persist failure")
+	m := NewManagerWithStart(Callbacks{}, func([]string) error {
+		if fail.Load() {
+			return diskFailure
+		}
+		return nil
+	}, func(string, string, int, int, []string) (Pty, error) { return &fakePty{read: make(chan struct{})}, nil })
+	defer m.CloseAll()
+	if err := m.Start("runtime", "fixture", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartUnboundWithOptions("other", "fixture", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	ticket, _ := m.CaptureIdentity("runtime")
+	if !m.IsSession("runtime", "runtime") || m.IdentityBound(ticket, "runtime") {
+		t.Fatal("implicit token fallback became confirmation")
+	}
+	if _, err := m.ChangeIdentity(ticket, "old-identity", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.BindIdentity("other", "claimed-identity", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ChangeIdentity(ticket, "claimed-identity", true, nil); err == nil {
+		t.Fatal("duplicate identity accepted")
+	}
+	if m.IsSession("runtime", "old-identity") || !reflect.DeepEqual(m.OpenIDs(), []string{"claimed-identity"}) {
+		t.Fatal("conflict kept old restore authority", m.OpenIDs())
+	}
+	fail.Store(true)
+	if _, err := m.ChangeIdentity(ticket, "desired-identity", true, nil); !errors.Is(err, diskFailure) {
+		t.Fatal(err)
+	}
+	if !m.IsSession("runtime", "desired-identity") || m.IdentityBound(ticket, "desired-identity") {
+		t.Fatal("failed persist lost its desired retry or claimed success")
+	}
+	fail.Store(false)
+	if _, err := m.ChangeIdentity(ticket, "desired-identity", true, nil); err != nil || !m.IdentityBound(ticket, "desired-identity") {
+		t.Fatal("retry failed", err)
+	}
+}

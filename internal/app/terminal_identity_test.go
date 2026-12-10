@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
@@ -15,6 +16,7 @@ type identityStatusFixture struct {
 	*codexprovider.Adapter
 	row       agent.AgentInfo
 	confirmed bool
+	queries   int
 }
 
 func (p *identityStatusFixture) Status(context.Context) ([]agent.AgentInfo, error) {
@@ -22,6 +24,7 @@ func (p *identityStatusFixture) Status(context.Context) ([]agent.AgentInfo, erro
 }
 
 func (p *identityStatusFixture) RestorableSessions(context.Context, bool) ([]string, error) {
+	p.queries++
 	if p.confirmed {
 		return []string{p.row.SessionID}, nil
 	}
@@ -54,12 +57,13 @@ func TestCodexStatusCannotMutateMisclassifiedRuntime(t *testing.T) {
 				if err := a.terms.Start(token, "fixture", root); err != nil {
 					t.Fatal(err)
 				}
-				rows := a.codexStatusLocked(context.Background(), true)
+				a.reconcileRestorableIdentities(context.Background(), true)
+				rows := a.GetAgents()
 				ids, err := store.LoadOpen()
 				if err != nil || !reflect.DeepEqual(ids, []string{token}) || !a.terms.IsSession(token, token) {
 					t.Fatalf("misclassified status changed an unrelated runtime: %v, %v", ids, err)
 				}
-				if len(rows) != 1 || rows[0].Restorable {
+				if len(rows) != 1 || rows[0].Restorable || p.queries != 0 {
 					t.Fatal("invalid runtime acquired restore authority", rows)
 				}
 			})
@@ -203,4 +207,15 @@ func TestAdoptionAndClaudeConfirmationRejectInvalidRuntimeTokens(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, []string{"ordinary-runtime"}) {
 		t.Fatal("invalid binding changed persistence", got, err)
 	}
+}
+
+func (p *identityStatusFixture) Snapshot(ctx context.Context) ([]agent.AgentInfo, error) {
+	return p.Status(ctx)
+}
+
+func (p *identityStatusFixture) RestorationIdentities() []provider.RestorationIdentity {
+	return []provider.RestorationIdentity{{RuntimeToken: p.row.RuntimeToken, SessionID: p.row.SessionID, Sequence: 1, Revision: 1}}
+}
+func (p *identityStatusFixture) GuardRestorationIdentity(provider.RestorationIdentity) (func(), bool) {
+	return nil, true
 }

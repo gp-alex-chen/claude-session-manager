@@ -49,3 +49,7 @@ func TestGetAgentsReadsEachProviderOnceAndPreservesNativeWarnings(t *testing.T) 
 		t.Fatal("native error must remain visible without stale status", list, *logs)
 	}
 }
+
+func (p *countedStatusProvider) Snapshot(ctx context.Context) ([]agent.AgentInfo, error) {
+	return p.Status(ctx)
+}

@@ -46,10 +46,12 @@ type SessionInfo struct {
 //	adoptions.mu -> lifecycle.mu
 //	notificationMu -> lifecycle.mu
 //	review.deleteMu -> launch.mu
+//	terminal Manager lifecycle -> provider restoration identity guard
 //	review.workflowMu -> dispatch lease -> launch/lifecycle operations
 //
 // Startup intent in restore is guarded by lifecycle.mu; batches by restore.mu.
 // In particular revoke releases lifecycle.mu before taking restore.mu.
+// Identity reconciliation queries run outside launch and Manager locks.
 // Antigravity metadata preparation, review physical close tickets, and
 // notification execution stay outside the global launch locks. Ordinary
 // launch and the final atomic terminate/persist boundary retain their
@@ -62,12 +64,14 @@ type App struct {
 	review              reviewCoordinator
 	fileTasks           fileTaskCoordinator
 	history             historyNotifier
+	identities          identityReconciler
 	renameMu            sync.Mutex
 	notificationMu      sync.Mutex // serializes notification configuration
 	terms               *terminal.Manager
 	store               *state.Store
 	lookPath            func(string) (string, error)
 	debugLog            func(string)
+	emitAgentsFn        func(context.Context, []agent.AgentInfo, uint64)
 	chooseDirFn         func(context.Context, runtime.OpenDialogOptions) (string, error)
 	usageScanner        *usage.Scanner
 	providers           *provider.Registry
@@ -150,6 +154,7 @@ func (a *App) startup(ctx context.Context) {
 	a.notificationProgram = nil
 	a.lifecycle.id++
 	lifecycleID := a.lifecycle.id
+	identityState := a.identities.reset(lifecycleID)
 	a.lifecycle.ctx = ctx
 	a.lifecycle.stopping = false
 	_, startupRefsErr := a.captureStartupRestoreReferencesLocked()
@@ -199,6 +204,9 @@ func (a *App) startup(ctx context.Context) {
 	a.lifecycle.mu.Unlock()
 	a.notificationMu.Unlock()
 	if current {
+		a.initializeReviewIdentities(identityState)
+		go a.runIdentityReconciler(ctx, identityState)
+		a.identities.signal()
 		a.recoverReviewFeedback()
 		if a.reviewFeedbackCurrent(ctx) {
 			go a.runReviewFeedback(ctx)
@@ -240,7 +248,16 @@ func (a *App) shutdown(context.Context) {
 	}
 	// Capture native identities even when the UI has never queried agents.
 	a.sealProviderRestoration()
-	a.codexStatusLocked(context.Background(), true)
+	identityState := a.identityState()
+	a.launch.mu.Unlock()
+	a.reconcileIdentities(context.Background(), identityState, true)
+	a.launch.mu.Lock()
+	a.lifecycle.mu.Lock()
+	current = a.lifecycle.id == generation && a.lifecycle.stopping
+	a.lifecycle.mu.Unlock()
+	if !current {
+		return
+	}
 	a.lifecycle.mu.Lock()
 	watcher := a.lifecycle.watcher
 	cancel := a.lifecycle.cancel
@@ -516,16 +533,11 @@ func (c *lifecycleCoordinator) runtimeContext() context.Context {
 func (a *App) claudeAgents(context.Context) []agent.AgentInfo {
 	a.lifecycle.mu.Lock()
 	watcher := a.lifecycle.watcher
-	ctx := a.lifecycle.ctx
-	if watcher == nil {
-		watcher = agent.NewWatcher(nil)
-		a.lifecycle.watcher = watcher
-	}
 	a.lifecycle.mu.Unlock()
-	if ctx == nil {
-		ctx = a.runtimeContext()
+	if watcher == nil {
+		return []agent.AgentInfo{}
 	}
-	return watcher.GetContext(ctx)
+	return watcher.Snapshot()
 }
 func (a *App) GetVersion() string { return Version }
 

@@ -57,6 +57,9 @@ func (c *lifecycleCoordinator) claimShutdownStop(log func(string)) (uint64, chan
 
 func (a *App) completeStop(generation uint64, done chan struct{}, reopen bool) {
 	a.lifecycle.completeStop(generation, done, reopen)
+	if reopen {
+		a.identities.signal()
+	}
 }
 
 func (c *lifecycleCoordinator) completeStop(generation uint64, done chan struct{}, reopen bool) {

@@ -2,7 +2,10 @@ package codex
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
@@ -227,5 +230,125 @@ func TestCodexObserverIgnoresChildThreadsAndReplaysUsageBeforeResumeReply(t *tes
 	list, _ := live.Status(context.Background())
 	if list[0].State != "idle" {
 		t.Fatal("child changed parent", list)
+	}
+}
+
+func TestRestorableHistoryCannotConfirmAnIdentityABA(t *testing.T) {
+	first := "01900000-0000-7000-8000-000000000001"
+	second := "01900000-0000-7000-8000-000000000002"
+	entered, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	live := NewLive(New(historyFunc(func(context.Context) ([]provider.Session, error) {
+		if reads.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: first}}}, nil
+	})), nil, nil)
+	observation := live.observe("runtime", "fixture")
+	native := func(request, id string) {
+		observation.client([]byte(`{"id":` + request + `,"method":"thread/start","params":{}}`))
+		observation.server([]byte(`{"id":` + request + `,"result":{"thread":{"id":"` + id + `","status":{"type":"idle"}}}}`))
+	}
+	native("1", first)
+	result := make(chan []string, 1)
+	go func() { ids, _ := live.RestorableSessions(context.Background(), false); result <- ids }()
+	<-entered
+	native("2", second)
+	native("3", first)
+	close(release)
+	if ids := <-result; len(ids) != 0 {
+		t.Fatal("stale history confirmed a different identity revision", ids)
+	}
+	if ids, err := live.RestorableSessions(context.Background(), true); err != nil || len(ids) != 1 || ids[0] != first {
+		t.Fatal("fresh identity proof failed", ids, err)
+	}
+}
+func TestRestorableHistoryKeepsOneCancelledOwnerAndRejectsLateCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		id := "01900000-0000-7000-8000-000000000001"
+		entered, release := make(chan struct{}), make(chan struct{})
+		released := false
+		defer func() {
+			if !released {
+				close(release)
+			}
+		}()
+		var reads atomic.Int32
+		live := NewLive(New(historyFunc(func(context.Context) ([]provider.Session, error) {
+			if reads.Add(1) == 1 {
+				close(entered)
+				<-release
+				return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: id}}}, nil
+			}
+			return nil, nil
+		})), nil, nil)
+		observation := live.observe("runtime", "fixture")
+		observation.client([]byte(`{"id":1,"method":"thread/start","params":{}}`))
+		observation.server([]byte(`{"id":1,"result":{"thread":{"id":"` + id + `","status":{"type":"idle"}}}}`))
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { _, err := live.RestorableSessions(ctx, false); done <- err }()
+		<-entered
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		for range 3 {
+			if ids, err := live.RestorableSessions(context.Background(), true); !errors.Is(err, context.DeadlineExceeded) || len(ids) != 0 {
+				t.Fatal("cancelled source claimed confirmation", ids, err)
+			}
+		}
+		if reads.Load() != 1 {
+			t.Fatal("cancelled source accumulated blocked history queries", reads.Load())
+		}
+		close(release)
+		released = true
+		synctest.Wait()
+		if ids, err := live.RestorableSessions(context.Background(), false); err != nil || len(ids) != 0 || reads.Load() != 2 {
+			t.Fatal("late cancelled history was reused as restore authority", ids, err, reads.Load())
+		}
+	})
+}
+
+func TestRestorableHistoryRejectsABAFromAlreadyQueuedIdentityReplies(t *testing.T) {
+	first := "01900000-0000-7000-8000-000000000001"
+	second := "01900000-0000-7000-8000-000000000002"
+	entered, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	live := NewLive(New(historyFunc(func(context.Context) ([]provider.Session, error) {
+		if reads.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Codex, ID: first}}}, nil
+	})), nil, nil)
+	observation := live.observe("queued-runtime", "fixture")
+	for _, request := range []string{"1", "2", "3"} {
+		observation.client([]byte(`{"id":` + request + `,"method":"thread/start","params":{}}`))
+	}
+	reply := func(request, id string) {
+		observation.server([]byte(`{"id":` + request + `,"result":{"thread":{"id":"` + id + `","status":{"type":"idle"}}}}`))
+	}
+	reply("1", first)
+	proof := live.RestorationIdentities()[0]
+	done := make(chan []string, 1)
+	go func() { ids, _ := live.RestorableSessions(context.Background(), false); done <- ids }()
+	<-entered
+	reply("2", second)
+	reply("3", first)
+	close(release)
+	if ids := <-done; len(ids) != 0 {
+		t.Fatal("queued replies reused the request epoch as applied identity proof", ids)
+	}
+	releaseGuard, valid := live.GuardRestorationIdentity(proof)
+	if releaseGuard != nil {
+		releaseGuard()
+	}
+	if valid {
+		t.Fatal("same-key queued reply ABA accepted the original identity guard")
+	}
+	if ids, err := live.RestorableSessions(context.Background(), true); err != nil || len(ids) != 1 || ids[0] != first {
+		t.Fatal("fresh applied identity could not be confirmed", ids, err)
 	}
 }

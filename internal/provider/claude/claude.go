@@ -112,3 +112,6 @@ func (p *Adapter) Usage(_ context.Context, id, dir string) (usage.Summary, error
 	}
 	return p.GetUsage(id, dir), nil
 }
+
+// Snapshot is the explicit in-memory status projection.
+func (p *Adapter) Snapshot(ctx context.Context) ([]agent.AgentInfo, error) { return p.Status(ctx) }

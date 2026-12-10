@@ -632,3 +632,25 @@ func TestAntigravityExitCatalogBudgetStartsAfterQueuedQuery(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotDoesNotReadStatusFileOrObserveIdentity(t *testing.T) {
+	p := New(Config{})
+	id := "01900000-0000-7000-8000-000000000001"
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	p.runtimes["snapshot-only"] = &antigravityRuntime{snapshotPath: path, info: antigravityAgent("snapshot-only", antigravitySnapshot{})}
+	if err := WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"working","conversation_title":"Fresh file"}`), path); err != nil {
+		t.Fatal(err)
+	}
+	before, err := p.Snapshot(context.Background())
+	if err != nil || len(before) != 1 || before[0].State != "unknown" || before[0].Name != "" {
+		t.Fatal("memory projection read the file", before, err)
+	}
+	refreshed, err := p.Status(context.Background())
+	if err != nil || len(refreshed) != 1 || refreshed[0].State != "working" || refreshed[0].Name != "Fresh file" {
+		t.Fatal("explicit refresh stopped observing the file", refreshed, err)
+	}
+	after, _ := p.Snapshot(context.Background())
+	if len(after) != 1 || after[0] != refreshed[0] {
+		t.Fatal("memory projection missed the committed refresh", after)
+	}
+}

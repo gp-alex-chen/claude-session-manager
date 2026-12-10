@@ -509,6 +509,12 @@ func (p *Adapter) Status(context.Context) ([]agent.AgentInfo, error) {
 	for token, r := range runtimes {
 		p.refresh(token, r)
 	}
+	return p.Snapshot(context.Background())
+}
+
+// Snapshot reads only the latest committed in-memory status. Status remains
+// the explicit active refresh API used by restore and file guards.
+func (p *Adapter) Snapshot(context.Context) ([]agent.AgentInfo, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]agent.AgentInfo, 0, len(p.runtimes))

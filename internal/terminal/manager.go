@@ -317,6 +317,10 @@ func (m *Manager) openIDsWithBindingsLocked(bindings map[string]string) []string
 func (m *Manager) UnbindIdentity(token string) error {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
+	return m.unbindIdentityLocked(token)
+}
+
+func (m *Manager) unbindIdentityLocked(token string) error {
 	m.mu.Lock()
 	r := m.terms[token]
 	if r == nil || r.Closed() {
@@ -354,7 +358,10 @@ func (m *Manager) BindIdentity(token, sessionID string, replace bool) error {
 	}
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
+	return m.bindIdentityLocked(token, sessionID, replace)
+}
 
+func (m *Manager) bindIdentityLocked(token, sessionID string, replace bool) error {
 	m.mu.Lock()
 	r, ok := m.terms[token]
 	if !ok || r == nil || r.Closed() {
@@ -694,4 +701,72 @@ func DecodeInput(b64 string) ([]byte, error) {
 		return nil, errors.New("invalid terminal input")
 	}
 	return raw, nil
+}
+
+// IdentityTicket pins one exact terminal instance, independently of input edits.
+// It contains no provider identity or authorization policy.
+type IdentityTicket struct {
+	manager *Manager
+	token   string
+	runtime *ptyRef
+}
+
+func (m *Manager) CaptureIdentity(token string) (IdentityTicket, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.terms[token]
+	if r == nil || r.Closed() {
+		return IdentityTicket{}, false
+	}
+	return IdentityTicket{manager: m, token: token, runtime: r}, true
+}
+
+func (m *Manager) IdentityCurrent(ticket IdentityTicket) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return ticket.manager == m && ticket.runtime != nil && m.terms[ticket.token] == ticket.runtime && !ticket.runtime.Closed()
+}
+
+// IdentityBound requires an explicit, successfully persisted binding. The
+// canonical runtime-token fallback is not confirmation, nor is a dirty save.
+func (m *Manager) IdentityBound(ticket IdentityTicket, key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, explicit := m.persistIDByToken[ticket.token]
+	return ticket.manager == m && ticket.runtime != nil && m.terms[ticket.token] == ticket.runtime && !ticket.runtime.Closed() && explicit && id == key && !m.persistDirty
+}
+
+// ChangeIdentity orders terminal replacement/close before a provider's narrow
+// identity guard. guard must not reenter Manager; its release runs after the
+// conditional binding and persistence. Empty key explicitly suppresses restore.
+func (m *Manager) ChangeIdentity(ticket IdentityTicket, key string, replace bool, guard func() (func(), bool)) (bool, error) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if !m.IdentityCurrent(ticket) {
+		return false, nil
+	}
+	if guard != nil {
+		release, valid := guard()
+		if release != nil {
+			defer release()
+		}
+		if !valid {
+			return false, nil
+		}
+	}
+	if key == "" {
+		return true, m.unbindIdentityLocked(ticket.token)
+	}
+	err := m.bindIdentityLocked(ticket.token, key, replace)
+	if err != nil {
+		m.mu.Lock()
+		id, explicit := m.persistIDByToken[ticket.token]
+		m.mu.Unlock()
+		// A failed persist keeps its desired binding for retry. A conflict that
+		// never adopted this key must not leave a different old identity restorable.
+		if !explicit || id != key {
+			err = errors.Join(err, m.unbindIdentityLocked(ticket.token))
+		}
+	}
+	return true, err
 }

@@ -162,53 +162,15 @@ func (a *App) prepareReviewCommand(id provider.ID, spec *provider.LaunchSpec, re
 	return provider.ReviewCommandLine(launch)
 }
 
-func (a *App) confirmClaudeReviewsLocked() {
-	doc, err := a.store.Reviews()
-	if err != nil {
-		return
-	}
-	pending := []state.ReviewSession{}
-	for _, rec := range doc.Sessions {
-		if rec.Provider == "claude" && a.terms.IsRunning(rec.RuntimeToken) && !a.terms.IsSession(rec.RuntimeToken, rec.ChildID) {
-			pending = append(pending, rec)
-		}
-	}
-	if len(pending) == 0 {
-		return
-	}
-	p, err := a.providers.Lookup(provider.Claude)
-	if err != nil {
-		return
-	}
-	source, ok := p.(provider.HistoryProvider)
-	if !ok {
-		return
-	}
-	list, err := source.ListSessions(a.runtimeContext())
-	if err != nil {
-		a.log("确认 Claude 审核保存失败: " + err.Error())
-		return
-	}
-	for _, rec := range pending {
-		for _, item := range list {
-			key, _ := provider.EncodeKey(item.Ref)
-			if key == rec.ChildID && strings.EqualFold(filepath.Clean(item.Dir), filepath.Clean(rec.Dir)) {
-				if err = a.bindConfirmedClaudeReview(rec.RuntimeToken); err != nil {
-					a.log("保存 Claude 审核恢复引用失败: " + err.Error())
-				}
-			}
-		}
-	}
-}
-
 // Only the exact native-history/working-directory check above may call
 // this binding. A preallocated review token alone is not restore authority.
 func (a *App) bindConfirmedClaudeReview(token string) error {
-	if strings.Contains(token, ":") || strings.HasPrefix(token, "new-") {
+	if !validClaudeReviewToken(token) {
 		return errors.New("invalid Claude review token")
 	}
-	if err := session.ValidateID(token); err != nil {
-		return err
-	}
 	return a.terms.BindIdentity(token, token, false)
+}
+
+func validClaudeReviewToken(token string) bool {
+	return !strings.Contains(token, ":") && !strings.HasPrefix(token, "new-") && session.ValidateID(token) == nil
 }

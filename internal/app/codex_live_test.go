@@ -176,10 +176,12 @@ func TestCodexBindingWaitsForSuccessfulPersistenceAndCannotReviveAfterKill(t *te
 	client([]byte(`{"id":1,"method":"thread/start","params":{}}`))
 	server([]byte(`{"id":1,"result":{"thread":{"id":"` + id + `","status":{"type":"idle"}}}}`))
 	fail.Store(true)
+	a.reconcileRestorableIdentities(context.Background(), false)
 	if list := a.GetAgents(); len(list) != 1 || list[0].Restorable || len(a.GetOpenSessions()) != 0 {
 		t.Fatal("failed disk write claimed recoverable", list)
 	}
 	fail.Store(false)
+	a.reconcileRestorableIdentities(context.Background(), false)
 	if list := a.GetAgents(); len(list) != 1 || !list[0].Restorable || !reflect.DeepEqual(a.GetOpenSessions(), []string{"codex:" + id}) {
 		t.Fatal("persistence retry failed", list, "memory", a.terms.OpenIDs(), "disk", a.GetOpenSessions(), "logs", *logs)
 	}
