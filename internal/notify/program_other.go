@@ -2,7 +2,11 @@
 
 package notify
 
-import "os/exec"
+import (
+	"os/exec"
 
-func configureProgramProcess(cmd *exec.Cmd) {}
-func runProgramCommand(cmd *exec.Cmd) error { return cmd.Run() }
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
+)
+
+func configureProgramProcess(cmd *exec.Cmd) { winproc.ConfigureHidden(cmd) }
+func runProgramCommand(cmd *exec.Cmd) error { return winproc.RunSuspendedInJob(cmd) }
