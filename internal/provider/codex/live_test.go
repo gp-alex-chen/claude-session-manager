@@ -218,10 +218,22 @@ func TestCodexResumeBindingRejectsWrongThreadAndPreservesTypedRequestID(t *testi
 
 func TestCodexObserverIgnoresChildThreadsAndReplaysUsageBeforeResumeReply(t *testing.T) {
 	live := NewLive(New(nil), nil, nil)
+	var pushed []provider.Event
+	live.SetEventSink(func(e provider.Event) {
+		if e.Kind == provider.EventUsageChanged {
+			pushed = append(pushed, e)
+		}
+	})
 	o := live.observe("new-codex-early", `C:\work`)
 	o.client([]byte(`{"id":1,"method":"thread/resume","params":{"threadId":"` + telemetryID + `"}}`))
 	o.server([]byte(`{"method":"thread/tokenUsage/updated","params":{"threadId":"` + telemetryID + `","tokenUsage":{"total":{"totalTokens":12,"inputTokens":10,"outputTokens":2},"last":{"totalTokens":12,"inputTokens":10,"outputTokens":2}}}}`))
+	if len(pushed) != 0 {
+		t.Fatal("unbound early usage escaped", pushed)
+	}
 	o.server([]byte(`{"id":1,"result":{"thread":{"id":"` + telemetryID + `","status":{"type":"idle"}}}}`))
+	if len(pushed) != 1 || pushed[0].RuntimeToken != o.token || pushed[0].SessionID != telemetryID {
+		t.Fatal("replayed usage was not pushed with confirmed identity", pushed)
+	}
 	summary, _ := live.Usage(context.Background(), "new-codex-early", `C:\work`)
 	if !summary.SessionFound || summary.SessionTotal.TotalTokens() != 12 {
 		t.Fatal(summary)
@@ -366,5 +378,37 @@ func TestCodexTypedSinkKeepsIdentityStatusAndHistoryDistinct(t *testing.T) {
 	live.notifyHistoryChanged()
 	if len(events) != 1 || events[0].Kind != provider.EventHistoryChanged || events[0].Provider != provider.Codex {
 		t.Fatalf("history did not use its domain event: %+v", events)
+	}
+}
+
+func TestCodexUsageTelemetryEmitsOnlyUsageInvalidation(t *testing.T) {
+	var events []provider.Event
+	var legacyStatus int
+	live := NewLive(New(nil), nil, func() { legacyStatus++ })
+	live.SetEventSink(func(e provider.Event) { events = append(events, e) })
+	o := seedTelemetry(t, live, "new-codex-usage-push")
+	events, legacyStatus = nil, 0
+	frame := func(id, usage string) []byte {
+		return []byte(`{"method":"thread/tokenUsage/updated","params":{"threadId":"` + id + `","tokenUsage":` + usage + `}}`)
+	}
+	valid := `{"total":{"totalTokens":12,"inputTokens":10,"outputTokens":2},"last":{"totalTokens":12,"inputTokens":10,"outputTokens":2}}`
+	for _, payload := range []string{valid, `{"total":{"inputTokens":-1},"last":{}}`} {
+		o.server(frame(telemetryID, payload))
+		if len(events) != 1 || events[0] != (provider.Event{Kind: provider.EventUsageChanged, Provider: provider.Codex, RuntimeToken: o.token, SessionID: telemetryID}) || legacyStatus != 0 {
+			t.Fatalf("usage update contaminated status/history: %+v, legacy=%d", events, legacyStatus)
+		}
+		events = nil
+	}
+	o.server(frame("01900000-0000-7000-8000-000000000002", valid))
+	if len(events) != 0 {
+		t.Fatal("unrelated thread invalidated current runtime", events)
+	}
+	o.disconnected()
+	var kinds []provider.EventKind
+	for _, e := range events {
+		kinds = append(kinds, e.Kind)
+	}
+	if len(kinds) != 2 || kinds[0] != provider.EventStatusChanged || kinds[1] != provider.EventUsageChanged {
+		t.Fatal("disconnected usage did not become stale via push", kinds)
 	}
 }

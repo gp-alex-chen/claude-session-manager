@@ -179,6 +179,7 @@ function makeFixture(options = {}) {
         ]),
         refreshToken: (token, options) => calls.routed.push(['usage-token', token, options]),
         removeToken: (token) => calls.routed.push(['usage-remove', token]),
+        observeUsageChanged: (events) => calls.routed.push(['usage-events', events]),
       });
     },
   };
@@ -276,7 +277,7 @@ test('start is idempotent and initializes session/settings once', async () => {
   const first = fixture.app.start();
   const second = fixture.app.start();
   assert.equal(first, second);
-  assert.equal(fixture.runtimeListeners.size, 7);
+  assert.equal(fixture.runtimeListeners.size, 8);
   assert.equal(fixture.windowListeners.size, 1);
   assert.deepEqual(fixture.calls.starts, { agent: 0, terminal: 0, session: 0, settings: 0, usage: 0 });
   await first;
@@ -342,6 +343,18 @@ test('backend history notifications refresh only their reported sources', async 
   assert.deepEqual(fixture.calls.routed.filter(([type]) => type === 'history-refresh'), [['history-refresh', ['codex']]]);
 });
 
+test('independent usage event arrays route once and old lifecycle handlers stay inactive', async () => {
+  const f = makeFixture();await f.app.start();
+  const emit = f.runtimeListeners.get('usage:changed');assert.equal(typeof emit, 'function');
+  const changes = [{provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:one'}];
+  await emit(changes);assert.deepEqual(f.calls.routed.at(-1), ['usage-events', changes]);
+  await emit({provider: 'codex'});assert.equal(f.calls.routed.filter(([name]) => name === 'usage-events').length, 1);
+  f.app.stop();await emit(changes);await f.app.start();await emit(changes);
+  assert.equal(f.calls.routed.filter(([name]) => name === 'usage-events').length, 1);
+  await f.runtimeListeners.get('usage:changed')(changes);
+  assert.equal(f.calls.routed.filter(([name]) => name === 'usage-events').length, 2);f.app.stop();
+});
+
 test('stop is idempotent and uses returned event cancellation functions', async () => {
   const fixture = makeFixture({ cancelEvents: true });
   fixture.app.start();
@@ -360,7 +373,7 @@ test('stop falls back to EventsOff when EventsOn returns no cancel function', ()
   fixture.app.start();
   fixture.app.stop();
   assert.deepEqual(fixture.eventsOff, [
-    'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'quota:changed', 'agents:update',
+    'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'usage:changed', 'quota:changed', 'agents:update',
   ]);
 });
 
@@ -372,7 +385,7 @@ test('stop permits a clean second start and fresh initialization', async () => {
   await ready;
   assert.deepEqual(fixture.calls.starts, { agent: 2, terminal: 0, session: 2, settings: 2, usage: 2 });
   assert.deepEqual(fixture.calls.initializes, { agent: 0, terminal: 0, session: 2, settings: 2, usage: 0 });
-  assert.equal(fixture.runtimeListeners.size, 7);
+  assert.equal(fixture.runtimeListeners.size, 8);
 });
 
 test('initializer failure is contained while the other initializer still runs', async () => {

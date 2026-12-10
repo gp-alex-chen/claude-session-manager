@@ -460,3 +460,137 @@ test('state usage containers are independent', () => {
   assert.equal(second.usageByToken.size, 0);
   assert.equal(second.usageSummary, null);
 });
+
+function codexTerminal(state, token, sessionID, dir = 'dir-codex') {
+  state.agentProviders.set('codex', {hasUsage: true});
+  state.terminals.set(token, {provider: 'codex', dir});
+  if (sessionID) state.newToReal.set(token, sessionID);
+}
+
+test('five-second polling skips Codex push usage and retains non-push polling and manual reads', async () => {
+  const f = makeFixture([], {getVisibleAssignments: () => ['new-codex-one', 'claude-one']});
+  codexTerminal(f.state, 'new-codex-one', 'codex:one');realTerminal(f.state, 'claude-one', 'dir-claude');
+  f.controller.start();await f.controller.refreshVisible();
+  const before = f.calls.length;f.intervals[0].callback();await settle();
+  assert.deepEqual(f.calls.slice(before), [{sessionID: 'claude-one', projectDir: 'dir-claude'}]);
+  await f.controller.refreshToken('new-codex-one', {force: true});assert.equal(f.calls.at(-1).sessionID, 'new-codex-one');
+  f.state.agentProviders.get('codex').usagePush = false;
+  const polling = f.calls.length;f.intervals[0].callback();await settle();
+  assert.equal(f.calls.length, polling + 2, 'explicit non-push capability restores Codex polling');f.controller.stop();
+});
+
+test('targeted usage events refresh only visible provider and runtime or canonical owners', async () => {
+  const response = deferred();const f = makeFixture([response], {getVisibleAssignments: () => ['new-codex-one']});
+  codexTerminal(f.state, 'new-codex-one', 'codex:one');codexTerminal(f.state, 'new-codex-hidden', 'codex:hidden');
+  f.controller.start();
+  await f.controller.observeUsageChanged([{provider: 'claude', runtimeToken: 'new-codex-one'},
+    {provider: 'codex', runtimeToken: 'other', sessionId: 'codex:one'},
+    {provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:old'},
+    {provider: 'codex', runtimeToken: 'new-codex-hidden'}, {provider: 'codex'},
+    {provider: 'codex', runtimeToken: 0, sessionId: 'codex:one'}]);
+  assert.deepEqual(f.calls, []);
+  const reading = f.controller.observeUsageChanged([{provider: 'codex', sessionId: 'codex:one'},
+    {provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:one'}]);
+  assert.deepEqual(f.calls, [{sessionID: 'new-codex-one', projectDir: 'dir-codex'}]);
+  response.resolve({provider: 'codex', session_total: {input_tokens: 3}});await reading;
+  assert.equal(f.state.usageByToken.get('new-codex-one').summary.session_total.input_tokens, 3);
+  await f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one'}]);
+  assert.equal(f.calls.length, 2, 'events bypass a fresh frontend cache');
+  f.state.terminals.get('new-codex-one').exited = true;
+  await f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one'}]);
+  assert.equal(f.calls.length, 2);f.state.terminals.get('new-codex-one').exited = false;
+  f.state.closedTokens.add('codex:one');
+  await f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one'}]);
+  assert.equal(f.calls.length, 2);f.controller.stop();
+});
+
+test('in-flight usage events coalesce into one latest read and suppress superseded responses', async () => {
+  const old = deferred(), latest = deferred();
+  const f = makeFixture([old, latest], {getVisibleAssignments: () => ['new-codex-one']});
+  codexTerminal(f.state, 'new-codex-one', 'codex:one');f.controller.start();
+  const original = f.controller.refreshVisible();
+  const event = [{provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:one'}];
+  const changed = f.controller.observeUsageChanged(event);f.controller.observeUsageChanged(event);f.controller.observeUsageChanged(event);
+  assert.equal(f.calls.length, 1);old.resolve({session_total: {input_tokens: 1}});
+  await settle();await settle();assert.equal(f.calls.length, 2);
+  assert.equal(f.state.usageByToken.get('new-codex-one').summary, null);
+  latest.resolve({session_total: {input_tokens: 9}});await changed;await original;
+  assert.equal(f.calls.length, 2);assert.equal(f.state.usageByToken.get('new-codex-one').summary.session_total.input_tokens, 9);
+  f.controller.stop();
+});
+
+test('Codex canonical identity changes reject old events and late data while retaining the runtime query ID', async () => {
+  const old = deferred(), latest = deferred();
+  const f = makeFixture([old, latest], {getVisibleAssignments: () => ['new-codex-one']});
+  codexTerminal(f.state, 'new-codex-one', 'codex:old');f.controller.start();const original = f.controller.refreshVisible();
+  f.state.runningAgents.set('new-codex-one', {provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:old'});
+  f.state.newToReal.set('new-codex-one', 'codex:new');
+  await f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:old'}]);
+  assert.equal(f.calls.length, 1);
+  const changed = f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:new'}]);
+  assert.deepEqual(f.calls.map(call => call.sessionID), ['new-codex-one', 'new-codex-one']);
+  latest.resolve({session_total: {input_tokens: 8}});await changed;
+  old.resolve({session_total: {input_tokens: 1}});await original;
+  assert.equal(f.state.usageByToken.get('new-codex-one').summary.session_total.input_tokens, 8);f.controller.stop();
+});
+
+test('unconfirmed Codex observation switches invalidate old reads without changing the runtime query', async () => {
+  const old = deferred(), latest = deferred();
+  const f = makeFixture([old, latest], {getVisibleAssignments: () => ['new-codex-one']});
+  codexTerminal(f.state, 'new-codex-one');
+  f.state.pendingNew.push({token: 'new-codex-one', provider: 'codex', dir: 'dir-codex', identityKnown: true});
+  const agent = sessionId => ({provider: 'codex', runtimeToken: 'new-codex-one', sessionId});
+  f.state.runningAgents.set('new-codex-one', agent('codex:old'));f.controller.start();
+  const original = f.controller.refreshVisible();f.state.runningAgents.set('new-codex-one', agent('codex:new'));
+  await f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:old'}]);
+  assert.equal(f.calls.length, 1);
+  const changed = f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:new'}]);
+  latest.resolve({session_total: {input_tokens: 5}});await changed;old.resolve({session_total: {input_tokens: 1}});await original;
+  assert.deepEqual(f.calls.map(call => call.sessionID), ['new-codex-one', 'new-codex-one']);
+  assert.equal(f.state.usageByToken.get('new-codex-one').identity.canonicalID, 'codex:new');
+  assert.equal(f.state.usageByToken.get('new-codex-one').summary.session_total.input_tokens, 5);f.controller.stop();
+});
+
+test('queued usage events wait for visibility and disappear on stop or token removal', async () => {
+  const old = deferred();let visible = ['new-codex-one'];
+  const f = makeFixture([{session_total: {input_tokens: 0}}, old], {getVisibleAssignments: () => visible, nowFn: () => 0});
+  codexTerminal(f.state, 'new-codex-one', 'codex:one');f.controller.start();await f.controller.refreshVisible();
+  const original = f.controller.refreshVisible();
+  f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one'}]);visible = [];
+  old.resolve({session_total: {input_tokens: 1}});await original;
+  assert.equal(f.calls.length, 2);assert.equal(f.state.usageByToken.get('new-codex-one').loading, false);
+  assert.equal(f.state.usageByToken.get('new-codex-one').summary.session_total.input_tokens, 0);
+  visible = ['new-codex-one'];await f.controller.refreshVisible({force: false});assert.equal(f.calls.length, 3);
+  f.controller.stop();await f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one'}]);assert.equal(f.calls.length, 3);
+  f.controller.start();f.controller.removeToken('new-codex-one');
+  f.state.closedTokens.add('new-codex-one');
+  await f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one'}]);assert.equal(f.calls.length, 3);f.controller.stop();
+});
+
+test('old usage event requests cannot schedule reads or overwrite data after restart', async () => {
+  const old = deferred(), latest = deferred();
+  const f = makeFixture([old, latest], {getVisibleAssignments: () => ['new-codex-one']});
+  codexTerminal(f.state, 'new-codex-one', 'codex:one');f.controller.start();
+  const event = [{provider: 'codex', runtimeToken: 'new-codex-one'}];
+  const first = f.controller.observeUsageChanged(event);f.controller.observeUsageChanged(event);f.controller.stop();f.controller.start();
+  const restarted = f.controller.observeUsageChanged(event);latest.resolve({session_total: {input_tokens: 7}});await restarted;
+  old.resolve({session_total: {input_tokens: 1}});await first;
+  assert.equal(f.calls.length, 2);assert.equal(f.state.usageByToken.get('new-codex-one').summary.session_total.input_tokens, 7);f.controller.stop();
+});
+
+test('an already-hidden pushed usage update invalidates a fresh cache without querying the hidden pane', async () => {
+  let visible = ['new-codex-one'];
+  const f = makeFixture([{session_total: {input_tokens: 1}}, {session_total: {input_tokens: 9}}],
+    {getVisibleAssignments: () => visible, nowFn: () => 0});
+  codexTerminal(f.state, 'new-codex-one', 'codex:one');
+  f.controller.start();
+  await f.controller.refreshVisible();
+  visible = [];
+  await f.controller.observeUsageChanged([{provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:one'}]);
+  assert.equal(f.calls.length, 1, 'hidden panes must not trigger a read');
+  visible = ['new-codex-one'];
+  await f.controller.refreshVisible({force: false});
+  assert.equal(f.calls.length, 2, 'the hidden invalidation must bypass an otherwise fresh cache');
+  assert.equal(f.state.usageByToken.get('new-codex-one').summary.session_total.input_tokens, 9);
+  f.controller.stop();
+});

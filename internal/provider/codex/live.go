@@ -469,7 +469,17 @@ func (o *codexObservation) server(data []byte) {
 	observedID := ""
 	o.owner.referenceMu.Lock()
 	o.mu.Lock()
-	changed := false
+	statusChanged, usageChanged := false, false
+	applyTelemetry := func(event observedMessage) {
+		if !o.applyEvent(event) {
+			return
+		}
+		if event.Method == "thread/tokenUsage/updated" {
+			usageChanged = true
+		} else {
+			statusChanged = true
+		}
+	}
 	if o.closing {
 		o.mu.Unlock()
 		o.owner.referenceMu.Unlock()
@@ -501,6 +511,7 @@ func (o *codexObservation) server(data []byte) {
 			o.appliedIdentitySequence = request.sequence
 			o.restorationRevision++
 			if o.id != result.Thread.ID {
+				usageChanged = o.total != nil || o.usageWarning != ""
 				o.references = nil
 				o.nativeTurns = nil
 				o.saved = false
@@ -525,11 +536,11 @@ func (o *codexObservation) server(data []byte) {
 			o.name = strings.TrimSpace(result.Thread.Name)
 			o.connected = true
 			o.applyStatus(result.Thread.Status)
-			changed = true
+			statusChanged = true
 			for _, early := range o.early {
 				var e observedMessage
 				if json.Unmarshal(early, &e) == nil {
-					o.applyEvent(e)
+					applyTelemetry(e)
 				}
 			}
 		}
@@ -538,11 +549,12 @@ func (o *codexObservation) server(data []byte) {
 		if len(o.pending) > 0 && isTelemetryEvent(m.Method) && len(o.early) < 64 && len(data) < 64<<10 {
 			o.early = append(o.early, append([]byte(nil), data...))
 		}
-		changed = o.applyEvent(m)
+		applyTelemetry(m)
 	}
-	if changed && (pending || m.Method == "thread/status/changed" || m.Method == "turn/started" || m.Method == "turn/completed") {
+	if statusChanged && (pending || m.Method == "thread/status/changed" || m.Method == "turn/started" || m.Method == "turn/completed") {
 		o.turnRevision++
 	}
+	usageID := o.id
 	o.mu.Unlock()
 	o.owner.referenceMu.Unlock()
 	if registeredID != "" {
@@ -552,13 +564,16 @@ func (o *codexObservation) server(data []byte) {
 		o.owner.emit(provider.Event{Kind: provider.EventIdentityObserved, RuntimeToken: o.token, SessionID: observedID})
 	}
 	saveHint := o.takeSaveHint()
-	if changed && m.Method == "turn/completed" {
+	if statusChanged && m.Method == "turn/completed" {
 		o.owner.notifyHistoryChanged()
 	} else if saveHint {
 		o.owner.invalidateHistory()
 	}
-	if changed {
+	if statusChanged {
 		o.owner.notify()
+	}
+	if usageChanged {
+		o.owner.emit(provider.Event{Kind: provider.EventUsageChanged, RuntimeToken: o.token, SessionID: usageID})
 	}
 }
 
@@ -706,8 +721,9 @@ func (t codexTokens) convert() (usage.Usage, bool) {
 }
 func (o *codexObservation) disconnected() {
 	o.owner.referenceMu.Lock()
-	defer o.owner.referenceMu.Unlock()
 	o.mu.Lock()
+	usageChanged := o.connected && (o.total != nil || o.usageWarning != "")
+	id := o.id
 	o.connected = false
 	o.references = nil
 	o.state = "unknown"
@@ -715,7 +731,11 @@ func (o *codexObservation) disconnected() {
 	o.waiting = ""
 	o.turnStatus = ""
 	o.mu.Unlock()
+	o.owner.referenceMu.Unlock()
 	o.owner.notify()
+	if usageChanged {
+		o.owner.emit(provider.Event{Kind: provider.EventUsageChanged, RuntimeToken: o.token, SessionID: id})
+	}
 }
 func (o *codexObservation) finished() {
 	o.owner.referenceMu.Lock()

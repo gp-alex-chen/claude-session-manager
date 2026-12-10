@@ -11,6 +11,7 @@ function sameIdentity(left, right) {
   return left.token === right.token
     && left.provider === right.provider
     && left.sessionID === right.sessionID
+    && left.canonicalID === right.canonicalID
     && left.projectDir === right.projectDir;
 }
 
@@ -34,6 +35,7 @@ export function createUsageController(deps) {
   const projectRequests = new Map();
   const tokenVersions = new Map();
   const inFlight = new Map();
+  const pendingUsageEvents = new Map();
 
   function notify() {
     render(state);
@@ -59,8 +61,15 @@ export function createUsageController(deps) {
     const projectDir = terminal?.dir || pendingDir(normalizedToken, realID);
     const provider = terminal?.provider || state.sessionProviders?.get(normalizedToken)
       || state.sessionProviders?.get(realID) || 'claude';
+    const pending = state.pendingNew.find(item => item.token === normalizedToken);
+    const mappedID = state.newToReal.get(normalizedToken);
+    const agent = state.runningAgents.get(normalizedToken) || state.runningAgents.get(mappedID);
+    const observedID = agent?.provider === provider && agent.runtimeToken === normalizedToken ? agent.sessionId : '';
+    // Pairing can run before runningAgents is updated; the new binding wins.
+    const canonicalID = mappedID || observedID || (pending?.identityKnown ? ''
+      : pending?.renameID || (normalizedToken?.startsWith('new-') ? '' : normalizedToken || ''));
     if (provider === 'codex' && normalizedToken?.startsWith('new-codex-')) realID = normalizedToken;
-    return { token: normalizedToken, sessionID: realID, projectDir, provider };
+    return { token: normalizedToken, sessionID: realID, canonicalID, projectDir, provider };
   }
 
   function currentIdentity() {
@@ -153,6 +162,7 @@ export function createUsageController(deps) {
     if (previous && !sameIdentity(previous.identity, identity)) {
       nextTokenVersion(token);
       inFlight.delete(token);
+      pendingUsageEvents.delete(token);
     }
     const entry = ensureEntry(identity);
     const hasUsage = state.agentProviders?.get(identity.provider)?.hasUsage ?? (identity.provider === 'claude');
@@ -200,7 +210,7 @@ export function createUsageController(deps) {
     }
 
     const fresh = entry.updatedAt != null && now - entry.updatedAt < REFRESH_AFTER_MS;
-    if (options.force !== true && fresh) {
+    if (options.force !== true && fresh && !pendingUsageEvents.has(token)) {
       if (state.activeToken === token) syncLegacyActive();
       return Promise.resolve(entry.summary);
     }
@@ -209,6 +219,7 @@ export function createUsageController(deps) {
     const projectVersion = nextProjectVersion(identity.projectDir);
     const requestID = Symbol(token);
     const lifecycleID = lifecycle;
+    pendingUsageEvents.delete(token);
     setEntry(token, identity, { loading: true, waiting: false, error: null });
     let request;
     try {
@@ -240,7 +251,17 @@ export function createUsageController(deps) {
       });
       return null;
     }).finally(() => {
-      if (inFlight.get(token)?.requestID === requestID) inFlight.delete(token);
+      if (inFlight.get(token)?.requestID !== requestID) return;
+      inFlight.delete(token);
+      const queued = pendingUsageEvents.get(token);
+      if (!queued || !started || lifecycle !== lifecycleID) return;
+      if (!sameIdentity(identityForToken(token), queued)) {
+        pendingUsageEvents.delete(token);
+        return;
+      }
+      if (visibleTokens().includes(token) && isEventTokenLive(token)) return refreshToken(token, {force: true});
+      // A pane hidden during the read keeps its invalidation until shown again.
+      setEntry(token, identity, {loading: false, stale: Boolean(state.usageByToken.get(token)?.summary)});
     });
     inFlight.set(token, { identity, promise, requestID });
     return promise;
@@ -255,6 +276,46 @@ export function createUsageController(deps) {
   function refreshVisible(options = {}) {
     const force = options.force === undefined ? true : options.force;
     return Promise.all(visibleTokens().map((token) => refreshToken(token, { force })));
+  }
+
+  function isEventTokenLive(token) {
+    const terminal = state.terminals.get(token);
+    const canonicalID = identityForToken(token).canonicalID;
+    return Boolean(terminal && !terminal.exited && !state.closedTokens.has(token)
+      && (!canonicalID || !state.closedTokens.has(canonicalID)));
+  }
+
+  function matchesUsageEvent(event, identity) {
+    if (!event || typeof event !== 'object' || Array.isArray(event) || event.provider !== identity.provider) return false;
+    if (event.runtimeToken != null && typeof event.runtimeToken !== 'string'
+      || event.sessionId != null && typeof event.sessionId !== 'string') return false;
+    if (event.runtimeToken) {
+      if (event.runtimeToken !== identity.token) return false;
+      return !event.sessionId || !identity.canonicalID || event.sessionId === identity.canonicalID;
+    }
+    return Boolean(event.sessionId && identity.canonicalID && event.sessionId === identity.canonicalID);
+  }
+
+  function observeUsageChanged(events) {
+    if (!started || !Array.isArray(events)) return Promise.resolve([]);
+    const reads = [];
+    const visible = new Set(visibleTokens());
+    for (const token of state.terminals.keys()) {
+      if (!isEventTokenLive(token)) continue;
+      const identity = identityForToken(token);
+      if (!events.some(event => matchesUsageEvent(event, identity))) continue;
+      const request = inFlight.get(token);
+      if (request && sameIdentity(request.identity, identity)) {
+        nextTokenVersion(token);
+        pendingUsageEvents.set(token, identity);
+        if (visible.has(token)) reads.push(request.promise);
+      } else if (visible.has(token)) reads.push(refreshToken(token, {force: true}));
+      else {
+        // No hidden-pane RPC: remember freshness was invalidated for the next show.
+        pendingUsageEvents.set(token, identity);
+      }
+    }
+    return Promise.all(reads);
   }
 
   function prefetchProjects(list) {
@@ -308,7 +369,13 @@ export function createUsageController(deps) {
     started = true;
     lifecycle += 1;
     view?.start?.();
-    refreshTimer = setIntervalFn(() => { void refreshVisible({ force: true }); }, 5000);
+    refreshTimer = setIntervalFn(() => {
+      const tokens = visibleTokens().filter(token => {
+        const {provider} = identityForToken(token);
+        return !(state.agentProviders?.get(provider)?.usagePush ?? (provider === 'codex'));
+      });
+      void Promise.all(tokens.map(token => refreshToken(token, {force: true})));
+    }, 5000);
     if (state.activeToken) void refreshVisible({ force: false });
   }
 
@@ -320,6 +387,7 @@ export function createUsageController(deps) {
     }
     lifecycle += 1;
     inFlight.clear();
+    pendingUsageEvents.clear();
     projectRequests.clear();
     for (const [token, entry] of state.usageByToken) {
       state.usageByToken.set(token, { ...entry, loading: false });
@@ -332,6 +400,7 @@ export function createUsageController(deps) {
   function removeToken(token) {
     nextTokenVersion(token);
     inFlight.delete(token);
+    pendingUsageEvents.delete(token);
     state.usageByToken.delete(token);
     if (state.activeToken === token) {
       syncLegacyActive();
@@ -342,6 +411,7 @@ export function createUsageController(deps) {
   return {
     currentIdentity,
     onActivate,
+    observeUsageChanged,
     prefetchProjects,
     refreshActive,
     refreshToken,

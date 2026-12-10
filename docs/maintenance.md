@@ -147,6 +147,8 @@ Codex `thread/status/changed` 映射 active/idle/systemError/notLoaded 与审批
 - `delivery:changed({kind,targetId?,reviewId?})`：按投递类型与目标合并的持久化流程失效。
 - `identity` 为内部领域事件；AG 的首次审核原生身份观察仍在回调边界同步持久化，即使终端立即关闭或 WebView 已停止也不会丢失；其余身份确认唤醒独立对账器。
 
+Codex 的 `thread/tokenUsage/updated` 只使对应 runtime/session 用量失效，不再触发全量状态更新或恢复对账；早于身份回复的可用数据按确切线程回放，切换身份清除旧用量，断线标记 stale。前端只刷新匹配的可见窗格，在途事件合并为一次后续读取，拒绝旧身份响应；隐藏窗格在再次可见时按需补读。5 秒定时器仅处理非推送型用量，Codex 保留激活、窗格变化和显式刷新入口，不再做 5 秒盲读。
+
 Codex 用量只采用 `thread/tokenUsage/updated` 的累计 total 与最近 last 快照，重复事件替换而不累加。input 已含 cache read/write，适配时扣除缓存部分得到普通 input；reasoning 是 output 的明细，不额外加到总量。校验非负、分类范围、必需字段和 total=input+output；异常保留旧快照并标旧。模型请求数、缓存层级和项目总量不猜测；Codex 不进入 Claude project prefetch/cache。新开终端时，快照缓存以 1024 项为收敛目标，优先清理最旧的非活动项；活动终端保留，应用重启后不宣称旧快照可用。公开 thread/read/resume/Turn schema 没有历史 usage 字段，0.161.0 的合成历史恢复实验未回放旧 token 事件。
 
 会话引用通过 `ReferenceCodexSession(token, key)` 授予当前 runtime/身份 epoch 的目标权限。新建用户 thread/start 注册官方 dynamicTools 命名空间 `theone_threads`，原生 item/tool/call 由异步宿主处理并以原 request ID 返回 contentItems/success；不启动会话 MCP，不注入 MCP 配置、token 或 discovery。读取走 thread/turns/list，发送走目标已有连接的 turn/start；源 scope、opaque grant、唯一目标和忙状态在实际写入前再次检查。调用按 generation/epoch/callId 去重，身份切换、轮次完成、请求解除和断线取消等待；其他原生工具及审批透传。CLI 的 ephemeral/thread_title 辅助请求不注入工具、不参与用户身份切换；用户新建和首次恢复在协议中补充项目 cwd，成功响应更新真实目录。原生 catalog 在 durable history 确认后，使用 state.Store 原子记录 UUID→catalog 版本到 codex-native-tools.json；该记录不含 grants，恢复不恢复引用授权。旧版无动态工具的源会话提示从新会话引用，目标旧会话仍可读写。锁序保持 gate → referenceMu → registry/observation mutex；reader 不等待工具任务。详见 [拖入会话引用](session-references.md)。

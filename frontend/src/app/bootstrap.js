@@ -392,6 +392,9 @@ export function createApplication(deps) {
     subscribe('quota:changed', event => {
       if (current()) quotaController.observeQuotaEvent(event);
     });
+    subscribe('usage:changed', events => {
+      if (current() && Array.isArray(events)) return usageController.observeUsageChanged(events);
+    });
     subscribe('sessions:history-changed', ids => {
       if (current() && Array.isArray(ids)) return sessionController.requestHistoryRefresh(ids).catch(() => {});
     });
