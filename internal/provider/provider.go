@@ -377,26 +377,38 @@ func (r *Registry) querySessions(ctx context.Context, ids []ID, fresh bool) ([]S
 }
 
 func (r *Registry) Status(ctx context.Context) ([]agent.AgentInfo, []error) {
-	return r.status(ctx, nil, false)
+	list, _, warnings := r.status(ctx, nil, false)
+	return list, warnings
 }
 
 func (r *Registry) StatusOnly(ctx context.Context, id ID) ([]agent.AgentInfo, []error) {
-	return r.status(ctx, func(candidate ID) bool { return candidate == id }, false)
+	list, _, warnings := r.status(ctx, func(candidate ID) bool { return candidate == id }, false)
+	return list, warnings
 }
 
 func (r *Registry) StatusExcept(ctx context.Context, excluded ID) ([]agent.AgentInfo, []error) {
-	return r.status(ctx, func(candidate ID) bool { return candidate != excluded }, false)
+	list, _, warnings := r.status(ctx, func(candidate ID) bool { return candidate != excluded }, false)
+	return list, warnings
 }
 
 func (r *Registry) StatusSnapshots(ctx context.Context) ([]agent.AgentInfo, []error) {
+	list, _, warnings := r.QueryStatusSnapshots(ctx)
+	return list, warnings
+}
+
+// QueryStatusSnapshots also reports which sources supplied a successful snapshot.
+// A successful empty list is an observation; a failed or unavailable source is not.
+func (r *Registry) QueryStatusSnapshots(ctx context.Context) ([]agent.AgentInfo, []ID, []error) {
 	return r.status(ctx, nil, true)
 }
 
-func (r *Registry) status(ctx context.Context, include func(ID) bool, snapshot bool) ([]agent.AgentInfo, []error) {
+func (r *Registry) status(ctx context.Context, include func(ID) bool, snapshot bool) ([]agent.AgentInfo, []ID, []error) {
 	var out []agent.AgentInfo
+	var succeeded []ID
 	var warnings []error
 	for _, p := range r.providers {
-		if include != nil && !include(p.Descriptor().ID) {
+		id := p.Descriptor().ID
+		if include != nil && !include(id) {
 			continue
 		}
 		var list []agent.AgentInfo
@@ -418,17 +430,18 @@ func (r *Registry) status(ctx context.Context, include func(ID) bool, snapshot b
 			warnings = append(warnings, err)
 			continue
 		}
+		succeeded = append(succeeded, id)
 		for _, status := range list {
-			key, err := EncodeKey(SessionRef{p.Descriptor().ID, status.SessionID})
+			key, err := EncodeKey(SessionRef{id, status.SessionID})
 			if err != nil {
 				continue
 			}
 			status.SessionID = key
-			status.Provider = string(p.Descriptor().ID)
+			status.Provider = string(id)
 			out = append(out, status)
 		}
 	}
-	return out, warnings
+	return out, succeeded, warnings
 }
 
 func (r *Registry) Usage(ctx context.Context, ref SessionRef, dir string) usage.Summary {

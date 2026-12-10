@@ -180,16 +180,20 @@ func (a *App) emitAgentUpdate(ctx context.Context) bool {
 	if !a.lifecycle.runningContext(ctx) {
 		return false
 	}
-	list := a.statusSnapshot(ctx)
-	// Claude's observer already delivers every successful fetch. Codex
-	// receives the same projected status through the shared notification bridge.
-	codex := make([]agent.AgentInfo, 0, len(list))
+	list, succeeded := a.statusSnapshot(ctx)
+	// Claude already has an ordered observer on every successful watcher fetch.
+	// Other notification-capable providers observe their own successful projections,
+	// including empty snapshots. A failed read must not reset their baseline.
+	byProvider := make(map[provider.ID][]agent.AgentInfo, len(succeeded))
 	for _, info := range list {
-		if info.Provider == string(provider.Codex) {
-			codex = append(codex, info)
+		id := provider.ID(info.Provider)
+		byProvider[id] = append(byProvider[id], info)
+	}
+	for _, id := range succeeded {
+		if id != provider.Claude {
+			a.bridgeNotificationStatus(ctx, id, byProvider[id])
 		}
 	}
-	a.bridgeNotificationStatus(ctx, provider.Codex, codex)
 	return a.publishProviderEvent(ctx, "agents:update", list)
 }
 
@@ -205,4 +209,7 @@ func (a *App) ListAgentProviders() []provider.Descriptor {
 	return descriptors
 }
 
-func (a *App) GetAgents() []agent.AgentInfo { return a.statusSnapshot(a.runtimeContext()) }
+func (a *App) GetAgents() []agent.AgentInfo {
+	list, _ := a.statusSnapshot(a.runtimeContext())
+	return list
+}

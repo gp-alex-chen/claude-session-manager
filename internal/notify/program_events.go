@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 type ProgramEvent struct {
@@ -69,8 +70,12 @@ func unsuccessful(a agent.AgentInfo) bool {
 
 // Only successful source snapshots reach this detector. Absence is an exit,
 // never proof that a task completed. Each source has its own startup baseline.
-func (d *eventDetector) observe(provider string, list []agent.AgentInfo) []ProgramEvent {
-	previous, ready := d.sources[provider]
+func (d *eventDetector) observe(source provider.Descriptor, list []agent.AgentInfo) []ProgramEvent {
+	if !source.HasCompletionSignal || (source.CompletionMode != provider.CompletionNativeTurn && source.CompletionMode != provider.CompletionStateDiff) {
+		return nil
+	}
+	id := string(source.ID)
+	previous, ready := d.sources[id]
 	next := map[string]eventObservation{}
 	var events []ProgramEvent
 	for _, a := range list {
@@ -85,26 +90,26 @@ func (d *eventDetector) observe(provider string, list []agent.AgentInfo) []Progr
 		current := eventObservation{agent: a, completedTurn: old.completedTurn, waitingKind: old.waitingKind}
 		kind := waiting(a)
 		if ready && kind != "" && (!existed || old.waitingKind != kind) {
-			events = append(events, newProgramEvent(kind, provider, a))
+			events = append(events, newProgramEvent(kind, id, a))
 		}
 		if kind != "" {
 			current.waitingKind = kind
 		} else if a.State != "unknown" && a.State != "blocked" && a.Status != "waiting" {
 			current.waitingKind = ""
 		}
-		if provider == "codex" {
+		if source.CompletionMode == provider.CompletionNativeTurn {
 			if a.TurnID != "" && a.TurnStatus == "completed" && !busy(a) && kind == "" && !unsuccessful(a) {
 				if ready && existed && old.completedTurn != a.TurnID {
-					events = append(events, newProgramEvent("task_completed", provider, a))
+					events = append(events, newProgramEvent("task_completed", id, a))
 				}
 				current.completedTurn = a.TurnID
 			}
 		} else if ready && existed && !busy(a) && kind == "" && !unsuccessful(a) &&
 			((a.State == "done" && old.agent.State != "done") || (busy(old.agent) && (a.State == "idle" || a.Status == "idle"))) {
-			events = append(events, newProgramEvent("task_completed", provider, a))
+			events = append(events, newProgramEvent("task_completed", id, a))
 		}
 		next[key] = current
 	}
-	d.sources[provider] = next
+	d.sources[id] = next
 	return events
 }

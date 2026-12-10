@@ -62,7 +62,7 @@ main.go
 
 `frontend/src/workspace/controller.js` 管理侧栏宽度、收起状态、当前工作目录和底部提示。默认侧栏宽度为 242px，会话名称最多两行并附来源、状态及未读信息；`sidebar-width` 限制为 220–360，`sidebar-collapsed` 使用 `true/false` 字符串，经共享 preferences 读写。侧栏拖动期间只更新几何与终端 fit，拖动结束、键盘调整和收起操作才保存设置。成功提示短暂显示，警告保持可见。顶部 `workspace-toolbar` 放置布局菜单，底部 `status-bar` 显示提示、存活终端数、待处理和未读动态；窗格保留产品图标、两行标题/来源项目、原生会话 select、紧凑 Token 按钮和移出按钮。select 覆盖范围仅为 identity 区域，由 focus-within 显示焦点；原生选项按会话标题、Agent、项目文件夹名的顺序显示，悬停展示完整项目路径；只有 select 的选择事件传入 swap，选择其他已占用窗格的会话时交换两边的 runtime token 和原有终端 host，保持目标窗格焦点并同步用量与额度。侧栏选择已打开会话仍定位原窗格。pane footer 复用 sessionPresentation 与 Agent 分类，随窗格变化和状态快照更新；仅在终端未退出时提示 CLI 内处理审批/输入，退出优先显示已退出。
 
-自定义通知由 `internal/notify/program*.go` 管理，`state.Store` 使用独立文档锁和原子替换保存 `notification.json`。Claude watcher 的独立 observer 接收每次成功快照（包括首次空快照和只有 waitingFor 变化的快照），失败读取不送入状态机；fetch/observer 通过 fetchMu 排序。Codex 由后端更新 worker 采集成功状态后独立观察；`GetAgents` 不触发通知调用。各来源独立建立启动基线，等待边沿及成功轮次去重，消失不推断完成；runtime token 优先保证 Codex 原生身份接管不重复通知。单 worker、32 条有界等待队列，配置保存成功后替换并取消旧调用、清空旧队列，基线保持；生命周期更换创建新状态机。shutdown 先非阻塞停止通知，释放 launch.mu 后再等待 worker。运行不持有应用生命周期或启动锁，Windows suspended start → Job Object 绑定 → resume 防止派生进程逃离取消范围。stdin JSON、参数数组与工作目录直接交给进程，不经过 Shell；stderr 有界、结果仅内存。公开绑定为 `GetNotificationConfig`、`SetNotificationConfig`、`GetNotificationStatus` 、`TestNotification(event)` 和 `SetNotificationAttention(count, waiting, force)`。前端独立 `notifications/settings.js` 使用 generation 防止关闭或重建后写入旧面板，打开设置期间轮询结果，关闭时停止。协议、观测限制和 Python/Go 示例见 [自定义通知程序](custom-notifications.md)。
+自定义通知由 `internal/notify/program*.go` 管理，`state.Store` 使用独立文档锁和原子替换保存 `notification.json`。Claude watcher 的独立 observer 接收每次成功快照（包括首次空快照和只有 waitingFor 变化的快照），失败读取不送入状态机；fetch/observer 通过 fetchMu 排序。其他 provider 由后端更新 worker 按 `Descriptor.hasCompletionSignal` 和明确的 `completionMode` 路由各自成功的内存状态快照（含空列表；失败或缺少快照接口不覆盖通知基线）；`internal/notify` 的完成判定也由该模式驱动，不根据 provider 名称推断。`GetAgents` 不触发通知调用。各来源独立建立启动基线，等待边沿及成功轮次去重，消失不推断完成；runtime token 优先保证 Codex 原生身份接管不重复通知。单 worker、32 条有界等待队列，配置保存成功后替换并取消旧调用、清空旧队列，基线保持；生命周期更换创建新状态机。shutdown 先非阻塞停止通知，释放 launch.mu 后再等待 worker。运行不持有应用生命周期或启动锁，Windows suspended start → Job Object 绑定 → resume 防止派生进程逃离取消范围。stdin JSON、参数数组与工作目录直接交给进程，不经过 Shell；stderr 有界、结果仅内存。公开绑定为 `GetNotificationConfig`、`SetNotificationConfig`、`GetNotificationStatus` 、`TestNotification(event)` 和 `SetNotificationAttention(count, waiting, force)`。前端独立 `notifications/settings.js` 使用 generation 防止关闭或重建后写入旧面板，打开设置期间轮询结果，关闭时停止。协议、观测限制和 Python/Go 示例见 [自定义通知程序](custom-notifications.md)。
 
 窗格标题栏 Agent 图标使用 HTML drag/drop 在现有可见分屏间移动会话。pane controller 保存本次拖动的源窗格和 runtime token，仅接受自身发起且源会话仍存活、仍占据原窗格的拖动；drop 复用 `showSession(..., { swap: true })`，交换已占用窗格或移入空窗格，保留终端 host 并同步焦点、用量和尺寸。外部拖入不接管；dragend、布局切换、源身份变化、退出或 stop 清理反馈。目标窗格高亮不截获指针，不改变布局模式。
 
@@ -152,7 +152,7 @@ Claude watcher、Codex 和 Antigravity 通过 `provider.EventSink` 向各生命�
 Codex `thread/status/changed` 映射 active/idle/systemError/notLoaded 与审批/输入标记，`turn/completed` 保留 completed/failed/interrupted。断线显示 unknown，只有显式 completed 才产生成功提示；Claude 原有状态推断不变。Claude/Codex/AG 状态统一推送 `agents:update(list)`，只有状态列表一个参数；Codex 通过 runtimeToken 更新临时行，外部终端不猜测。
 
 领域事件契约（所有事件仅表示快照/历史失效，不授权恢复、投递或审批）：
-- `agents:update(list)`：纯状态投影；统一通知桥保留 Claude 每次成功采样的顺序与初始基线，Codex 接收状态投影，AG 不推断任务成功。
+- `agents:update(list)`：纯状态投影；统一通知桥保留 Claude 每次成功采样的顺序与初始基线，其他具备完成信号且声明有效完成模式的 provider 接收各自成功的状态投影；AG 不推断任务成功。
 - `sessions:history-changed(providerIds)`：按来源合并的历史失效。
 - `usage:changed([{provider,runtimeToken?,sessionId?}])`：按来源和具体身份合并的用量失效（canonical sessionId）。
 - `quota:changed({provider,revision})`：独立账户额度事件；每个来源只发送最新版本。AG 快照额度改变及终端移除均独立发射，未改变状态不需要状态事件。

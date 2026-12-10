@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
@@ -86,13 +87,13 @@ func (s *ProgramService) Status() ProgramStatus {
 	}
 	return out
 }
-func (s *ProgramService) Observe(provider string, list []agent.AgentInfo) {
+func (s *ProgramService) Observe(source provider.Descriptor, list []agent.AgentInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.ctx.Err() != nil {
 		return
 	}
-	for _, e := range s.detector.observe(provider, list) {
+	for _, e := range s.detector.observe(source, list) {
 		if !s.config.Enabled {
 			continue
 		}

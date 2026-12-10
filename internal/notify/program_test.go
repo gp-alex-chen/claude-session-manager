@@ -12,74 +12,120 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
+)
+
+var (
+	claudeSource = provider.Descriptor{ID: provider.Claude, HasCompletionSignal: true, CompletionMode: provider.CompletionStateDiff}
+	codexSource  = provider.Descriptor{ID: provider.Codex, HasCompletionSignal: true, CompletionMode: provider.CompletionNativeTurn}
 )
 
 func TestProgramEventsBaselineEdgesAndCompletion(t *testing.T) {
 	d := newEventDetector()
 	work := agent.AgentInfo{SessionID: "s", RuntimeToken: "runtime", Provider: "codex", State: "working", TurnID: "t1", TurnStatus: "inProgress"}
-	if got := d.observe("codex", []agent.AgentInfo{work}); len(got) != 0 {
+	if got := d.observe(codexSource, []agent.AgentInfo{work}); len(got) != 0 {
 		t.Fatal("startup replay", got)
 	}
 	wait := work
 	wait.State, wait.Status, wait.WaitingFor = "blocked", "waiting", "approval"
-	got := d.observe("codex", []agent.AgentInfo{wait})
+	got := d.observe(codexSource, []agent.AgentInfo{wait})
 	if len(got) != 1 || got[0].Event != "permission_requested" {
 		t.Fatalf("approval: %#v", got)
 	}
-	if len(d.observe("codex", []agent.AgentInfo{wait})) != 0 {
+	if len(d.observe(codexSource, []agent.AgentInfo{wait})) != 0 {
 		t.Fatal("duplicate wait")
 	}
 	unknown := wait
 	unknown.WaitingFor = ""
 	unknown.State = "unknown"
 	unknown.Status = "unknown"
-	if len(d.observe("codex", []agent.AgentInfo{unknown})) != 0 || len(d.observe("codex", []agent.AgentInfo{wait})) != 0 {
+	if len(d.observe(codexSource, []agent.AgentInfo{unknown})) != 0 || len(d.observe(codexSource, []agent.AgentInfo{wait})) != 0 {
 		t.Fatal("unknown snapshot rearmed existing wait")
 	}
 	wait.SessionID = "adopted" // Runtime identity must survive native ID adoption.
-	if len(d.observe("codex", []agent.AgentInfo{wait})) != 0 {
+	if len(d.observe(codexSource, []agent.AgentInfo{wait})) != 0 {
 		t.Fatal("adoption replayed wait")
 	}
 	wait.WaitingFor = "userInput"
-	if got = d.observe("codex", []agent.AgentInfo{wait}); len(got) != 1 || got[0].Event != "input_requested" {
+	if got = d.observe(codexSource, []agent.AgentInfo{wait}); len(got) != 1 || got[0].Event != "input_requested" {
 		t.Fatalf("input: %#v", got)
 	}
-	d.observe("codex", []agent.AgentInfo{work})
-	if len(d.observe("codex", []agent.AgentInfo{wait})) != 1 {
+	d.observe(codexSource, []agent.AgentInfo{work})
+	if len(d.observe(codexSource, []agent.AgentInfo{wait})) != 1 {
 		t.Fatal("new wait not emitted")
 	}
 	done := work
 	done.State, done.Status, done.TurnStatus = "idle", "idle", "completed"
-	if got = d.observe("codex", []agent.AgentInfo{done}); len(got) != 1 || got[0].Event != "task_completed" {
+	if got = d.observe(codexSource, []agent.AgentInfo{done}); len(got) != 1 || got[0].Event != "task_completed" {
 		t.Fatalf("completion: %#v", got)
 	}
-	if len(d.observe("codex", []agent.AgentInfo{done})) != 0 {
+	if len(d.observe(codexSource, []agent.AgentInfo{done})) != 0 {
 		t.Fatal("duplicate completion")
 	}
 	failed := work
 	failed.TurnID = "t2"
 	failed.State = "failed"
 	failed.TurnStatus = "failed"
-	if len(d.observe("codex", []agent.AgentInfo{failed})) != 0 {
+	if len(d.observe(codexSource, []agent.AgentInfo{failed})) != 0 {
 		t.Fatal("failure became completion")
 	}
-	if len(d.observe("codex", nil)) != 0 {
+	if len(d.observe(codexSource, nil)) != 0 {
 		t.Fatal("exit became completion")
 	}
 	// A provider's first snapshot remains a baseline even after another provider.
-	if len(d.observe("claude", []agent.AgentInfo{wait})) != 0 {
+	if len(d.observe(claudeSource, []agent.AgentInfo{wait})) != 0 {
 		t.Fatal("provider baseline missing")
 	}
 	work.Provider = "claude"
 	work.RuntimeToken = ""
 	work.State = "working"
-	d.observe("claude", []agent.AgentInfo{work})
+	d.observe(claudeSource, []agent.AgentInfo{work})
 	idle := work
 	idle.State = "idle"
 	idle.Status = "idle"
-	if got = d.observe("claude", []agent.AgentInfo{idle}); len(got) != 1 || got[0].Event != "task_completed" {
+	if got = d.observe(claudeSource, []agent.AgentInfo{idle}); len(got) != 1 || got[0].Event != "task_completed" {
 		t.Fatalf("Claude completion: %#v", got)
+	}
+}
+
+func TestProgramEventsUseExplicitCapabilityAndIndependentSourceBaselines(t *testing.T) {
+	d := newEventDetector()
+	native := provider.Descriptor{ID: "custom-native", HasCompletionSignal: true, CompletionMode: provider.CompletionNativeTurn}
+	diff := provider.Descriptor{ID: "custom-diff", HasCompletionSignal: true, CompletionMode: provider.CompletionStateDiff}
+	work := agent.AgentInfo{SessionID: "same-session", RuntimeToken: "same-runtime", State: "working", TurnID: "t", TurnStatus: "inProgress"}
+	idle := work
+	idle.State, idle.TurnStatus = "idle", ""
+	for _, source := range []provider.Descriptor{native, diff} {
+		if events := d.observe(source, []agent.AgentInfo{work}); len(events) != 0 {
+			t.Fatal("startup replay", events)
+		}
+	}
+	if events := d.observe(native, []agent.AgentInfo{idle}); len(events) != 0 {
+		t.Fatal("idle inferred native completion", events)
+	}
+	if events := d.observe(diff, []agent.AgentInfo{idle}); len(events) != 1 || events[0].Event != "task_completed" || events[0].Provider != string(diff.ID) {
+		t.Fatal("state-diff completion lost or attributed to another source", events)
+	}
+	idle.TurnStatus = "completed"
+	if events := d.observe(native, []agent.AgentInfo{idle}); len(events) != 1 || events[0].Event != "task_completed" || events[0].Provider != string(native.ID) {
+		t.Fatal("native completion lost or attributed to another source", events)
+	}
+	if events := d.observe(native, []agent.AgentInfo{idle}); len(events) != 0 {
+		t.Fatal("native completion replayed", events)
+	}
+	for _, source := range []provider.Descriptor{
+		{ID: provider.Codex, CompletionMode: provider.CompletionNativeTurn},
+		{ID: provider.Claude, HasCompletionSignal: true, CompletionMode: ""},
+		{ID: "unsupported", HasCompletionSignal: true, CompletionMode: "unknown"},
+	} {
+		d.observe(source, []agent.AgentInfo{work})
+		if events := d.observe(source, []agent.AgentInfo{idle}); len(events) != 0 {
+			t.Fatal("unsupported completion capability generated an event", source, events)
+		}
+		if _, observed := d.sources[string(source.ID)]; observed {
+			t.Fatal("unsupported completion capability established a baseline", source)
+		}
 	}
 }
 
@@ -110,9 +156,9 @@ func TestProgramServiceFiltersSerializesAndTestsDisabledConfig(t *testing.T) {
 		return ProgramResult{Success: true, ExitCode: 0}
 	}, func(r ProgramResult) { results <- r })
 	defer s.Close()
-	s.Observe("claude", []agent.AgentInfo{})
+	s.Observe(claudeSource, []agent.AgentInfo{})
 	wait := agent.AgentInfo{SessionID: "s", State: "blocked", WaitingFor: "approval", Name: "中文", Cwd: "project"}
-	s.Observe("claude", []agent.AgentInfo{wait})
+	s.Observe(claudeSource, []agent.AgentInfo{wait})
 	r := receiveResult(t, results)
 	e := <-inputs
 	if !r.Success || e.EventID == "" || e.SchemaVersion != 1 || e.SessionName != "中文" || e.Test {
@@ -131,8 +177,8 @@ func TestProgramServiceFiltersSerializesAndTestsDisabledConfig(t *testing.T) {
 	}
 	receiveResult(t, results)
 	<-inputs
-	s.Observe("claude", []agent.AgentInfo{})
-	s.Observe("claude", []agent.AgentInfo{wait})
+	s.Observe(claudeSource, []agent.AgentInfo{})
+	s.Observe(claudeSource, []agent.AgentInfo{wait})
 	if s.Status().Pending != 0 {
 		t.Fatal("disabled notification queued")
 	}
@@ -179,40 +225,40 @@ func TestProgramServiceConfigurationCancelsActiveAndDropsQueuedJobs(t *testing.T
 }
 
 func TestProgramCompletionRejectsAmbiguousFailuresAndPreservesTurnDeduplication(t *testing.T) {
-	for _, provider := range []string{"claude", "codex"} {
+	for _, source := range []provider.Descriptor{claudeSource, codexSource} {
 		for _, bad := range []agent.AgentInfo{
 			{State: "blocked", Status: "waiting"}, {State: "blocked", Status: "idle"},
 			{State: "unknown"}, {State: "failed"}, {State: "interrupted"}, {State: "queued"},
 		} {
 			d := newEventDetector()
 			work := agent.AgentInfo{SessionID: "s", State: "working", TurnID: "t", TurnStatus: "inProgress"}
-			d.observe(provider, []agent.AgentInfo{work})
+			d.observe(source, []agent.AgentInfo{work})
 			bad.SessionID = "s"
 			bad.TurnID = "t"
 			bad.TurnStatus = "completed"
-			if got := d.observe(provider, []agent.AgentInfo{bad}); len(got) != 0 {
-				t.Fatalf("%s %#v produced %#v", provider, bad, got)
+			if got := d.observe(source, []agent.AgentInfo{bad}); len(got) != 0 {
+				t.Fatalf("%s %#v produced %#v", source.ID, bad, got)
 			}
 		}
 	}
 	d := newEventDetector()
 	a := agent.AgentInfo{SessionID: "s", State: "idle", Status: "idle", TurnID: "first", TurnStatus: "completed"}
-	if len(d.observe("codex", []agent.AgentInfo{a})) != 0 {
+	if len(d.observe(codexSource, []agent.AgentInfo{a})) != 0 {
 		t.Fatal("baseline completed turn replayed")
 	}
 	a.State = "working"
 	a.TurnStatus = "inProgress"
 	a.TurnID = "second"
-	d.observe("codex", []agent.AgentInfo{a})
+	d.observe(codexSource, []agent.AgentInfo{a})
 	a.State = "idle"
 	a.TurnStatus = "completed"
-	if len(d.observe("codex", []agent.AgentInfo{a})) != 1 {
+	if len(d.observe(codexSource, []agent.AgentInfo{a})) != 1 {
 		t.Fatal("new turn lost")
 	}
 	a.State = "working"
-	d.observe("codex", []agent.AgentInfo{a})
+	d.observe(codexSource, []agent.AgentInfo{a})
 	a.State = "idle"
-	if len(d.observe("codex", []agent.AgentInfo{a})) != 0 {
+	if len(d.observe(codexSource, []agent.AgentInfo{a})) != 0 {
 		t.Fatal("same turn replayed after incidental state change")
 	}
 }

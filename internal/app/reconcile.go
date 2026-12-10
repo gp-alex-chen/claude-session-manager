@@ -168,18 +168,18 @@ func (a *App) initializeReviewIdentities(s *identityReconcileState) {
 	}
 }
 
-func (a *App) collectProviderStatuses(ctx context.Context) []agent.AgentInfo {
-	list, warnings := a.providers.StatusSnapshots(ctx)
+func (a *App) collectProviderStatuses(ctx context.Context) ([]agent.AgentInfo, []provider.ID) {
+	list, succeeded, warnings := a.providers.QueryStatusSnapshots(ctx)
 	for _, warning := range warnings {
 		a.log(warning.Error())
 	}
 	if list == nil {
 		list = []agent.AgentInfo{}
 	}
-	return list
+	return list, succeeded
 }
-func (a *App) statusSnapshot(ctx context.Context) []agent.AgentInfo {
-	list := a.collectProviderStatuses(ctx)
+func (a *App) statusSnapshot(ctx context.Context) ([]agent.AgentInfo, []provider.ID) {
+	list, succeeded := a.collectProviderStatuses(ctx)
 	s := a.identityState()
 	source, _ := a.codexIdentitySources()
 	observed := map[string]provider.RestorationIdentity{}
@@ -215,7 +215,7 @@ func (a *App) statusSnapshot(ctx context.Context) []agent.AgentInfo {
 	if pending {
 		a.identities.signal()
 	}
-	return list
+	return list, succeeded
 }
 func (a *App) codexIdentitySources() (provider.RestorationIdentitySource, provider.RestorableSource) {
 	p, err := a.providers.Lookup(provider.Codex)

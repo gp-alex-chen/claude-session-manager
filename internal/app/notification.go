@@ -68,13 +68,14 @@ func (a *App) TestNotification(event string) error {
 func (a *App) bridgeNotificationStatus(ctx context.Context, id provider.ID, list []agent.AgentInfo) {
 	// Only providers with authoritative completion observations feed this state
 	// machine. AG status remains UI/attention data, never a success claim.
-	switch id {
-	case provider.Claude, provider.Codex:
-		a.observeNotificationSource(ctx, string(id), list)
+	p, err := a.providers.Lookup(id)
+	if err != nil {
+		return
 	}
-}
-
-func (a *App) observeNotificationSource(ctx context.Context, source string, list []agent.AgentInfo) {
+	source := p.Descriptor()
+	if !source.HasCompletionSignal {
+		return
+	}
 	a.lifecycle.mu.Lock()
 	service := a.notificationProgram
 	current := a.lifecycle.ctx == ctx && !a.lifecycle.stopping && ctx.Err() == nil
