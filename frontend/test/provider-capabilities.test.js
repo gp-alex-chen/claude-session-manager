@@ -19,3 +19,31 @@ test('sparse legacy descriptors keep protocol defaults and explicit false or emp
   assert.equal(providerCapabilities(state, 'custom').fileSendMode, 'manual');
   assert.equal(providerCapabilities(state, 'unregistered').hasQuota, false);
 });
+
+test('status modes and short display names are explicit capabilities with sparse legacy defaults', () => {
+  assert.equal(providerCapabilities(null, 'claude').statusKeyMode, 'session');
+  assert.equal(providerCapabilities(null, 'claude').statusMode, 'basic');
+  for (const id of ['codex', 'antigravity']) {
+    assert.equal(providerCapabilities(null, id).statusKeyMode, 'runtime');
+    assert.equal(providerCapabilities(null, id).statusMode, 'runtime');
+  }
+  const state = {agentProviders: new Map([
+    ['codex', {statusKeyMode: 'session', statusMode: 'basic', name: 'Long Name', shortName: 'CX'}],
+    ['antigravity', {name: 'Antigravity'}],
+    ['custom', {statusKeyMode: 'runtime', statusMode: 'basic', name: 'Custom CLI', shortName: 'CC'}],
+    ['invalid', {statusKeyMode: 'other', statusMode: 'other', name: 'Invalid'}],
+  ])};
+  assert.equal(providerCapabilities(state, 'codex').statusKeyMode, 'session');
+  assert.equal(providerCapabilities(state, 'codex').statusMode, 'basic');
+  assert.equal(providerCapabilities(state, 'codex').shortName, 'CX');
+  assert.equal(providerCapabilities(state, 'antigravity').shortName, 'AG');
+  state.agentProviders.get('antigravity').shortName = '';
+  assert.equal(providerCapabilities(state, 'antigravity').shortName, 'Antigravity');
+  assert.equal(providerCapabilities(state, 'custom').statusKeyMode, 'runtime');
+  assert.equal(providerCapabilities(state, 'custom').statusMode, 'basic');
+  assert.equal(providerCapabilities(state, 'custom').shortName, 'CC');
+  assert.equal(providerCapabilities(state, 'invalid').statusKeyMode, 'session');
+  assert.equal(providerCapabilities(state, 'invalid').statusMode, 'basic');
+  assert.equal(providerCapabilities(state, 'invalid').shortName, 'Invalid');
+  assert.equal(providerCapabilities(state, 'unregistered').statusKeyMode, 'session');
+});

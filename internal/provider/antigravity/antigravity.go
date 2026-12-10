@@ -158,9 +158,9 @@ func New(config Config) *Adapter {
 }
 
 func (*Adapter) Descriptor() provider.Descriptor {
-	return provider.Descriptor{ID: provider.Antigravity, Name: "Antigravity", NewSessionRestorable: true,
+	return provider.Descriptor{ID: provider.Antigravity, Name: "Antigravity", ShortName: "AG", NewSessionRestorable: true,
 		QuotaPush: true, FileSendMode: provider.FileSendTerminalGuarded, CompletionMode: provider.CompletionNone,
-		TemporarySessionNote: "退出时确认保存后恢复"}
+		TemporarySessionNote: "退出时确认保存后恢复", StatusKeyMode: provider.StatusKeyRuntime, StatusMode: provider.StatusModeRuntime}
 }
 func (*Adapter) ValidateSessionID(id string) error {
 	if !provider.ValidUUID(id) {

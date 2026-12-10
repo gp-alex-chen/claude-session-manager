@@ -237,9 +237,9 @@ func TestListAgentProvidersExposeProtocolCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]map[string]interface{}{
-		"claude":      {"hasCompletionSignal": true, "hasProjectUsage": true, "fileSendMode": "manual", "completionMode": "state_diff"},
-		"codex":       {"usagePush": true, "hasCompletionSignal": true, "fileSendMode": "rpc", "completionMode": "native_turn"},
-		"antigravity": {"quotaPush": true, "fileSendMode": "terminal_guarded", "temporarySessionNote": "退出时确认保存后恢复", "completionMode": "none"},
+		"claude":      {"hasCompletionSignal": true, "hasProjectUsage": true, "fileSendMode": "manual", "completionMode": "state_diff", "statusKeyMode": "session", "statusMode": "basic", "shortName": "Claude"},
+		"codex":       {"usagePush": true, "hasCompletionSignal": true, "fileSendMode": "rpc", "completionMode": "native_turn", "statusKeyMode": "runtime", "statusMode": "runtime", "shortName": "Codex"},
+		"antigravity": {"quotaPush": true, "fileSendMode": "terminal_guarded", "temporarySessionNote": "退出时确认保存后恢复", "completionMode": "none", "statusKeyMode": "runtime", "statusMode": "runtime", "shortName": "AG"},
 	}
 	if len(rows) != len(want) {
 		t.Fatal("missing providers", rows)

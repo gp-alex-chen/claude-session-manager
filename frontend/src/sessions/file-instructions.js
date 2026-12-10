@@ -29,7 +29,7 @@ export function createFileInstructionController({state, backend, documentRef, el
     continuationField = createField(el, '本轮复审材料', continuationText);
     continuationField.className = 'review-field review-continuation-field';continuationField.hidden = true;
     preview = el('p', 'review-note file-instruction-path');preview.id = 'file-instruction-preview';
-    readyNote = el('p', 'review-note', '请确认 AG 当前为普通输入区、输入框为空且没有打开菜单。');
+    readyNote = el('p', 'review-note');
     message = el('p', 'review-note');message.id = 'file-instruction-message';message.setAttribute('role', 'status');
     history = el('div', 'review-feedback-history');history.setAttribute('aria-label', '文件指令投递记录');
     const footer = el('div', 'review-footer');dismissButton = button('关闭', 'review-secondary', () => close(true));dismissButton.id = 'file-instruction-close';
@@ -45,7 +45,7 @@ export function createFileInstructionController({state, backend, documentRef, el
   function update() {
     if (!overlay) return;
     const guarded = capabilities().fileSendMode === 'terminal_guarded';
-    readyNote.textContent = `请确认 ${capabilities().fileInputName} 当前为普通输入区、输入框为空且没有打开菜单。`;
+    readyNote.textContent = `请确认 ${capabilities().shortName} 当前为普通输入区、输入框为空且没有打开菜单。`;
     const locked = Boolean(continuation);
     const manual = manualContinuation();
     send.disabled = busy || attempted || (capabilities().fileSendMode === 'manual' && !manual)

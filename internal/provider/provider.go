@@ -94,6 +94,10 @@ const (
 	CompletionStateDiff     = "state_diff"
 	CompletionNativeTurn    = "native_turn"
 	CompletionNone          = "none"
+	StatusKeySession        = "session"
+	StatusKeyRuntime        = "runtime"
+	StatusModeBasic         = "basic"
+	StatusModeRuntime       = "runtime"
 )
 
 type Descriptor struct {
@@ -115,6 +119,12 @@ type Descriptor struct {
 	// CompletionMode distinguishes state-diff inference from explicit native
 	// turn completion. HasCompletionSignal alone cannot express that boundary.
 	CompletionMode string `json:"completionMode,omitempty"`
+	// StatusKeyMode selects a session key or a runtime token until canonical pairing.
+	StatusKeyMode string `json:"statusKeyMode,omitempty"`
+	// StatusMode selects basic or runtime-aware classification (ownership, unknown, failure).
+	StatusMode string `json:"statusMode,omitempty"`
+	// ShortName is the compact input-area label; an empty value falls back to Name.
+	ShortName string `json:"shortName,omitempty"`
 }
 
 type Session struct {

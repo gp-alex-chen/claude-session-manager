@@ -88,6 +88,26 @@ test('AG uses a one-time ready confirmation on the send button',async()=>{
   await f.q('#file-instruction-send').click();assert.equal(f.sent[0].ready,true);f.controller.stop();
 });
 
+test('guarded input confirmation uses the selected provider short name, including legacy fallback', async () => {
+  const state = {agentProviders: new Map([
+    ['custom', {name: 'Custom CLI', shortName: 'CC', fileSendMode: 'terminal_guarded'}],
+    ['antigravity', {name: 'Antigravity', shortName: 'Custom AG'}],
+    ['plain', {name: 'Plain CLI', fileSendMode: 'terminal_guarded'}],
+  ])};
+  const f = fixture({}, state);
+  const check = async (provider, label) => {
+    await f.controller.open({id: `${provider}:one`, provider, name: 'Session'});
+    const note = f.documentRef.body.querySelectorAll('.review-note').find(node => !node.hidden && node.textContent.startsWith('请确认 '));
+    assert.equal(note?.textContent, `请确认 ${label} 当前为普通输入区、输入框为空且没有打开菜单。`);
+  };
+  await check('custom', 'CC');
+  await check('antigravity', 'Custom AG');
+  delete state.agentProviders.get('antigravity').shortName;
+  await check('antigravity', 'AG');
+  await check('plain', 'Plain CLI');
+  f.controller.stop();
+});
+
 test('unknown request does not auto retry and duplicate in-flight clicks stay single',async()=>{
   let finish;const f=fixture({SendFileInstruction:(id,ready)=>{f.sent.push({id,ready});return new Promise((resolve,reject)=>{finish=reject;});}});
   await f.controller.open({id:'codex:one',provider:'codex',name:'A'});await f.q('#file-instruction-choose').click();

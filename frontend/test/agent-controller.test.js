@@ -312,3 +312,54 @@ test('a newer pushed status cannot be overwritten by an in-flight fallback read'
   assert.equal(f.completions.length, 0);
   f.controller.stop();
 });
+
+
+test('custom runtime status retains provisional identity, native failures and strict terminal ownership', () => {
+  const f = fixture();
+  const token = 'custom:original', id = 'custom:next';
+  f.state.agentProviders.set('custom', {hasStatus: true, statusKeyMode: 'runtime', statusMode: 'runtime'});
+  for (const key of [id, token]) f.state.sessionProviders.set(key, 'custom');
+  f.state.terminals.set(token, {exited: false});
+  const update = (fields) => f.controller.applyAgents([agent(id, {provider: 'custom', runtimeToken: token, kind: 'interactive', ...fields})]);
+  assert.equal(f.controller.classifyAgent(token), 'unknown-open');
+  update({state: 'working'});
+  assert.deepEqual([...f.state.runningAgents.keys()], [token]);
+  assert.equal(f.controller.classifyAgent(token), 'working');
+  assert.equal(f.state.newToReal.size, 0, 'status must not adopt an unconfirmed native ID');
+  update({state: 'unknown'});
+  assert.equal(f.controller.classifyAgent(token), 'unknown-open');
+  update({state: 'idle', turnStatus: 'failed'});
+  assert.equal(f.controller.classifyAgent(token), 'failed');
+  update({state: 'idle', turnStatus: 'interrupted'});
+  assert.equal(f.controller.classifyAgent(token), 'interrupted');
+  update({state: 'blocked', turnStatus: 'failed'});
+  assert.equal(f.controller.classifyAgent(token), 'blocked');
+  f.state.newToReal.set(token, id);
+  f.state.realToNew.set(id, token);
+  update({state: 'idle'});
+  assert.deepEqual([...f.state.runningAgents.keys()], [id]);
+  assert.equal(f.controller.classifyAgent(id), 'open');
+  assert.equal(f.controller.classifyAgent(token), 'idle', 'the original history key no longer owns this runtime');
+  f.controller.applyAgents([]);
+  assert.equal(f.controller.classifyAgent(id), 'unknown-open');
+  f.state.terminals.get(token).exited = true;
+  assert.equal(f.controller.classifyAgent(id), 'idle');
+  assert.equal(f.completions.length, 0);
+});
+
+test('status key and classification capabilities are independent and override built-in names', () => {
+  for (const [provider, statusKeyMode, statusMode, expectedKey, expectedKind] of [
+    ['custom', 'session', 'runtime', 'session', 'failed'],
+    ['claude', 'runtime', 'basic', 'runtime', 'open'],
+    ['codex', 'session', 'basic', 'session', 'open'],
+  ]) {
+    const f = fixture();
+    const id = `${provider}:session`, token = `${provider}:runtime`;
+    f.state.agentProviders.set(provider, {hasStatus: true, statusKeyMode, statusMode});
+    for (const key of [id, token]) f.state.sessionProviders.set(key, provider);
+    f.controller.applyAgents([agent(id, {provider, runtimeToken: token, kind: 'interactive', state: 'idle', turnStatus: 'failed'})]);
+    const key = expectedKey === 'runtime' ? token : id;
+    assert.deepEqual([...f.state.runningAgents.keys()], [key], provider);
+    assert.equal(f.controller.classifyAgent(key), expectedKind, provider);
+  }
+});

@@ -35,13 +35,13 @@ export function createAgentController(deps) {
 
   function classifyAgent(id) {
     const provider = state.sessionProviders?.get(id) || 'claude';
-    const hasStatus = providerCapabilities(state, provider).hasStatus;
+    const {hasStatus, statusMode} = providerCapabilities(state, provider);
     if (!hasStatus) {
       const terminal = terminalForSession(state, id);
       return terminal && !terminal.exited ? 'unknown-open' : 'idle';
     }
     const agent = state.runningAgents.get(id) || state.runningAgents.get(state.realToNew.get(id));
-    if (provider === 'codex' || provider === 'antigravity') {
+    if (statusMode === 'runtime') {
       const owner = state.newToReal.get(id);
       if (owner && owner !== id) return 'idle';
       if (!isBusy(agent) && agent?.state !== 'blocked' && ['failed', 'interrupted'].includes(agent?.turnStatus)) return agent.turnStatus;
@@ -189,7 +189,9 @@ export function createAgentController(deps) {
     onAgents?.(safeList);
     const next = new Map();
     for (const agent of safeList) {
-      const id = agent?.provider && agent.provider !== 'claude' && agent.runtimeToken
+      const provider = agent?.provider || state.sessionProviders?.get(agent?.sessionId) || 'claude';
+      const {statusKeyMode} = providerCapabilities(state, provider);
+      const id = statusKeyMode === 'runtime' && agent?.runtimeToken
         ? (state.newToReal.get(agent.runtimeToken) === agent.sessionId ? agent.sessionId : agent.runtimeToken)
         : agent?.sessionId;
       if (id) next.set(id, agent);
