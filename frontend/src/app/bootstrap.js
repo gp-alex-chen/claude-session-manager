@@ -395,6 +395,11 @@ export function createApplication(deps) {
     subscribe('usage:changed', events => {
       if (current() && Array.isArray(events)) return usageController.observeUsageChanged(events);
     });
+    subscribe('delivery:changed', event => {
+      if (current() && event && typeof event === 'object' && !Array.isArray(event)) {
+        return Promise.all([reviewFeedbackController.observeDeliveryChanged(event), fileInstructionController.observeDeliveryChanged(event)]);
+      }
+    });
     subscribe('sessions:history-changed', ids => {
       if (current() && Array.isArray(ids)) return sessionController.requestHistoryRefresh(ids).catch(() => {});
     });

@@ -215,6 +215,7 @@ func (a *App) startup(ctx context.Context) {
 		a.recoverReviewFeedback()
 		if a.reviewFeedbackCurrent(ctx) {
 			go a.runReviewFeedback(ctx)
+			go a.runFileDeliveryWatch(ctx)
 		}
 	}
 	if !current {

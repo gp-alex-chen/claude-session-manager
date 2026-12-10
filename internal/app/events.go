@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 
@@ -88,7 +89,7 @@ func (d *eventDispatcher) enqueue(e provider.Event) {
 		case e.DeliveryKind == "review_feedback" && e.ReviewID != "":
 			d.delivery[deliveryChange{Kind: e.DeliveryKind, ReviewID: e.ReviewID}] = struct{}{}
 		case e.DeliveryKind == "file_instruction" && e.SessionID != "":
-			d.delivery[deliveryChange{Kind: e.DeliveryKind, TargetID: e.SessionID}] = struct{}{}
+			d.delivery[deliveryChange{Kind: e.DeliveryKind, TargetID: e.SessionID, ReviewID: e.ReviewID}] = struct{}{}
 		}
 	default:
 		d.mu.Unlock()
@@ -161,6 +162,26 @@ func (d *eventDispatcher) retain(b eventBatch) {
 	}
 	for _, item := range b.delivery {
 		d.delivery[item] = struct{}{}
+	}
+}
+
+// A watcher compares compact view stamps after each successful document read.
+// Neither an unchanged self-write nor an unrelated record invalidates a view.
+func deliverySnapshotObserver[T comparable](changed func(string)) func(map[string][]T) {
+	var previous map[string][]T
+	return func(next map[string][]T) {
+		for key, values := range next {
+			old, known := previous[key]
+			if !known || !slices.Equal(old, values) {
+				changed(key)
+			}
+		}
+		for key := range previous {
+			if _, exists := next[key]; !exists {
+				changed(key)
+			}
+		}
+		previous = next
 	}
 }
 

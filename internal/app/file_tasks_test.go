@@ -209,3 +209,71 @@ func TestFileInstructionRechecksPreparedInstanceAtNativeWrite(t *testing.T) {
 		t.Fatal("prepared confirmation reached replacement instance", result, err)
 	}
 }
+
+func TestFileDeliveryEventsFollowPreparedSubmittedAndTranscriptReceipt(t *testing.T) {
+	a, p, path := fileTaskApp(t, provider.Antigravity)
+	key := "antigravity:" + p.id
+	want := deliveryChange{Kind: "file_instruction", TargetID: key}
+	item, err := a.PrepareFileInstruction(FileInstructionRequest{Target: key, Path: path, Instruction: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectDeliveryInvalidation(t, a, want)
+	result, err := a.SendFileInstruction(item.ID, true)
+	if err != nil || result.Stage != "submitted" {
+		t.Fatal(result, err)
+	}
+	expectDeliveryInvalidation(t, a, want)
+	p.receipt = "fixture-receipt"
+	items, err := a.ListFileInstructions(key)
+	if err != nil || len(items) != 1 || items[0].Stage != "accepted" {
+		t.Fatal(items, err)
+	}
+	expectDeliveryInvalidation(t, a, want)
+	if _, err := a.ListFileInstructions(key); err != nil || len(a.currentEvents().take().delivery) != 0 {
+		t.Fatal("terminal receipt replayed invalidation", err)
+	}
+}
+
+func TestFileDeliveryObserverAndRecoveryTrackExternalJournalChanges(t *testing.T) {
+	a, p, path := fileTaskApp(t, provider.Codex)
+	key := "codex:" + p.id
+	external := state.NewStore(p.dir)
+	item := state.FileTask{ID: "external-fixture", Target: key, Path: path, Dir: p.dir, Hash: "fixture", Text: "fixture", Stage: "prepared"}
+	if err := external.PutFileTask(item); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	changes, err := a.store.WatchFileTaskChanges(ctx)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer closeDeliveryWatch(t, cancel, changes)
+	observe := a.fileDeliveryObserver(a.currentEvents())
+	read := func() {
+		items, err := a.store.FileTaskSnapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		observe(items)
+	}
+	want := deliveryChange{Kind: "file_instruction", TargetID: key}
+	read()
+	expectDeliveryInvalidation(t, a, want)
+	if changed, err := external.TransitionFileTask(item.ID, "prepared", "dispatching", "fixture", "", ""); err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	awaitReviewEvent(t, changes)
+	read()
+	expectDeliveryInvalidation(t, a, want)
+	read()
+	if len(a.currentEvents().take().delivery) != 0 {
+		t.Fatal("unchanged file journal replayed events")
+	}
+	items, err := a.ListFileInstructions(key)
+	if err != nil || len(items) != 1 || items[0].Stage != "unknown" {
+		t.Fatal("recovery did not mark incomplete delivery unknown", items, err)
+	}
+	expectDeliveryInvalidation(t, a, want)
+}

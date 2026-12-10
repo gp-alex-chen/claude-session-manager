@@ -4,10 +4,12 @@ import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
 
 const DEFAULT_INSTRUCTION = '请读取这份审核报告，并在当前会话反馈核对结果。';
 
-export function createReviewFeedbackController({state, backend, documentRef, el, setStatus, workspaceRoot, onOpenParent, onFocusParent, onFileFeedback, setIntervalFn = setInterval, clearIntervalFn = clearInterval}) {
+export function createReviewFeedbackController({state, backend, documentRef, el, setStatus, workspaceRoot, onOpenParent, onFocusParent, onFileFeedback, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout}) {
   let overlay, dialog, body, reportPreview, meta, reportLocation, message, history, send, closeButton, refreshButton, parentButton;
   let target = null, view = null, generation = 0, busy = false, loading = null, timer = null;
   let modal;
+  let pendingDelivery = false, receiptPending = false, receiptDelay = 1500;
+  const deferredFileTargets = new Set();
 
   const button = (text, cls, action) => createButton(el, text, cls, action);
   const field = (text, input) => createField(el, text, input);
@@ -54,16 +56,54 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
     for (const item of [...legacyPending, ...recent]) {
       const row = createDeliveryRecord({el, item});
       if(item.stage === 'queued') row.appendChild(button('取消发送', 'review-secondary', async () => {
-        if(busy) return;busy = true;update();
-        try {await backend.CancelReviewFeedback(item.id);await load(false, true);} catch(error) {message.textContent = '取消失败：' + error;}
-        finally {busy = false;update();}
+        if(busy) return;const selected = target;busy = true;clearReceiptTimer();update();
+        try {await backend.CancelReviewFeedback(item.id);if (target === selected && !overlay.hidden) await load(false, true);}
+        catch(error) {if (target === selected && !overlay.hidden) message.textContent = '取消失败：' + error;}
+        finally {if (target === selected && !overlay.hidden) {busy = false;update();await settleDelivery();}}
       }));
       history.appendChild(row);
     }
   }
+  function clearReceiptTimer() {
+    if (timer !== null) clearTimeoutFn(timer);
+    timer = null;
+  }
+  function syncReceiptTimer() {
+    if (!receiptPending) receiptDelay = 1500;
+    if (!receiptPending || !target || overlay.hidden || busy || loading) {clearReceiptTimer();return;}
+    if (timer !== null) return;
+    const selected = target, current = generation;
+    const scheduled = setTimeoutFn(() => {
+      if (timer !== scheduled) return;
+      timer = null;
+      if (target !== selected || current !== generation || overlay.hidden) return;
+      receiptDelay = Math.min(receiptDelay * 2, 12000);
+      pendingDelivery = true;
+      return settleDelivery();
+    }, receiptDelay);
+    timer = scheduled;
+  }
+  function settleDelivery() {
+    if (!target || overlay.hidden) return;
+    if (pendingDelivery && !busy && !loading) return load(false, true);
+    syncReceiptTimer();
+  }
+  function observeDeliveryChanged(event) {
+    if (!target || overlay.hidden || !event || typeof event !== 'object' || Array.isArray(event)) return;
+    if (event.kind === 'review_feedback') {
+      if (event.reviewId !== target.reviewId) return;
+    } else if (event.kind === 'file_instruction') {
+      if (event.reviewId && event.reviewId !== target.reviewId) return;
+      if (!view && event.targetId) {deferredFileTargets.add(event.targetId);return;}
+      if (event.targetId ? event.targetId !== view?.review.parentId : event.reviewId !== target.reviewId) return;
+    } else return;
+    pendingDelivery = true;clearReceiptTimer();
+    return settleDelivery();
+  }
   async function load(capture = false, keepBody = false) {
     if(!target || (busy && !keepBody)) return;
     const selected = target, request = ++generation;
+    pendingDelivery = false;clearReceiptTimer();
     loading = keepBody ? 'status' : 'report';update();
     try {
       const capturedReport = capture ? await backend.CaptureReviewReport(selected.reviewId) : null;
@@ -73,6 +113,10 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
       const updateMessage = !keepBody || !view || (!view.report && result.report);
       const pinnedReport = keepBody ? view?.report : null;
       view = capturedReport || pinnedReport ? {...result, report:capturedReport || pinnedReport} : result;
+      if (deferredFileTargets.has(result.review.parentId)) pendingDelivery = true;
+      deferredFileTargets.clear();
+      receiptPending = providerForSession(state, result.review.parentId, {explicitProvider: result.review.parentProvider}) === 'antigravity'
+        && (result.fileTasks || []).some(item => item.stage === 'submitted');
       reportPreview.textContent = view.report?.body || '尚无已保存的审核报告。';
       meta.textContent = '原会话 · ' + result.review.parentName + (view.report ? ' · 报告 ' + view.report.hash.slice(0,8) : ' · 暂无报告');
       meta.title = result.reportPath || result.review.dir;
@@ -88,12 +132,12 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
     } catch(error) {
       if(request === generation && !overlay.hidden && (!keepBody || !view)) message.textContent = '读取失败：' + error;
     }
-    finally {if(request === generation) {loading = null;update();}}
+    finally {if(request === generation) {loading = null;update();return settleDelivery();}}
   }
   async function queue() {
     if(send.disabled || busy || !view?.report) return;
     const selected = target, reviewed = view, reportID = reviewed.report.id;
-    busy = true;update();
+    busy = true;clearReceiptTimer();update();
     try {
       if (reviewed.canSendFile && onFileFeedback) {
         const hasOpinions = Boolean(body.value.trim());
@@ -122,7 +166,7 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
       const status = result.stage === 'accepted' ? '该反馈已被原会话接收，未重复发送' : result.stage === 'unknown' || result.stage === 'dispatching' ? '该反馈的接收结果待核验，不会自动重发' : view?.canAutoSend ? '反馈已保存并排队，原会话可接收时发送' : '反馈已保存；该 Agent 暂不支持可靠自动投递';
       setStatus(status, view?.canAutoSend && result.stage !== 'unknown' ? 'ok' : 'warn');
     } catch(error) {if(target === selected && !overlay.hidden) message.textContent = '反馈未确认发送：' + error;}
-    finally {if(target === selected && !overlay.hidden) {busy = false;update();}}
+    finally {if(target === selected && !overlay.hidden) {busy = false;update();await settleDelivery();}}
   }
   async function openParent() {
     if(!view || busy) return;
@@ -133,18 +177,18 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
   async function open(session) {
     ensure();if(busy || !session.reviewId) return;
     generation++;target = {...session};view = null;body.value = '';reportPreview.textContent = '';reportLocation.textContent = '';history.innerHTML = '';message.textContent = '正在读取审核结果…';
+    clearReceiptTimer();pendingDelivery = false;receiptPending = false;receiptDelay = 1500;deferredFileTargets.clear();
     if(reportPreview.parentElement) reportPreview.parentElement.open = false;
     modal.open();
     const selected = target;
     await load(false);if(overlay.hidden || target !== selected) return;body.focus();
-    if(timer === null) timer = setIntervalFn(() => {if(!busy && !loading && target) return load(false,true);}, 2000);
   }
   function close() {
     if(busy || !overlay) return;
     generation++;target = null;loading = null;
-    if(timer !== null) {clearIntervalFn(timer);timer = null;}
+    clearReceiptTimer();pendingDelivery = false;receiptPending = false;receiptDelay = 1500;deferredFileTargets.clear();
     modal.close();
   }
   function stop() {busy = false;close();}
-  return {open, close, stop, refreshStatus:()=>load(false,true)};
+  return {open, close, stop, refreshStatus:()=>{pendingDelivery = true;return settleDelivery();}, observeDeliveryChanged};
 }

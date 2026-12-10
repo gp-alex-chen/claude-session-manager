@@ -4,6 +4,7 @@ import {createReviewFeedbackController} from '../src/reviews/feedback.js';
 
 function fixture(overrides = {}, options = {}) {
   let documentRef, tick;
+  let timeoutID = 0;const timeouts = new Map();
   class Node {
     constructor(tag, cls = '', text = '') {Object.assign(this,{tag,className:cls,textContent:text,children:[],value:'',dataset:{},listeners:new Map(),hidden:false});}
     set innerHTML(value) {this.children = [];}
@@ -26,16 +27,17 @@ function fixture(overrides = {}, options = {}) {
     CancelReviewFeedback:async()=>{feedback=feedback.map(item=>({...item,stage:'canceled'}));},
     ...overrides,
   };
-  const controller=createReviewFeedbackController({backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),setStatus:(...args)=>statuses.push(args),onOpenParent:async parent=>opened.push(parent),onFileFeedback:options.onFileFeedback,setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;}});
-  return {controller,backend,documentRef,workspaceRoot,queued,opened,statuses,q:s=>documentRef.body.querySelector(s),tick:()=>tick?.(),hasTimer:()=>Boolean(tick),setReport:value=>{report=value;},setFeedback:value=>{feedback=value;}};
+  const controller=createReviewFeedbackController({backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),setStatus:(...args)=>statuses.push(args),onOpenParent:async parent=>opened.push(parent),onFileFeedback:options.onFileFeedback,setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;},
+    setTimeoutFn:(callback,delay)=>{timeouts.set(++timeoutID,{callback,delay});return timeoutID;},clearTimeoutFn:id=>timeouts.delete(id)});
+  return {controller,backend,documentRef,workspaceRoot,queued,opened,statuses,q:s=>documentRef.body.querySelector(s),tick:()=>tick?.(),hasTimer:()=>Boolean(tick)||timeouts.size>0,timerDelay:()=>timeouts.values().next().value?.delay,fireTimer:()=>{const [id,timer]=timeouts.entries().next().value;timeouts.delete(id);return timer.callback();},setReport:value=>{report=value;},setFeedback:value=>{feedback=value;}};
 }
 
-test('feedback pins the reviewed version, preserves optional opinions during polling and confirms one delivery', async()=>{
+test('feedback pins the reviewed version, preserves optional opinions during delivery updates and confirms one delivery', async()=>{
   const f=fixture();await f.controller.open({reviewId:'review'});
   assert.equal(f.queued.length,0);assert.equal(f.workspaceRoot.inert,true);
   f.q('#review-feedback-body').value='user approved subset';
   f.setReport({id:'report-2',body:'later output',hash:'99999999'});
-  await f.tick();
+  await f.controller.observeDeliveryChanged({kind:'review_feedback',reviewId:'review'});
   assert.equal(f.q('#review-feedback-body').value,'user approved subset');
   await f.q('#review-feedback-send').click();
   assert.deepEqual(f.queued,[{reviewId:'review',reportId:'report-1',body:'original audit',instruction:'user approved subset'}]);
@@ -55,7 +57,7 @@ test('duplicate confirm does not start a second in-flight request and unknown de
   const first=f.q('#review-feedback-send').click();await f.q('#review-feedback-send').click();
   assert.equal(f.queued.length,1);
   finish({id:'delivery',stage:'unknown'});await first;
-  f.setFeedback([{id:'delivery',stage:'unknown',message:'do not retry'}]);await f.tick();
+  f.setFeedback([{id:'delivery',stage:'unknown',message:'do not retry'}]);await f.controller.observeDeliveryChanged({kind:'review_feedback',reviewId:'review'});
   const row=f.q('.review-feedback-record');assert.equal(row.children[0].textContent,'结果未知');assert.equal(row.children.length,2);
   f.controller.stop();
 });
@@ -125,7 +127,7 @@ test('idempotent accepted and unknown responses never reopen the parent or claim
   }
 });
 
-test('a pending status poll keeps the opinion field focused and lets the user prepare the pinned report', async () => {
+test('a pending status update keeps the opinion field focused and lets the user prepare the pinned report', async () => {
   const saved = [], handoff = [];
   const f = fixture({
     SaveReviewFeedbackFile: async request => {
@@ -142,7 +144,7 @@ test('a pending status poll keeps the opinion field focused and lets the user pr
   body.value = '请核对本轮修复';
   const pending = Promise.withResolvers();
   f.backend.GetReviewFeedbackView = () => pending.promise;
-  const polling = f.tick();
+  const polling = f.controller.observeDeliveryChanged({kind:'review_feedback',reviewId:'review'});
   f.setReport({id: 'report-2', body: 'new version', hash: '87654321'});
   try {
     assert.equal(body.disabled, false);
@@ -167,9 +169,87 @@ test('status refreshes keep the report-version error visible until the user relo
   await f.q('#review-feedback-send').click();
   const message = f.q('.review-feedback-dialog').children.find(node => node.textContent.includes('审核报告文件已变化'));
   assert.ok(message);
-  await f.tick();
+  await f.controller.observeDeliveryChanged({kind:'review_feedback',reviewId:'review'});
   assert.match(message.textContent, /请点击“读取最新报告”后再回传/);
   await f.q('#review-feedback-refresh').click();
   assert.match(message.textContent, /留空只回传审核报告/);
   f.controller.stop();
+});
+
+test('feedback without unresolved AG file receipts has no timer and refreshes only matching delivery events', async () => {
+  const f = fixture();let reads = 0;const original = f.backend.GetReviewFeedbackView;
+  f.backend.GetReviewFeedbackView = async id => {reads++;return {...await original(id), fileTasks: [{id: 'codex-pending', stage: 'submitted'}]};};
+  await f.controller.open({reviewId: 'review'});assert.equal(f.hasTimer(), false);
+  f.q('#review-feedback-body').value = '保留我的意见';f.setReport({id: 'new-report', body: 'new', hash: 'new-hash'});
+  await f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'other'});
+  await f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'other'});assert.equal(reads, 1);
+  await f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'review'});
+  await f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'codex:parent'});
+  assert.equal(reads, 3);assert.equal(f.q('#review-feedback-body').value, '保留我的意见');
+  assert.equal(f.q('#review-report-preview').textContent, 'original audit');assert.equal(f.hasTimer(), false);f.controller.stop();
+});
+
+test('delivery events during initial load and capture coalesce without replacing the pinned version or draft', async () => {
+  const f = fixture();const original = f.backend.GetReviewFeedbackView;let finishInitial, finishCapture, reads = 0;
+  f.backend.GetReviewFeedbackView = id => {reads++;return reads === 1 ? new Promise(resolve => {finishInitial = resolve;}) : original(id);};
+  const opening = f.controller.open({reviewId: 'review'});
+  f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'review'});
+  f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'review'});
+  finishInitial(await original('review'));await opening;assert.equal(reads, 2);
+  f.q('#review-feedback-body').value = 'capture时也保留';
+  f.backend.CaptureReviewReport = () => new Promise(resolve => {finishCapture = resolve;});
+  const capture = f.q('#review-feedback-refresh').click();
+  f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'review'});
+  f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'review'});
+  assert.equal(reads, 2);finishCapture({id: 'captured', body: 'captured version', hash: 'capture-hash'});await capture;
+  assert.equal(reads, 4);assert.equal(f.q('#review-report-preview').textContent, 'captured version');
+  assert.equal(f.q('#review-feedback-body').value, 'capture时也保留');f.controller.stop();
+});
+
+test('AG submitted feedback receipts use one-shot backoff and stop as soon as all are terminal', async () => {
+  let stage = 'submitted', reads = 0;
+  const f = fixture({GetReviewFeedbackView: async () => {reads++;return {
+    review: {id: 'review', parentId: 'antigravity:parent', parentProvider: 'antigravity', parentName: 'Parent'},
+    report: {id: 'report', body: 'pinned', hash: 'report-hash'}, feedback: [], fileTasks: [{id: 'task', stage}], canSendFile: true};}});
+  await f.controller.open({reviewId: 'review'});assert.equal(f.timerDelay(), 1500);
+  await f.fireTimer();assert.equal(f.timerDelay(), 3000);await f.fireTimer();assert.equal(f.timerDelay(), 6000);
+  stage = 'accepted';await f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'antigravity:parent'});
+  assert.equal(f.hasTimer(), false);assert.equal(reads, 4);
+  stage = 'submitted';await f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'antigravity:parent'});
+  assert.equal(f.timerDelay(), 1500);f.controller.close();assert.equal(f.hasTimer(), false);
+  await f.controller.open({reviewId: 'review'});assert.equal(f.timerDelay(), 1500);f.controller.stop();assert.equal(f.hasTimer(), false);
+});
+
+test('feedback file events during initial lookup are matched after the parent becomes known', async () => {
+  let finish, reads = 0;
+  const result = stage => ({review: {id: 'review', parentId: 'antigravity:parent', parentName: 'Parent'},
+    report: {id: 'report', body: 'pinned', hash: 'report-hash'}, feedback: [], fileTasks: [{id: 'task', stage}]});
+  const f = fixture({GetReviewFeedbackView: () => ++reads === 1 ? new Promise(resolve => {finish = resolve;}) : Promise.resolve(result('accepted'))});
+  const opening = f.controller.open({reviewId: 'review'});
+  f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'unrelated'});
+  f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'antigravity:parent'});
+  finish(result('submitted'));await opening;
+  assert.equal(reads, 2);assert.equal(f.hasTimer(), false);assert.equal(f.q('.review-feedback-record').children[0].textContent, '已接收');f.controller.stop();
+});
+
+test('delivery events during cancellation merge into its subsequent status read and preserve the draft', async () => {
+  let finish, reads = 0;const f = fixture({CancelReviewFeedback: () => new Promise(resolve => {finish = resolve;})});
+  f.setFeedback([{id: 'queued', stage: 'queued'}]);const original = f.backend.GetReviewFeedbackView;
+  f.backend.GetReviewFeedbackView = id => {reads++;return original(id);};
+  await f.controller.open({reviewId: 'review'});f.q('#review-feedback-body').value = '取消期间的草稿';
+  const canceling = f.q('.review-feedback-record').children[2].click();
+  f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'review'});
+  f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'review'});assert.equal(reads, 1);
+  finish();await canceling;assert.equal(reads, 2);assert.equal(f.q('#review-feedback-body').value, '取消期间的草稿');
+  assert.equal(f.q('#review-report-preview').textContent, 'original audit');f.controller.stop();
+});
+
+test('feedback close and reopen discard old delivery work and do not arm an old AG receipt timer', async () => {
+  let finish;const original = {review: {id: 'old', parentId: 'antigravity:old'},
+    report: {id: 'old', body: 'old report', hash: 'old-hash'}, feedback: [], fileTasks: [{id: 'old', stage: 'submitted'}]};
+  const f = fixture({GetReviewFeedbackView: id => id === 'old' ? new Promise(resolve => {finish = resolve;})
+    : Promise.resolve({review: {id, parentId: 'codex:new'}, report: {id: 'new', body: 'new report', hash: 'new-hash'}, feedback: []})});
+  const old = f.controller.open({reviewId: 'old'});f.controller.observeDeliveryChanged({kind: 'review_feedback', reviewId: 'old'});
+  f.controller.close();await f.controller.open({reviewId: 'new'});finish(original);await old;
+  assert.equal(f.q('#review-report-preview').textContent, 'new report');assert.equal(f.hasTimer(), false);f.controller.stop();
 });

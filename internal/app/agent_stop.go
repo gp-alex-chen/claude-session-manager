@@ -59,6 +59,7 @@ func (a *App) completeStop(generation uint64, done chan struct{}, reopen bool) {
 	a.lifecycle.completeStop(generation, done, reopen)
 	if reopen {
 		a.signalProviderUpdate()
+		a.signalReviewFeedback()
 	}
 }
 

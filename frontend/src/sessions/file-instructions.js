@@ -3,12 +3,13 @@ import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
 
 const DEFAULT_INSTRUCTION = '按文件中的要求执行，并在当前会话说明结果。';
 
-export function createFileInstructionController({backend, documentRef, el, workspaceRoot, setStatus, onFocusTarget, writeClipboard, setIntervalFn = setInterval, clearIntervalFn = clearInterval}) {
+export function createFileInstructionController({backend, documentRef, el, workspaceRoot, setStatus, onFocusTarget, writeClipboard, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout}) {
   let overlay, dialog, pathNode, instruction, preview, message, history, send, choose, closeButton, dismissButton, readyNote;
   let title, instructionField, continuationText, continuationField;
   let target = null, file = null, activeTaskID = '', busy = false, attempted = false, generation = 0, historyRequest = 0, timer = null;
   let modal;
   let continuation = null;
+  let loading = null, pendingDelivery = false, receiptPending = false, receiptDelay = 1500;
   const button = (text, cls, action) => createButton(el, text, cls, action);
   const manualContinuation = () => continuation && target?.provider === 'claude';
   function ensure() {
@@ -57,13 +58,46 @@ export function createFileInstructionController({backend, documentRef, el, works
     preview.textContent = !file || manual ? '' : locked ? instruction.value.trim()
       : `请读取「${file.path}」，${instruction.value.trim()}`;
   }
+  function clearReceiptTimer() {
+    if (timer !== null) clearTimeoutFn(timer);
+    timer = null;
+  }
+  function syncReceiptTimer() {
+    if (!receiptPending) receiptDelay = 1500;
+    if (!receiptPending || !target || overlay.hidden || busy || loading) {clearReceiptTimer();return;}
+    if (timer !== null) return;
+    const selected = target, current = generation;
+    const scheduled = setTimeoutFn(() => {
+      if (timer !== scheduled) return;
+      timer = null;
+      if (target !== selected || current !== generation || overlay.hidden) return;
+      receiptDelay = Math.min(receiptDelay * 2, 12000);
+      pendingDelivery = true;
+      return settleDelivery();
+    }, receiptDelay);
+    timer = scheduled;
+  }
+  function settleDelivery() {
+    if (!target || overlay.hidden) return;
+    if (pendingDelivery && !busy && !loading) return loadHistory();
+    syncReceiptTimer();
+  }
+  function observeDeliveryChanged(event) {
+    if (!target || overlay.hidden || manualContinuation() || !event || typeof event !== 'object' || Array.isArray(event)
+      || event.kind !== 'file_instruction' || event.targetId !== target.id
+      || continuation && event.reviewId && event.reviewId !== continuation.reviewId) return;
+    pendingDelivery = true;clearReceiptTimer();
+    return settleDelivery();
+  }
   async function loadHistory() {
     if (!target || busy || manualContinuation()) return;
     const selected = target, request = ++historyRequest, current = generation;
+    const operation = {};loading = operation;pendingDelivery = false;clearReceiptTimer();
     try {
       const items = await backend.ListFileInstructions(selected.id);
       if (target !== selected || current !== generation || request !== historyRequest || overlay.hidden) return;
       const visibleItems = continuation ? items.filter(item => item.reviewId === continuation.reviewId) : items;
+      receiptPending = target.provider === 'antigravity' && visibleItems.some(item => item.stage === 'submitted');
       const latest = visibleItems.find(item => item.id === activeTaskID);
       if (attempted && latest && ['accepted','submitted','unknown','canceled'].includes(latest.stage)) message.textContent = latest.message || '';
       history.innerHTML = '';
@@ -72,14 +106,19 @@ export function createFileInstructionController({backend, documentRef, el, works
       if (target === selected && current === generation && request === historyRequest && (!continuation || !message.textContent)) {
         message.textContent = '读取投递记录失败：' + error;
       }
+    } finally {
+      if (loading === operation) {
+        loading = null;
+        if (target === selected && current === generation && request === historyRequest && !overlay.hidden) return settleDelivery();
+      }
     }
   }
   async function chooseFile() {
     if (busy || attempted || continuation) return;
-    const selected = target, current = generation;busy = true;update();
+    const selected = target, current = generation;busy = true;clearReceiptTimer();update();
     try {const result = await backend.ChooseInstructionFile();if (target === selected && current === generation && result?.path) {file = result;pathNode.textContent = file.path;pathNode.title = file.path;message.textContent = '';}}
     catch (error) {if (target === selected && current === generation) message.textContent = '选择文件失败：' + error;}
-    finally {if (target === selected && current === generation) {busy = false;update();}}
+    finally {if (target === selected && current === generation) {busy = false;update();await settleDelivery();}}
   }
   async function submit() {
     if (send.disabled || busy || attempted || !target) return;
@@ -101,7 +140,7 @@ export function createFileInstructionController({backend, documentRef, el, works
       return;
     }
     if (!file) return;
-    const selected = target, current = generation;busy = true;attempted = true;++historyRequest;update();
+    const selected = target, current = generation;busy = true;attempted = true;++historyRequest;clearReceiptTimer();update();
     activeTaskID = '';
     try {
       const request = {target:selected.id, path:file.path, instruction:instruction.value.trim(), expectedHash:file.hash || ''};
@@ -125,8 +164,7 @@ export function createFileInstructionController({backend, documentRef, el, works
   }
   async function open(session, preset = {}) {
     ensure();generation++;target = {...session};file = preset.file || null;continuation = preset.continuation || null;activeTaskID = '';busy = false;attempted = false;instruction.value = preset.instruction || DEFAULT_INSTRUCTION;pathNode.textContent = file?.path || '尚未选择文件';pathNode.title = file?.path || '';history.innerHTML = '';
-    if (timer !== null) clearIntervalFn(timer);
-    timer = null;
+    clearReceiptTimer();loading = null;pendingDelivery = false;receiptPending = false;receiptDelay = 1500;
     title.textContent = !continuation ? '发送文件指令' : manualContinuation() ? '复审材料' : '确认继续审核';
     continuationText.value = continuation?.body || '';
     message.textContent = preset.message || (manualContinuation() ? '复制本轮材料，在该 Claude 审核会话中粘贴并提交。' : '');
@@ -134,19 +172,17 @@ export function createFileInstructionController({backend, documentRef, el, works
     update();
     if (continuation) dismissButton.focus();else choose.focus();
     if (manualContinuation()) return;
-    const opened = target, current = generation;
-    await loadHistory();if (overlay.hidden || target !== opened || generation !== current) return;timer = setIntervalFn(loadHistory, 1500);
+    await loadHistory();
   }
   function close(back = false) {
     if (busy) return;
     generation++;target = null;
-    if (timer !== null) clearIntervalFn(timer);
-    timer = null;
+    clearReceiptTimer();loading = null;pendingDelivery = false;receiptPending = false;receiptDelay = 1500;
     const onDismiss = continuation?.onDismiss;
     continuation = null;
     modal?.close({restoreFocus: !onDismiss});
     if (onDismiss) onDismiss(back && !attempted);
   }
   function stop() {busy = false;continuation = null;close();}
-  return {open, close, stop, refreshStatus:loadHistory};
+  return {open, close, stop, refreshStatus:loadHistory, observeDeliveryChanged};
 }

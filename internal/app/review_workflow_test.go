@@ -523,3 +523,98 @@ func TestQueuedReviewFeedbackSurvivesShutdownAndRestoredParentAcceptsOnce(t *tes
 		t.Fatalf("queued recovery sent=%d/%d", p.sent, next.sent)
 	}
 }
+
+func expectDeliveryInvalidation(t *testing.T, a *App, want deliveryChange) {
+	t.Helper()
+	batch := a.currentEvents().take()
+	if len(batch.delivery) != 1 || batch.delivery[0] != want {
+		t.Fatalf("durable transition did not invalidate its exact delivery view, got=%+v want=%+v", batch.delivery, want)
+	}
+}
+
+func TestReviewDeliveryEventsFollowPersistedCaptureQueueCancelAndDispatch(t *testing.T) {
+	p := &workflowProvider{ready: true}
+	a := newWorkflowApp(t, state.NewStore(t.TempDir()), p)
+	want := deliveryChange{Kind: "review_feedback", ReviewID: "review"}
+	report := seedWorkflowReport(t, a)
+	expectDeliveryInvalidation(t, a, want)
+	request := ReviewFeedbackRequest{ReviewID: "review", ReportID: report.ID, Body: report.Body, Instruction: "fixture"}
+	item, err := a.QueueReviewFeedback(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectDeliveryInvalidation(t, a, want)
+	if err = a.CancelReviewFeedback(item.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectDeliveryInvalidation(t, a, want)
+	if _, err = a.QueueReviewFeedback(request); err != nil {
+		t.Fatal(err)
+	}
+	expectDeliveryInvalidation(t, a, want)
+	p.afterSend = func() {
+		doc, err := a.store.Reviews()
+		if err != nil || doc.Feedback[len(doc.Feedback)-1].Stage != "dispatching" {
+			t.Fatal("dispatch event must follow durable state", doc.Feedback, err)
+		}
+		expectDeliveryInvalidation(t, a, want)
+	}
+	a.processReviewFeedback(a.lifecycle.ctx)
+	expectDeliveryInvalidation(t, a, want)
+	doc, err := a.store.Reviews()
+	if err != nil || doc.Feedback[len(doc.Feedback)-1].Stage != "accepted" {
+		t.Fatal("final receipt not durably accepted", doc.Feedback, err)
+	}
+	a.processReviewFeedback(a.lifecycle.ctx)
+	if len(a.currentEvents().take().delivery) != 0 {
+		t.Fatal("idle scan replayed delivery event")
+	}
+}
+
+func closeDeliveryWatch(t *testing.T, cancel context.CancelFunc, changes <-chan struct{}) {
+	t.Helper()
+	cancel()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case _, ok := <-changes:
+			if !ok {
+				return
+			}
+		case <-deadline:
+			t.Error("delivery document watcher did not close")
+			return
+		}
+	}
+}
+
+func TestReviewDeliveryObserverPublishesExternalReportWithoutQueuedWork(t *testing.T) {
+	root := t.TempDir()
+	a := newWorkflowApp(t, state.NewStore(root), &workflowProvider{})
+	seedWorkflowReport(t, a)
+	_ = a.currentEvents().take()
+	ctx, cancel := context.WithCancel(context.Background())
+	changes, err := a.store.WatchReviewChanges(ctx)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer closeDeliveryWatch(t, cancel, changes)
+	observe := a.reviewDeliveryObserver(a.currentEvents())
+	if a.processReviewFeedbackObserved(a.lifecycle.ctx, observe) {
+		t.Fatal("empty feedback queue was not idle")
+	}
+	expectDeliveryInvalidation(t, a, deliveryChange{Kind: "review_feedback", ReviewID: "review"})
+	if _, err := state.NewStore(root).PutReviewReport(state.ReviewReport{ID: "another-version", ReviewID: "review", Body: "external fixture report", Source: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	awaitReviewEvent(t, changes)
+	if a.processReviewFeedbackObserved(a.lifecycle.ctx, observe) {
+		t.Fatal("report update created dispatch work")
+	}
+	expectDeliveryInvalidation(t, a, deliveryChange{Kind: "review_feedback", ReviewID: "review"})
+	a.processReviewFeedbackObserved(a.lifecycle.ctx, observe)
+	if len(a.currentEvents().take().delivery) != 0 {
+		t.Fatal("unchanged review document replayed events")
+	}
+}

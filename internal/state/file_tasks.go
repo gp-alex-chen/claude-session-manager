@@ -1,9 +1,13 @@
 package state
 
 import (
+	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/winwatch"
 )
 
 type FileTask struct {
@@ -34,6 +38,30 @@ func (s *Store) FileTasks() ([]FileTask, error) {
 	defer s.mu.Unlock()
 	return s.fileTasksLocked()
 }
+
+// FileTaskSnapshot takes the document lease only for a consistent read.
+// A concurrent instance may atomically replace the journal at any phase.
+func (s *Store) FileTaskSnapshot() (items []FileTask, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err = s.withDocumentLock(".file-tasks.lock", func() error {
+		var readErr error
+		items, readErr = s.fileTasksLocked()
+		return readErr
+	})
+	return
+}
+
+func (s *Store) WatchFileTaskChanges(ctx context.Context) (<-chan struct{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.dir, 0700); err != nil {
+		return nil, err
+	}
+	return winwatch.WatchDir(ctx, s.dir, func(filename string) bool { return strings.EqualFold(filename, "file-tasks.json") })
+}
+
 func (s *Store) mutateFileTasks(fn func(*[]FileTask) (bool, error)) error {
 	return mutateJSONDocument(s, ".file-tasks.lock", "file-tasks.json", s.fileTasksLocked, fn)
 }
@@ -77,17 +105,30 @@ func (s *Store) WithFileTaskDispatch(fn func() error) error {
 	return s.withDocumentLock(".file-task-dispatch.lock", fn)
 }
 func (s *Store) RecoverFileTasks() error {
-	return s.WithFileTaskDispatch(func() error {
+	_, err := s.RecoverFileTaskChanges()
+	return err
+}
+
+// RecoverFileTaskChanges reports only records changed by a successful recovery
+// transaction, so callers can publish the exact invalidations after persistence.
+func (s *Store) RecoverFileTaskChanges() ([]FileTask, error) {
+	var recovered []FileTask
+	err := s.WithFileTaskDispatch(func() error {
 		return s.mutateFileTasks(func(items *[]FileTask) (bool, error) {
 			changed := false
 			for i := range *items {
 				if (*items)[i].Stage == "dispatching" {
 					(*items)[i].Stage = "unknown"
 					(*items)[i].Message = "上次发送结果未知，未自动重发；请查看目标会话"
+					recovered = append(recovered, (*items)[i])
 					changed = true
 				}
 			}
 			return changed, nil
 		})
 	})
+	if err != nil {
+		return nil, err
+	}
+	return recovered, nil
 }

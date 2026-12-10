@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -179,11 +180,24 @@ func (a *App) PrepareFileInstruction(req FileInstructionRequest) (state.FileTask
 		return state.FileTask{}, err
 	}
 	a.fileTasks.put(id, target)
+	a.signalFileDelivery(item)
 	return item, nil
 }
 
+func (a *App) signalFileDelivery(item state.FileTask) {
+	a.acceptProviderEvent(provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "file_instruction", SessionID: item.Target, ReviewID: item.ReviewID})
+}
+
+func (a *App) transitionFileTask(item state.FileTask, from, to, message, turnID, receipt string) (bool, error) {
+	changed, err := a.store.TransitionFileTask(item.ID, from, to, message, turnID, receipt)
+	if err == nil && changed {
+		a.signalFileDelivery(item)
+	}
+	return changed, err
+}
+
 func (a *App) fileTask(id string) (state.FileTask, error) {
-	items, err := a.store.FileTasks()
+	items, err := a.store.FileTaskSnapshot()
 	if err != nil {
 		return state.FileTask{}, err
 	}
@@ -208,7 +222,7 @@ func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, e
 		}
 		target := a.fileTasks.get(id)
 		reject := func(cause error) error {
-			_, err := a.store.TransitionFileTask(id, "prepared", "canceled", cause.Error(), "", "")
+			_, err := a.transitionFileTask(item, "prepared", "canceled", cause.Error(), "", "")
 			result, _ = a.fileTask(id)
 			return err
 		}
@@ -268,7 +282,7 @@ func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, e
 			} else if err := a.reviewDeletionError(item.Target); err != nil {
 				return err
 			}
-			changed, err := a.store.TransitionFileTask(id, "prepared", "dispatching", "正在发送，尚未确认接收", "", "")
+			changed, err := a.transitionFileTask(item, "prepared", "dispatching", "正在发送，尚未确认接收", "", "")
 			if err != nil {
 				return err
 			}
@@ -315,7 +329,7 @@ func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, e
 				stage, note = "unknown", "输入写入结果未知，已停止后续提交；请查看目标会话"
 			}
 		}
-		if _, saveErr := a.store.TransitionFileTask(id, "dispatching", stage, note, turn, receipt); saveErr != nil {
+		if _, saveErr := a.transitionFileTask(item, "dispatching", stage, note, turn, receipt); saveErr != nil {
 			return saveErr
 		}
 		result, err = a.fileTask(id)
@@ -335,10 +349,14 @@ func (a *App) ListFileInstructions(key string) ([]state.FileTask, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = a.store.RecoverFileTasks(); err != nil {
+	recovered, err := a.store.RecoverFileTaskChanges()
+	if err != nil {
 		return nil, err
 	}
-	items, err := a.store.FileTasks()
+	for _, item := range recovered {
+		a.signalFileDelivery(item)
+	}
+	items, err := a.store.FileTaskSnapshot()
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +369,7 @@ func (a *App) ListFileInstructions(key string) ([]state.FileTask, error) {
 			p, _ := a.providers.Lookup(ref.Provider)
 			if native, ok := p.(fileTerminalProvider); ok {
 				if receipt := native.FileInstructionReceipt(ref.ID, item.Text); receipt != "" {
-					_, err = a.store.TransitionFileTask(item.ID, "submitted", "accepted", "目标 AG 会话已记录该指令；处理结果请查看原会话", receipt, "native-transcript")
+					_, err = a.transitionFileTask(item, "submitted", "accepted", "目标 AG 会话已记录该指令；处理结果请查看原会话", receipt, "native-transcript")
 					if err != nil {
 						return nil, err
 					}
@@ -365,4 +383,51 @@ func (a *App) ListFileInstructions(key string) ([]state.FileTask, error) {
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+// File journal changes from other application instances need the same push as
+// local transitions. Observe the durable document without dispatching or
+// reconciling transcripts; only a visible submitted receipt drives the latter.
+type fileDeliveryStamp struct {
+	id, reviewID, stage, message, turnID, receipt string
+}
+
+func (a *App) fileDeliveryObserver(dispatcher *eventDispatcher) func([]state.FileTask) {
+	observe := deliverySnapshotObserver[fileDeliveryStamp](func(target string) {
+		a.acceptEventOn(dispatcher, provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "file_instruction", SessionID: target})
+	})
+	return func(items []state.FileTask) {
+		views := map[string][]fileDeliveryStamp{}
+		for _, item := range items {
+			views[item.Target] = append(views[item.Target], fileDeliveryStamp{item.ID, item.ReviewID, item.Stage, item.Message, item.TurnID, item.Receipt})
+		}
+		observe(views)
+	}
+}
+
+func (a *App) runFileDeliveryWatch(ctx context.Context) {
+	d := a.currentEvents()
+	observe := a.fileDeliveryObserver(d)
+	// Same directory-driven scan/retry loop as the review journal, but never
+	// claims a dispatch lease or starts a terminal.
+	runReviewFeedbackLoop(ctx, nil, func() <-chan struct{} {
+		changes, err := a.store.WatchFileTaskChanges(ctx)
+		if err != nil && ctx.Err() == nil {
+			a.log("监听文件任务状态变化失败，暂时定时检查: " + err.Error())
+		}
+		return changes
+	}, func() bool {
+		if ctx.Err() != nil || a.events.Load() != d {
+			return false
+		}
+		items, err := a.store.FileTaskSnapshot()
+		if err != nil {
+			return true
+		}
+		observe(items)
+		return false
+	}, func() (<-chan time.Time, func()) {
+		timer := time.NewTimer(time.Second)
+		return timer.C, func() { timer.Stop() }
+	})
 }

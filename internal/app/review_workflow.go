@@ -237,7 +237,11 @@ func (a *App) CaptureReviewReport(id string) (state.ReviewReport, error) {
 			}
 		}
 	}
-	return a.store.PutReviewReport(state.ReviewReport{ID: uuid.NewString(), ReviewID: rec.ID, Body: text.Text, Source: text.Source, SourceID: text.SourceID, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+	report, err := a.store.PutReviewReport(state.ReviewReport{ID: uuid.NewString(), ReviewID: rec.ID, Body: text.Text, Source: text.Source, SourceID: text.SourceID, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+	if err == nil {
+		a.signalReviewDelivery(rec.ID)
+	}
+	return report, err
 }
 
 // SaveReviewFeedbackFile never queues a legacy review delivery. The file-task
@@ -302,6 +306,7 @@ func (a *App) QueueReviewFeedback(req ReviewFeedbackRequest) (state.ReviewFeedba
 	if err != nil {
 		return state.ReviewFeedback{}, err
 	}
+	a.signalReviewDelivery(item.ReviewID)
 	if item.Stage == "queued" {
 		// Notify even if the material write below fails. The durable record
 		// is sufficient for the worker to repair the derived file.
@@ -316,14 +321,37 @@ func (a *App) QueueReviewFeedback(req ReviewFeedbackRequest) (state.ReviewFeedba
 }
 
 func (a *App) CancelReviewFeedback(id string) error {
-	changed, err := a.store.TransitionReviewFeedback(id, "queued", "canceled", "用户已取消", "")
-	if err == nil && !changed {
-		return errors.New("该反馈已开始发送或已接收，不能取消")
+	doc, err := a.store.ReviewDispatchSnapshot()
+	if err != nil {
+		return err
 	}
-	if changed {
-		a.signalReviewFeedback()
+	for _, item := range doc.Feedback {
+		if item.ID != id {
+			continue
+		}
+		changed, err := a.transitionReviewFeedback(item, "queued", "canceled", "用户已取消", "")
+		if err != nil {
+			return err
+		}
+		if changed {
+			a.signalReviewFeedback()
+			return nil
+		}
+		break
 	}
-	return err
+	return errors.New("该反馈已开始发送或已接收，不能取消")
+}
+
+func (a *App) signalReviewDelivery(id string) {
+	a.acceptProviderEvent(provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_feedback", ReviewID: id})
+}
+
+func (a *App) transitionReviewFeedback(item state.ReviewFeedback, from, to, message, turnID string) (bool, error) {
+	changed, err := a.store.TransitionReviewFeedback(item.ID, from, to, message, turnID)
+	if err == nil && changed {
+		a.signalReviewDelivery(item.ReviewID)
+	}
+	return changed, err
 }
 
 func (a *App) signalReviewFeedback() {
@@ -358,17 +386,51 @@ func (a *App) recoverReviewFeedback() {
 	}
 	if err := a.store.RecoverReviewFeedback(); err != nil {
 		a.log("恢复审核反馈状态失败: " + err.Error())
+		return
+	}
+	for _, item := range doc.Feedback {
+		if item.Stage == "dispatching" {
+			a.signalReviewDelivery(item.ReviewID)
+		}
+	}
+}
+
+type reviewDeliveryStamp struct {
+	kind, id, reportID, stage, message, turnID string
+	restoreAttempted                           bool
+}
+
+func (a *App) reviewDeliveryObserver(dispatcher *eventDispatcher) func(state.ReviewState) {
+	observe := deliverySnapshotObserver[reviewDeliveryStamp](func(id string) {
+		a.acceptEventOn(dispatcher, provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_feedback", ReviewID: id})
+	})
+	return func(doc state.ReviewState) {
+		views := map[string][]reviewDeliveryStamp{}
+		for _, rec := range doc.Sessions {
+			views[rec.ID] = append(views[rec.ID], reviewDeliveryStamp{kind: "session", id: rec.ID, reportID: rec.ReportID})
+		}
+		for _, report := range doc.Reports {
+			views[report.ReviewID] = append(views[report.ReviewID], reviewDeliveryStamp{kind: "report", id: report.ID, reportID: report.Hash})
+		}
+		for _, item := range doc.Feedback {
+			views[item.ReviewID] = append(views[item.ReviewID], reviewDeliveryStamp{
+				kind: "feedback", id: item.ID, reportID: item.ReportID, stage: item.Stage,
+				message: item.Message, turnID: item.TurnID, restoreAttempted: item.RestoreAttempted,
+			})
+		}
+		observe(views)
 	}
 }
 
 func (a *App) runReviewFeedback(ctx context.Context) {
+	observe := a.reviewDeliveryObserver(a.currentEvents())
 	runReviewFeedbackLoop(ctx, a.review.feedbackWake, func() <-chan struct{} {
 		changes, err := a.store.WatchReviewChanges(ctx)
 		if err != nil && ctx.Err() == nil {
 			a.log("监听审核状态变化失败，暂时定时检查: " + err.Error())
 		}
 		return changes
-	}, func() bool { return a.processReviewFeedback(ctx) }, func() (<-chan time.Time, func()) {
+	}, func() bool { return a.processReviewFeedbackObserved(ctx, observe) }, func() (<-chan time.Time, func()) {
 		timer := time.NewTimer(time.Second)
 		return timer.C, func() { timer.Stop() }
 	})
@@ -429,12 +491,19 @@ func hasQueuedReviewFeedback(doc state.ReviewState) bool {
 }
 
 func (a *App) processReviewFeedback(ctx context.Context) bool {
+	return a.processReviewFeedbackObserved(ctx, nil)
+}
+
+func (a *App) processReviewFeedbackObserved(ctx context.Context, observe func(state.ReviewState)) bool {
 	if !a.reviewFeedbackCurrent(ctx) {
 		return false
 	}
 	doc, err := a.store.ReviewDispatchSnapshot()
 	if err != nil {
 		return true // A failed scan cannot prove there is no work.
+	}
+	if observe != nil {
+		observe(doc)
 	}
 	if !hasQueuedReviewFeedback(doc) {
 		return false
@@ -451,6 +520,9 @@ func (a *App) processReviewFeedback(ctx context.Context) bool {
 	// A new queue entry or cancellation may have arrived during dispatch.
 	// Read once more, never cache the snapshot across scans.
 	doc, err = a.store.ReviewDispatchSnapshot()
+	if err == nil && observe != nil {
+		observe(doc)
+	}
 	return err != nil || hasQueuedReviewFeedback(doc)
 }
 
@@ -468,7 +540,7 @@ func (a *App) processReviewFeedbackLocked(ctx context.Context) {
 		}
 		rec, recErr := findReviewSession(doc, item.ReviewID)
 		if recErr != nil || rec.ParentID != item.ParentID {
-			a.store.TransitionReviewFeedback(item.ID, "queued", "canceled", "审核关系已移除，反馈未发送", "")
+			a.transitionReviewFeedback(item, "queued", "canceled", "审核关系已移除，反馈未发送", "")
 			continue
 		}
 		blocked := false
@@ -510,6 +582,7 @@ func (a *App) processReviewFeedbackLocked(ctx context.Context) {
 				a.updateReviewFeedbackWaiting(item, "已尝试恢复，请打开原会话后继续；不会反复启动终端")
 				continue
 			}
+			a.signalReviewDelivery(item.ReviewID)
 			// StartSession resumes the exact native reference and never falls
 			// back to a fresh conversation on missing or mismatched history.
 			if _, err := a.StartSession(item.ParentID, rec.Dir); err != nil {
@@ -528,7 +601,7 @@ func (a *App) processReviewFeedbackLocked(ctx context.Context) {
 			if !a.reviewFeedbackCurrent(ctx) {
 				return errors.New("应用正在退出，反馈未发送")
 			}
-			changed, err := a.store.TransitionReviewFeedback(item.ID, "queued", "dispatching", "正在发送，尚未确认接收", "")
+			changed, err := a.transitionReviewFeedback(item, "queued", "dispatching", "正在发送，尚未确认接收", "")
 			if err != nil {
 				return err
 			}
@@ -548,7 +621,7 @@ func (a *App) processReviewFeedbackLocked(ctx context.Context) {
 		if sendErr != nil || receipt.TurnID == "" {
 			stage, note = "unknown", "接收结果未知，已停止自动重发；请查看原会话"
 		}
-		if _, err := a.store.TransitionReviewFeedback(item.ID, "dispatching", stage, note, receipt.TurnID); err != nil {
+		if _, err := a.transitionReviewFeedback(item, "dispatching", stage, note, receipt.TurnID); err != nil {
 			a.log("反馈回执保存失败，保留发送中状态并禁止自动重试: " + err.Error())
 		}
 	}
@@ -559,6 +632,6 @@ func (a *App) updateReviewFeedbackWaiting(item state.ReviewFeedback, message str
 		message = "原会话尚不可接收，反馈保留待发送"
 	}
 	if item.Message != message {
-		_, _ = a.store.TransitionReviewFeedback(item.ID, "queued", "queued", message, "")
+		_, _ = a.transitionReviewFeedback(item, "queued", "queued", message, "")
 	}
 }

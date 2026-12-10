@@ -4,6 +4,7 @@ import {createFileInstructionController} from '../src/sessions/file-instructions
 
 function fixture(overrides = {}) {
   let documentRef, tick;
+  let timeoutID = 0;const timeouts = new Map();
   class Node {
     constructor(tag, cls = '', text = '') {Object.assign(this,{tag,className:cls,textContent:text,children:[],value:'',dataset:{},listeners:new Map(),hidden:false});}
     set innerHTML(value) {this.children = [];}
@@ -24,8 +25,9 @@ function fixture(overrides = {}) {
     ListFileInstructions:async()=>structuredClone(items),...overrides,
   };
   const controller=createFileInstructionController({backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),onFocusTarget:id=>focused.push(id),
-    writeClipboard: async text => {copied.push(text);},setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;}});
-  return{controller,documentRef,workspaceRoot,prepared,sent,focused,copied,q:s=>documentRef.body.querySelector(s),hasTimer:()=>Boolean(tick)};
+    writeClipboard: async text => {copied.push(text);},setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;},
+    setTimeoutFn:(callback,delay)=>{timeouts.set(++timeoutID,{callback,delay});return timeoutID;},clearTimeoutFn:id=>timeouts.delete(id)});
+  return{controller,backend,documentRef,workspaceRoot,prepared,sent,focused,copied,q:s=>documentRef.body.querySelector(s),hasTimer:()=>Boolean(tick)||timeouts.size>0,timerDelay:()=>timeouts.values().next().value?.delay,fireTimer:()=>{const [id,timer]=timeouts.entries().next().value;timeouts.delete(id);return timer.callback();}};
 }
 
 test('each review send panel allows one confirmed task and closes before a later round',async()=>{
@@ -138,4 +140,57 @@ test('a continuation preparation failure leaves the same material available for 
   assert.match(f.q('#file-instruction-message').textContent, /请等待身份确认/);
   await f.q('#file-instruction-close').click();
   assert.deepEqual(dismissals, [true]);
+});
+
+test('file panels have no unconditional timer and only matching delivery events reread history', async () => {
+  let reads = 0;const f = fixture({ListFileInstructions: async () => {reads++;return [];}});
+  await f.controller.open({id: 'codex:one', provider: 'codex', name: 'Codex'});assert.equal(f.hasTimer(), false);
+  f.q('#file-instruction-requirement').value = '保留草稿';
+  await f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'codex:other'});
+  await f.controller.observeDeliveryChanged({kind: 'review_feedback', targetId: 'codex:one'});assert.equal(reads, 1);
+  await f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'codex:one'});
+  assert.equal(reads, 2);assert.equal(f.q('#file-instruction-requirement').value, '保留草稿');f.controller.stop();
+});
+
+test('AG submitted file receipts back off with one-shot timers while Codex submitted receipts never poll', async () => {
+  let stage = 'submitted';const f = fixture({ListFileInstructions: async () => [{id: 'pending', stage}]});
+  await f.controller.open({id: 'antigravity:one', provider: 'antigravity', name: 'AG'});assert.equal(f.timerDelay(), 1500);
+  await f.fireTimer();assert.equal(f.timerDelay(), 3000);await f.fireTimer();assert.equal(f.timerDelay(), 6000);
+  await f.fireTimer();assert.equal(f.timerDelay(), 12000);await f.fireTimer();assert.equal(f.timerDelay(), 12000);
+  stage = 'accepted';await f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'antigravity:one'});
+  assert.equal(f.hasTimer(), false);stage = 'submitted';
+  await f.controller.open({id: 'codex:one', provider: 'codex', name: 'Codex'});assert.equal(f.hasTimer(), false);
+  f.controller.stop();assert.equal(f.hasTimer(), false);
+});
+
+test('file events during choosing defer one history read and do not alter the selected file or instruction', async () => {
+  let finish, reads = 0;const f = fixture({ChooseInstructionFile: () => new Promise(resolve => {finish = resolve;}),
+    ListFileInstructions: async () => {reads++;return [];}});
+  await f.controller.open({id: 'codex:one', provider: 'codex', name: 'Codex'});
+  const choosing = f.q('#file-instruction-choose').click();f.q('#file-instruction-requirement').value = '选择期间的草稿';
+  f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'codex:one'});
+  f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'codex:one'});assert.equal(reads, 1);
+  finish({path: 'synthetic/file.md', hash: 'hash'});await choosing;
+  assert.equal(reads, 2);assert.equal(f.q('#file-instruction-path').textContent, 'synthetic/file.md');
+  assert.equal(f.q('#file-instruction-requirement').value, '选择期间的草稿');f.controller.stop();
+});
+
+test('old file events and responses cannot schedule a receipt timer after switching targets', async () => {
+  let finish;const f = fixture({ListFileInstructions: id => id === 'antigravity:old'
+    ? new Promise(resolve => {finish = resolve;}) : Promise.resolve([{id: 'new', stage: 'accepted'}])});
+  const old = f.controller.open({id: 'antigravity:old', provider: 'antigravity', name: 'Old'});
+  f.controller.observeDeliveryChanged({kind: 'file_instruction', targetId: 'antigravity:old'});
+  await f.controller.open({id: 'codex:new', provider: 'codex', name: 'New'});
+  finish([{id: 'old', stage: 'submitted'}]);await old;
+  assert.equal(f.hasTimer(), false);assert.equal(f.q('.review-feedback-record').dataset.taskId, 'new');f.controller.stop();
+});
+
+test('file events during an in-flight history read coalesce into exactly one subsequent read', async () => {
+  let finish, reads = 0;const f = fixture({ListFileInstructions: () => ++reads === 1
+    ? new Promise(resolve => {finish = resolve;}) : Promise.resolve([{id: 'latest', stage: 'accepted'}])});
+  const opening = f.controller.open({id: 'codex:one', provider: 'codex', name: 'Codex'});
+  const event = {kind: 'file_instruction', targetId: 'codex:one'};
+  f.controller.observeDeliveryChanged(event);f.controller.observeDeliveryChanged(event);f.controller.observeDeliveryChanged(event);
+  assert.equal(reads, 1);finish([]);await opening;
+  assert.equal(reads, 2);assert.equal(f.q('.review-feedback-record').dataset.taskId, 'latest');assert.equal(f.hasTimer(), false);f.controller.stop();
 });
