@@ -35,6 +35,10 @@ type Config struct {
 	UserSettingsPath string
 	TempRoot         string
 	EventSink        provider.EventSink
+	// WatchSnapshot observes the supplied snapshot path without granting identity
+	// or file authority. On cancellation its channel must close after watch
+	// resources have been released. Nil selects the native directory watcher.
+	WatchSnapshot    func(context.Context, string) (<-chan struct{}, error)
 	OnChange         func()
 	OnHistoryChanged func()
 	// Native identity observation is distinct from permission to restore. Review
@@ -122,17 +126,18 @@ type antigravityRuntime struct {
 }
 
 type Adapter struct {
-	config       Config
-	metadata     *sharedAntigravityACP
-	historyEpoch uint64
-	mu           sync.Mutex
-	runtimes     map[string]*antigravityRuntime
-	quotaVersion uint64
-	historyGate  chan struct{}
-	historyCache []provider.Session
-	historyAt    time.Time
-	historyErr   error
-	now          func() time.Time
+	config        Config
+	metadata      *sharedAntigravityACP
+	historyEpoch  uint64
+	mu            sync.Mutex
+	runtimes      map[string]*antigravityRuntime
+	quotaVersion  uint64
+	historyGate   chan struct{}
+	historyCache  []provider.Session
+	historyAt     time.Time
+	historyErr    error
+	now           func() time.Time
+	watchSnapshot func(context.Context, string) (<-chan struct{}, error)
 }
 
 func New(config Config) *Adapter {
@@ -145,7 +150,11 @@ func New(config Config) *Adapter {
 	if config.HelperExecutable == "" {
 		config.HelperExecutable, _ = os.Executable()
 	}
-	return &Adapter{config: config, metadata: newSharedAntigravityACP(openAntigravityACPProcess), runtimes: make(map[string]*antigravityRuntime), historyGate: make(chan struct{}, 1), now: time.Now}
+	watch := config.WatchSnapshot
+	if watch == nil {
+		watch = watchSnapshot
+	}
+	return &Adapter{config: config, metadata: newSharedAntigravityACP(openAntigravityACPProcess), runtimes: make(map[string]*antigravityRuntime), historyGate: make(chan struct{}, 1), now: time.Now, watchSnapshot: watch}
 }
 
 func (*Adapter) Descriptor() provider.Descriptor {
@@ -319,12 +328,24 @@ func (p *Adapter) prepareLaunch(ctx context.Context, req provider.OpenRequest, s
 	}
 	p.runtimes[req.RuntimeToken] = r
 	p.mu.Unlock()
+	watch := p.watchSnapshot
+	if watch == nil {
+		watch = watchSnapshot
+	}
+	// Registration is synchronous and precedes the initial read. A rename that
+	// races the read is retained by the armed directory request.
+	changes, watchErr := watch(ctx, r.snapshotPath)
+	if watchErr != nil {
+		changes = nil
+	}
+	dirty := p.refresh(req.RuntimeToken, r)
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
-			p.refresh(req.RuntimeToken, r)
 			cancel()
 			<-r.done
+			// The worker has drained its closed watch and reaped kernel handles.
+			p.refreshFinal(req.RuntimeToken, r)
 			p.mu.Lock()
 			var revision uint64
 			removed := p.runtimes[req.RuntimeToken] == r
@@ -345,19 +366,8 @@ func (p *Adapter) prepareLaunch(ctx context.Context, req provider.OpenRequest, s
 			}
 		})
 	}
-	go func() {
-		defer close(r.done)
-		ticker := time.NewTicker(300 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				p.refresh(req.RuntimeToken, r)
-			}
-		}
-	}()
+	go p.runSnapshotWatch(ctx, req.RuntimeToken, r, changes, watch, dirty)
+
 	env := provider.ExecutableEnvironment(bin, nil)
 	// cmd honours this flag when resolving a bare executable name. A project
 	// cannot shadow the private shim with a same-named file in its directory.
@@ -413,12 +423,13 @@ func (p *Adapter) removeRuntime(root string) {
 	}()
 }
 
-func (p *Adapter) refresh(token string, r *antigravityRuntime) {
+// refresh reports whether a concurrent snapshot commit requires a dirty retry.
+func (p *Adapter) refresh(token string, r *antigravityRuntime) bool {
 	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
 	unlock, lockErr := lockAntigravitySnapshot(r.snapshotPath, false)
 	if errors.Is(lockErr, errAntigravitySnapshotBusy) {
-		return
+		return true
 	}
 	var data []byte
 	err := lockErr
@@ -440,7 +451,7 @@ func (p *Adapter) refresh(token string, r *antigravityRuntime) {
 	p.mu.Lock()
 	if p.runtimes[token] != r || r.closing || r.last == string(data) {
 		p.mu.Unlock()
-		return
+		return false
 	}
 	r.last = string(data)
 	quota := antigravityQuota(snapshot)
@@ -504,6 +515,7 @@ func (p *Adapter) refresh(token string, r *antigravityRuntime) {
 		// Legacy callback clients observed all changed snapshots.
 		p.config.OnChange()
 	}
+	return false
 }
 
 func antigravityAgent(token string, s antigravitySnapshot) agent.AgentInfo {

@@ -4,9 +4,10 @@ package state
 
 import (
 	"context"
-	"errors"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/winwatch"
 )
 
-func (s *Store) WatchReviewChanges(context.Context) (<-chan struct{}, error) {
-	return nil, errors.New("review change notifications are unavailable")
+func (s *Store) WatchReviewChanges(ctx context.Context) (<-chan struct{}, error) {
+	return winwatch.WatchDir(ctx, s.dir, nil)
 }

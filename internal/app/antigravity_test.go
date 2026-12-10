@@ -722,7 +722,7 @@ func TestAntigravityOldShutdownCannotCloseNewLifecycleAfterSlowRestoreQuery(t *t
 	a.Shutdown(context.Background())
 }
 
-func observedAntigravityForExit(t *testing.T, history provider.HistoryProvider, checkSave func([]string) error) (*App, *state.Store, context.CancelFunc, string) {
+func observedAntigravityForExit(t *testing.T, history provider.HistoryProvider, checkSave func([]string) error, watches ...func(context.Context, string) (<-chan struct{}, error)) (*App, *state.Store, context.CancelFunc, string) {
 	t.Helper()
 	a, store, _, root := testApp(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -739,7 +739,11 @@ func observedAntigravityForExit(t *testing.T, history provider.HistoryProvider, 
 	if h, ok := history.(*blockingAntigravityHistory); ok {
 		h.sessions = []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}
 	}
-	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: history})
+	var watch func(context.Context, string) (<-chan struct{}, error)
+	if len(watches) > 0 {
+		watch = watches[0]
+	}
+	p := antigravity.New(antigravity.Config{WatchSnapshot: watch, Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: history})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -845,7 +849,11 @@ func TestAntigravityShutdownWaitsForUpdateReferenceSave(t *testing.T) {
 
 func TestAntigravityShutdownWaitsForLongStopOwner(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a, store, cancel, _ := observedAntigravityForExit(t, nil, nil)
+		a, store, cancel, _ := observedAntigravityForExit(t, nil, nil, func(ctx context.Context, _ string) (<-chan struct{}, error) {
+			changes := make(chan struct{})
+			go func() { <-ctx.Done(); close(changes) }()
+			return changes, nil
+		})
 		defer cancel()
 		generation, ownerDone, owner := a.claimStop()
 		if !owner {

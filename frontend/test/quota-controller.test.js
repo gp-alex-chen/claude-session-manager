@@ -347,3 +347,40 @@ test('quota events do not supersede explicit Codex reset detail or redemption re
   assert.equal(f.rendered.at(-1).resetDetails.offerToken, '');assert.equal(f.rendered.at(-1).resetMessage, 'done');
   f.controller.stop();
 });
+
+test('push quota has no fifteen-minute poll and keeps events and manual reads', async () => {
+  let now = 0;
+  const f = fixture(() => now);
+  f.state.terminals.set('ag-one', {provider: 'antigravity'});
+  f.state.activeToken = 'ag-one';
+  f.controller.start();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.activeTimers(), 0, 'Antigravity must not arm an automatic quota timer');
+  f.requests[0].resolve({provider: 'antigravity', status: 'available', windows: []});
+  await Promise.resolve();
+  now = 900_000;
+  f.tick();
+  assert.equal(f.requests.length, 1);
+  f.controller.observeQuotaEvent({provider: 'antigravity', revision: 1});
+  assert.equal(f.requests.length, 2);
+  f.requests[1].resolve({provider: 'antigravity', status: 'available', windows: []});
+  await Promise.resolve();
+  const manual = f.controller.refresh(true);
+  assert.equal(f.requests[2].force, true);
+  f.requests[2].resolve({provider: 'antigravity', status: 'available', windows: []});
+  await manual;
+  f.state.activeToken = 'claude-1';
+  f.controller.sync();
+  assert.equal(f.activeTimers(), 1);
+  f.requests[3].resolve({provider: 'claude', status: 'available', windows: []});
+  await Promise.resolve();
+  f.state.activeToken = 'ag-one';
+  f.controller.sync();
+  f.requests[4].resolve({provider: 'antigravity', status: 'available', windows: []});
+  await Promise.resolve();
+  assert.equal(f.activeTimers(), 0, 'switching from polled to pushed provider clears the interval');
+  const count = f.requests.length;
+  f.tick(); // Model a timer callback already queued before clearInterval.
+  assert.equal(f.requests.length, count);
+  f.controller.stop();
+});

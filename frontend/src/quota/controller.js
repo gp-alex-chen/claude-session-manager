@@ -27,9 +27,13 @@ export function createQuotaController({ state, view, GetAccountQuota, storage, G
     const snapshot=cache.get(provider)?.snapshot;
     return snapshot?.authMode==='api' && snapshot?.status==='unsupported';
   };
+  const pushesQuota = id => state.agentProviders?.get(id)?.quotaPush ?? (id === 'antigravity');
+  const shouldPoll = () => started && provider && !pushesQuota(provider) && !apiPaused();
   function syncTimer() {
-    const polling=started && provider && !apiPaused();
-    if (polling && timer===null) timer=setIntervalFn(()=>sync(),QUOTA_REFRESH_MS);
+    const polling = shouldPoll();
+    if (polling && timer===null) timer=setIntervalFn(() => {
+      if (shouldPoll()) sync();
+    },QUOTA_REFRESH_MS);
     if (!polling && timer!==null) {clearIntervalFn(timer);timer=null;}
   }
   function notify() {
@@ -45,7 +49,7 @@ export function createQuotaController({ state, view, GetAccountQuota, storage, G
     const old = cache.get(id);
     const eventPending = quotaRevision(id) > (old?.quotaRevision || 0);
     if (!force && !eventPending && apiPaused()) return;
-    if (id !== 'antigravity' && !force && !eventPending && old && nowFn() - old.attempted < QUOTA_REFRESH_MS) return;
+    if (!pushesQuota(id) && !force && !eventPending && old && nowFn() - old.attempted < QUOTA_REFRESH_MS) return;
     const epoch = generation;
     const stamp = revision(id);
     const eventStamp = quotaRevision(id);
