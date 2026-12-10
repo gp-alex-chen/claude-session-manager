@@ -61,7 +61,7 @@ export function createReviewController({
       renderReviewOptions();
       refreshReuse();
       onChange?.();
-    } catch (error) { setStatus('读取审核记录失败: ' + error, 'warn'); }
+    } catch (error) { if (request === loadGeneration) setStatus('读取审核记录失败: ' + error, 'warn'); }
   }
 
   const button = (text, className, action) => createButton(el, text, className, action);

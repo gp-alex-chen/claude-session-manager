@@ -53,6 +53,7 @@ main.go
 | Antigravity | 无用量能力 | 是 | 否 | none | terminal_guarded |
 
 - `internal/reviewfs`：项目审核材料路径、Windows 逐级目录 handle；独占写入、报告读取和字节哈希核验，不依赖 App 或持久化 DTO。
+- `internal/winwatch`：可过滤、可递归的 Windows overlapped 目录变更监视；状态 journal、AG 快照与 Claude projects 复用同一内核取消/回收边界。监视关闭后由调用者安全降级，不读取业务内容。
 - `internal/winproc`：Windows 无控制台子进程配置及 Job Object 生命周期；共享 Codex 和自定义通知挂起启动 → 绑定 Job → 恢复执行，Claude quota 保留绑定 Job 后放行 stdin gate 的优雅取消契约。Job 句柄关闭幂等，取消与绑定/终止串行；同步通知保留先终止 Job 再 kill 根进程的兜底。
 - `internal/notify`：Windows 提示音。
 - `internal/updater`：`v*-wails` Release 检查、下载和自替换。
@@ -103,7 +104,7 @@ Claude `settings.disableAllHooks` 禁止用户/项目/插件 hooks 和 status li
 
 前端目录：
 
-- `app/bootstrap.js` 统一创建 controller、DOM、事件路由和生命周期。
+- `app/bootstrap.js` 统一创建 controller、DOM、Wails 订阅边界和生命周期；`app/events.js` 是零依赖前端领域事件总线，订阅按注册顺序同步执行并隔离各自同步异常/异步失败，stop 统一释放，restart 重新订阅；旧订阅及旧异步失败不回写新生命周期，状态推送使旧 GetAgents 在途读取失效，重新启动建立新完成提示基线。状态广播与命令分离：终端激活/退出/释放、身份配对、未读、窗格、审核和各失效事件按主题联动；打开、聚焦、关闭前确认、原生身份配对的关键顺序保持显式同步编排。
 - `terminal/` 处理 xterm、输入、粘贴、resize、主题和 terminal token。
 - `agents/` 处理状态分类、完成边沿、未读徽标和提示动画。
 - `sessions/` 处理项目入口、会话列表目录分组、折叠、归档、恢复和新会话 FIFO 配对；`pairing.js` 和 `view.js` 保持纯逻辑/DOM 边界。
@@ -120,7 +121,10 @@ Claude `settings.disableAllHooks` 禁止用户/项目/插件 hooks 和 status li
 
 ```
 ConPTY -> runtime term:data/term:exit -> terminal controller -> xterm/session UI
-agent watcher -> agents:update -> agent controller -> badge/unread/toast
+provider.EventSink -> App eventDispatcher -> agents:update / history / usage / quota / delivery
+Wails start 订阅（按代次） -> 对应 controller / app/events.js
+frontend domain bus -> terminal/session/agent/pane/review/usage/quota 状态广播
+agents:update -> agent controller（同步身份配对后状态差分） -> badge/unread/toast
 window resize -> terminal controller.resizeActive -> TermResize
 update state/progress -> update controller -> settings menu
 ```

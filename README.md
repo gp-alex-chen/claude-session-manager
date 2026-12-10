@@ -164,12 +164,15 @@ go test -tags integration ./internal/agent
 ConPTY 输出 -> base64 -> term:data(token, b64) -> 对应 xterm
 键盘输入 -> UTF-8/base64 -> TermWrite -> ConPTY
 窗口 resize -> FitAddon -> TermResize -> ConPTY
-agent watcher（约 1~2s） -> agents:update -> 徽标/未读/完成提示
-前端每 30s GetAgents 兜底 -> 使用后端 watcher 缓存
+Claude watcher / Codex 原生通知 / AG 目录观察 -> provider.EventSink -> App 领域事件分发
+    agents:update(list) -> 内存状态投影 -> 徽标/未读/完成提示
+    history / usage / quota / delivery -> 独立失效事件 -> 对应 controller 补读
+前端事件总线 -> 终端/身份/窗格/审核的状态广播；命令与聚焦保持显式同步调用
+前端每 30s GetAgents 兜底 -> 只读取 provider 内存快照
 ```
 
 - `favorites.json` 保存会话 ID、历史显示别名和隐藏 ID；支持原生重命名的 agent 使用原生名称，历史别名不再覆盖它。
-- `open-sessions.json` 保存关闭应用时仍打开的历史会话键；旧 Claude ID 原样保留，Codex 使用 `codex:<UUID>`，传给 CLI 的仍是原始 UUID。临时新 Codex 终端不写入恢复清单。
+- `open-sessions.json` 保存关闭应用时仍打开的历史会话键；旧 Claude ID 原样保留，Codex 使用 `codex:<UUID>`，传给 CLI 的仍是原始 UUID。未确认的临时 Codex token 不写入恢复清单；原生历史和本地持久化均确认后保存 canonical ID。
 - `settings.json` 保存 `cmd`/`pwsh` 选择。
 - `projects.json` 保存项目工作目录数组和收藏目录数组，格式为 `{"dirs":["..."],"favorites":["..."]}`；`favorites` 可省略以兼容旧文件。项目只是用户选择并保存的目录字符串，不包含额外的项目数据。
 - 写入使用同一 Store 锁、项目文件的跨进程锁和临时文件替换；读取损坏或包含空白目录项时返回安全默认并记录诊断。

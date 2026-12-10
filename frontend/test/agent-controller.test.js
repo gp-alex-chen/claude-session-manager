@@ -280,3 +280,35 @@ test('custom state-diff completion preserves Claude semantics when explicitly en
   f.controller.applyAgents([agent('custom-session', {provider: 'custom', state: 'idle', kind: 'interactive'})]);
   assert.equal(f.completions.length, 1);
 });
+
+test('retired status reads and timer callbacks cannot affect a restarted agent controller', async () => {
+  let resolve;
+  const f = fixture(() => new Promise(done => {resolve = done;}));
+  f.controller.start();
+  f.controller.applyAgents([agent('job', {state: 'working', kind: 'interactive'})]);
+  const retired = f.controller.refreshAgents();
+  const oldTimer = f.intervals[0].callback;
+  f.controller.stop();
+  f.controller.start();
+  f.controller.applyAgents([agent('job', {state: 'idle', kind: 'interactive'})]);
+  assert.equal(f.completions.length, 0, 'a restarted lifecycle must not infer completion from its old baseline');
+  resolve([agent('retired', {state: 'working'})]);await retired;
+  assert.equal(f.state.runningAgents.has('job'), true);
+  assert.equal(f.state.runningAgents.has('retired'), false);
+  const before = resolve;
+  oldTimer();
+  assert.equal(resolve, before, 'a queued old interval cannot issue another pull');
+  f.controller.stop();
+});
+
+test('a newer pushed status cannot be overwritten by an in-flight fallback read', async () => {
+  let resolve;
+  const f = fixture(() => new Promise(done => {resolve = done;}));
+  f.controller.start();
+  const pending = f.controller.refreshAgents();
+  f.controller.applyAgents([agent('job', {state: 'working', kind: 'interactive'})]);
+  resolve([agent('job', {state: 'idle', kind: 'interactive'})]);await pending;
+  assert.equal(f.state.runningAgents.get('job').state, 'working');
+  assert.equal(f.completions.length, 0);
+  f.controller.stop();
+});

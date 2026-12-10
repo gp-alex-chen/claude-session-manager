@@ -276,3 +276,17 @@ test('an active Antigravity review waits for confirmation and reuses its observe
   assert.equal(f.confirmations[0].session.id, review.childId);
   assert.equal(f.confirmations[0].session.runtimeToken, review.runtimeToken);
 });
+
+test('an old review load failure after stop does not report into the new lifecycle', async () => {
+  let rejectOld;
+  let calls = 0;
+  const f = fixture({LoadReviewState: () => ++calls === 1
+    ? new Promise((_, reject) => {rejectOld = reject;})
+    : Promise.resolve({rules: [], sessions: []})});
+  const old = f.controller.load();
+  f.controller.stop();
+  await f.controller.load();
+  rejectOld(Error('retired review read failed'));
+  await old;
+  assert.deepEqual(f.statuses, []);
+});

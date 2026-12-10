@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createAgentController} from '../src/agents/controller.js';
 
 import { createApplication } from '../src/app/bootstrap.js';
 
@@ -196,7 +197,7 @@ function makeFixture(options = {}) {
     backend,
     TerminalCtor: class {},
     FitAddonCtor: class {},
-    controllerFactories: factories,
+    controllerFactories: {...factories, ...options.controllerFactories},
     onError: options.onError,
   });
   return {
@@ -667,4 +668,94 @@ test('opening quota popup and changing sources never reads reset cards until Vie
   root.children[0].listeners.get('click')(); root.children[0].listeners.get('click')();
   await Promise.resolve(); assert.equal(reads, 1);
  } finally { f.app.stop(); }
+});
+
+
+test('all retired Wails handlers stay inactive after stop and restart', async () => {
+  const f = makeFixture();await f.app.start();const retired = new Map(f.runtimeListeners);
+  const payloads = new Map([
+    ['agents:update', [[]]], ['quota:changed', [{provider: 'codex', revision: 9}]],
+    ['usage:changed', [[{provider: 'claude'}]]], ['delivery:changed', [{kind: 'file_instruction', targetId: 'one'}]],
+    ['sessions:history-changed', [['claude']]], ['term:data', ['one', 'data']], ['term:exit', ['one']],
+    ['update:state', ['late']], ['update:progress', [77]],
+  ]);
+  f.app.stop();const stopped = f.calls.routed.length;
+  for (const [name, handler] of retired) await handler(...payloads.get(name));
+  assert.equal(f.calls.routed.length, stopped);
+  await f.app.start();const restarted = f.calls.routed.length;
+  for (const [name, handler] of retired) await handler(...payloads.get(name));
+  assert.equal(f.calls.routed.length, restarted);
+  await f.runtimeListeners.get('term:data')('fresh', 'data');
+  assert.deepEqual(f.calls.routed.at(-1), ['data', ['fresh', 'data']]);f.app.stop();
+});
+
+test('delivery fanout isolates a synchronous exception and awaits the remaining panel', async () => {
+  const errors = [], seen = [];const f = makeFixture({onError: error => errors.push(error.message)});await f.app.start();
+  f.app.controllers.reviewFeedback.observeDeliveryChanged = () => {throw Error('feedback failed');};
+  let finish;f.app.controllers.fileInstruction.observeDeliveryChanged = () => new Promise(resolve => {
+    seen.push('file');finish = () => {seen.push('finished');resolve();};
+  });
+  let pending;
+  assert.doesNotThrow(() => {pending = f.runtimeListeners.get('delivery:changed')({kind: 'file_instruction', targetId: 'one'});});
+  assert.deepEqual(seen, ['file']);finish();await pending;
+  assert.deepEqual(seen, ['file', 'finished']);assert.deepEqual(errors, ['feedback failed']);f.app.stop();
+});
+
+test('an old async domain error cannot report into the restarted application', async () => {
+  const errors = [];const f = makeFixture({onError: error => errors.push(error.message)});await f.app.start();
+  let rejectOld;f.app.controllers.usage.observeUsageChanged = () => new Promise((resolve, reject) => {rejectOld = reject;});
+  const pending = f.runtimeListeners.get('usage:changed')([{provider: 'claude'}]);
+  f.app.stop();await f.app.start();rejectOld(Error('old usage'));await pending;assert.deepEqual(errors, []);
+  f.app.controllers.usage.observeUsageChanged = async () => {throw Error('current usage');};
+  await f.runtimeListeners.get('usage:changed')([{provider: 'claude'}]);assert.deepEqual(errors, ['current usage']);f.app.stop();
+});
+
+test('identity pairing remains synchronous before agent state mapping and reuse refresh', async () => {
+  const order = [];
+  const f = makeFixture({controllerFactories: {agent: deps => createAgentController({...deps,
+    listRoot: null, documentRef: null, setIntervalFn: () => 1, clearIntervalFn() {}, setTimeoutFn: () => 1})}});
+  await f.app.start();
+  f.app.controllers.session.handleAgentIdentities = list => {
+    order.push('identity');assert.equal(f.app.state.runningAgents.has('codex:one'), false);
+    f.app.state.newToReal.set(list[0].runtimeToken, list[0].sessionId);
+    f.app.state.realToNew.set(list[0].sessionId, list[0].runtimeToken);
+    f.calls.factories.session.onPair({token: list[0].runtimeToken});
+  };
+  f.app.controllers.review.refreshReuse = () => {order.push('reuse');assert.equal(f.app.state.newToReal.get('runtime'), 'codex:one');};
+  f.runtimeListeners.get('agents:update')([{provider: 'codex', sessionId: 'codex:one', runtimeToken: 'runtime', state: 'working'}]);
+  assert.deepEqual(order, ['identity', 'reuse']);assert.equal(f.app.state.runningAgents.has('codex:one'), true);
+  assert.equal(f.app.state.runningAgents.has('runtime'), false);f.app.stop();
+});
+
+test('cold fanout is compatible before start and stop disables it without teardown broadcasts', async () => {
+  const f = makeFixture();f.calls.factories.terminal.onActivate('cold');
+  assert.ok(f.calls.routed.some(([name]) => name === 'usage-activate'));
+  f.app.stop();const stopped = f.calls.routed.length;
+  f.calls.factories.terminal.onActivate('ignored');f.calls.factories.terminal.onDispose('ignored');
+  f.calls.factories.session.onPair({token: 'ignored'});f.calls.factories.agent.onUnreadChange();
+  assert.equal(f.calls.routed.length, stopped);
+  await f.app.start();f.calls.factories.terminal.onActivate('restarted');
+  assert.equal(f.calls.routed.filter(([name, token]) => name === 'usage-activate' && token === 'restarted').length, 1);
+  f.app.controllers.session.stop = () => f.calls.factories.terminal.onDispose('teardown');
+  const beforeStop = f.calls.routed.length;f.app.stop();assert.equal(f.calls.routed.length, beforeStop);
+});
+
+test('a retired startup rejection does not report errors in the restarted workspace', async () => {
+  const errors = [];
+  const f = makeFixture({onError: error => errors.push(error.message)});
+  let rejectOld, enterOld;
+  const entered = new Promise(resolve => {enterOld = resolve;});
+  let calls = 0;
+  f.app.controllers.panes.initialize = () => {
+    if (++calls === 1) return new Promise((_, reject) => {rejectOld = reject;enterOld();});
+    return Promise.resolve();
+  };
+  const old = f.app.start();
+  await entered;
+  f.app.stop();
+  await f.app.start();
+  rejectOld(Error('retired initialization failed'));
+  await old;
+  assert.deepEqual(errors, []);
+  f.app.stop();
 });

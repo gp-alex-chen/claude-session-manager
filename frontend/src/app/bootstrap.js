@@ -1,3 +1,4 @@
+import {createEventBus} from './events.js';
 import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { createAppState } from '../state/app-state.js';
 import { createTermOptions, THEMES } from '../themes/catalog.js';
@@ -62,6 +63,8 @@ export function createApplication(deps) {
   const createUsage = controllerFactories.usage || createUsageController;
   const nodes = Object.fromEntries(REQUIRED_IDS.map((id) => [id, requiredElement(documentRef, id)]));
   const state = createState();
+  const bus = createEventBus({onError: reportError});
+  let constructed = false, busSubscribed = false, started = false, generation = 0;
   let agentController;
   const completionController = createCompletionController({ state, documentRef, windowRef,
     SetTaskbarStatus: backend.SetTaskbarStatus,
@@ -87,15 +90,13 @@ export function createApplication(deps) {
   });
   let sessionController;
   let paneController;
-  let usageController;
-  let usageView;
   let quotaController;
   const reviewController = createReviewController({state, backend, documentRef, el, setStatus,
     workspaceRoot: nodes.app,
     onStarted: rec => sessionController.openReviewSession(rec),
     onResumeReview: session => sessionController.openFromList(session, {show: false, focus: false}),
     onContinueReview: (session, preset) => fileInstructionController.open(session, preset),
-    onChange: () => sessionController?.refreshSessionVisibility?.()});
+    onChange: () => emitChange('reviews:changed')});
   const reviewDeletionController = createReviewDeletionController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     onDeleted: result => sessionController?.forgetDeletedReview?.(result),
     onChange: async () => {await reviewController.load();await sessionController?.loadSessions?.({quiet:true});}});
@@ -124,26 +125,10 @@ export function createApplication(deps) {
     listRoot: nodes['session-list'],
     documentRef,
     refreshFoldState: () => sessionController?.refreshFoldState(),
-    onAgents: (list) => {
-      sessionController?.handleAgentIdentities?.(list);
-      reviewController.refreshReuse();
-    },
+    onAgents: list => emitChange('agents:updated', list),
     onTaskCompleted: completionController.complete,
-    onUnreadChange: () => {
-      completionController.sync();
-      sessionController?.refreshFoldState();
-      workspaceController.refreshContext();
-      paneController?.view?.updateStatuses?.(state, id => agentController.classifyAgent?.(id) || 'idle');
-    },
+    onUnreadChange: () => emitChange('unread:changed'),
   });
-  function syncActiveSession(token) {
-    completionController.activate(token);
-    usageController?.onActivate(token);
-    sessionController?.syncActiveHighlight();
-    agentController.renderUnreadMarks();
-    workspaceController.refreshContext();
-    quotaController?.sync();
-  }
   const terminalController = createTerminal({
     state,
     backend: { TermWrite: backend.TermWrite, TermResize: backend.TermResize, TermKill: backend.TermKill,
@@ -163,25 +148,10 @@ export function createApplication(deps) {
       ? (callback) => windowRef.requestAnimationFrame(callback)
       : undefined,
     storageRef: preferences,
-    onActivate: token => syncActiveSession(token ?? state.activeToken),
+    onActivate: token => emitChange('terminal:activated', token ?? state.activeToken),
     onBeforeClose: completionController.dismiss,
-    onExit: (token) => {
-      completionController.sync();
-      sessionController?.handleTerminalExit(token);
-      reviewController.refreshReuse();
-      paneController?.handleTerminalExit(token);
-      sessionController?.refreshSessionVisibility?.();
-      workspaceController.refreshContext();
-      quotaController?.sync();
-    },
-    onDispose: (token) => {
-      completionController.dismiss(token);
-      paneController?.removeSession(token);
-      usageController?.removeToken?.(token);
-      sessionController?.refreshSessionVisibility?.();
-      workspaceController.refreshContext();
-      quotaController?.sync();
-    },
+    onExit: token => emitChange('terminal:exited', token),
+    onDispose: token => emitChange('terminal:disposed', token),
   });
   paneController = createPanes({
     state,
@@ -192,21 +162,15 @@ export function createApplication(deps) {
     storageRef: preferences,
     el,
     setStatus,
-    onFocus: syncActiveSession,
-    onChange: () => {
-      paneController?.view?.updateStatuses?.(state, id => agentController.classifyAgent?.(id) || 'idle');
-      usageView?.render(state);
-      void usageController?.refreshVisible?.({ force: false });
-      workspaceController.refreshContext();
-      quotaController?.sync();
-    },
+    onFocus: token => emitChange('terminal:activated', token),
+    onChange: () => emitChange('pane:changed'),
   });
-  usageView = createUsageView({
+  const usageView = createUsageView({
     surfaces: paneController.view.paneSurfaces(),
     documentRef,
     windowRef,
   });
-  usageController = createUsage({
+  const usageController = createUsage({
     state,
     GetUsageSummary: backend.GetUsageSummary,
     view: usageView,
@@ -215,10 +179,7 @@ export function createApplication(deps) {
       const visible = new Set(paneController?.getVisiblePaneIds?.() || []);
       return state.panes.filter((pane) => visible.has(pane.id) && pane.token);
     },
-    render: (nextState) => {
-      usageView.render(nextState);
-      sessionController?.refreshUsageLabels();
-    },
+    render: nextState => emitChange('usage:rendered', nextState),
   });
   usageView.render(state);
   const quotaView = createQuotaView({ root: nodes['account-quota'], documentRef,
@@ -286,12 +247,7 @@ export function createApplication(deps) {
     onReviewFeedback: reviewFeedbackController.open,
     onDeleteReview: reviewDeletionController.open,
     loadReviews: reviewController.load,
-    onPair: (pendingItem) => {
-      completionController.activate(pendingItem.token);
-      usageController.refreshToken?.(pendingItem.token, { force: true });
-      quotaController.sync();
-      if (state.reviewSessions.some(rec => rec.runtimeToken === pendingItem.token)) void reviewController.load();
-    },
+    onPair: pendingItem => emitChange('session:paired', pendingItem),
   });
   const updateController = createUpdate({
     backend: { CheckForUpdate: backend.CheckForUpdate, UpdateToLatest: backend.UpdateToLatest },
@@ -349,29 +305,95 @@ export function createApplication(deps) {
     completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController, reviewFeedback: reviewFeedbackController, fileInstruction: fileInstructionController };
   const subscriptions = [];
   let resizeHandler = null;
-  let started = false;
-  let generation = 0;
   let readyPromise = null;
+  constructed = true;
+
+  function emitChange(topic, payload) {
+    // Existing standalone callers may use callbacks before the first start.
+    // Construction and stopped lifecycles must never broadcast into controllers.
+    if (!constructed || (!started && generation !== 0)) return;
+    registerBusSubscriptions();
+    return bus.emit(topic, payload);
+  }
+
+  function registerBusSubscriptions() {
+    if (busSubscribed) return;
+    busSubscribed = true;
+    const updateStatuses = () => paneController.view?.updateStatuses?.(state, id => agentController.classifyAgent?.(id) || 'idle');
+    // Identity reconciliation must finish synchronously before applyAgents builds
+    // its next state map. Keep it first, including any nested pairing broadcast.
+    bus.on('agents:updated', list => sessionController.handleAgentIdentities?.(list));
+    bus.on('agents:updated', () => reviewController.refreshReuse());
+
+    bus.on('terminal:activated', token => completionController.activate(token));
+    bus.on('terminal:activated', token => usageController.onActivate(token));
+    bus.on('terminal:activated', () => sessionController.syncActiveHighlight());
+    bus.on('terminal:activated', () => agentController.renderUnreadMarks());
+    bus.on('terminal:activated', () => workspaceController.refreshContext());
+    bus.on('terminal:activated', () => quotaController.sync());
+
+    bus.on('terminal:exited', () => completionController.sync());
+    bus.on('terminal:exited', token => sessionController.handleTerminalExit(token));
+    bus.on('terminal:exited', () => reviewController.refreshReuse());
+    bus.on('terminal:exited', token => paneController.handleTerminalExit(token));
+    bus.on('terminal:exited', () => sessionController.refreshSessionVisibility?.());
+    bus.on('terminal:exited', () => workspaceController.refreshContext());
+    bus.on('terminal:exited', () => quotaController.sync());
+
+    bus.on('terminal:disposed', token => completionController.dismiss(token));
+    bus.on('terminal:disposed', token => paneController.removeSession(token));
+    bus.on('terminal:disposed', token => usageController.removeToken?.(token));
+    bus.on('terminal:disposed', () => sessionController.refreshSessionVisibility?.());
+    bus.on('terminal:disposed', () => workspaceController.refreshContext());
+    bus.on('terminal:disposed', () => quotaController.sync());
+
+    bus.on('session:paired', item => completionController.activate(item.token));
+    bus.on('session:paired', item => usageController.refreshToken?.(item.token, {force: true}));
+    bus.on('session:paired', () => quotaController.sync());
+    bus.on('session:paired', item => {
+      if (state.reviewSessions.some(rec => rec.runtimeToken === item.token)) return reviewController.load();
+    });
+
+    bus.on('unread:changed', () => completionController.sync());
+    bus.on('unread:changed', () => sessionController.refreshFoldState());
+    bus.on('unread:changed', () => workspaceController.refreshContext());
+    bus.on('unread:changed', updateStatuses);
+    bus.on('pane:changed', updateStatuses);
+    bus.on('pane:changed', () => usageView.render(state));
+    bus.on('pane:changed', () => usageController.refreshVisible?.({force: false}));
+    bus.on('pane:changed', () => workspaceController.refreshContext());
+    bus.on('pane:changed', () => quotaController.sync());
+    bus.on('reviews:changed', () => sessionController.refreshSessionVisibility?.());
+    bus.on('usage:rendered', nextState => usageView.render(nextState));
+    bus.on('usage:rendered', () => sessionController.refreshUsageLabels());
+    bus.on('usage:changed', events => usageController.observeUsageChanged(events));
+    bus.on('quota:changed', event => quotaController.observeQuotaEvent(event));
+    bus.on('delivery:changed', event => reviewFeedbackController.observeDeliveryChanged(event));
+    bus.on('delivery:changed', event => fileInstructionController.observeDeliveryChanged(event));
+  }
 
   function reportError(error) {
     onError?.(error);
     if (!onError) setStatus('初始化失败: ' + ((error && error.message) || error), 'warn');
   }
 
-  function initialize(controller) {
+  function initialize(controller, current) {
     try {
       return Promise.resolve(controller.initialize()).catch((error) => {
-        reportError(error);
+        if (current()) reportError(error);
         return null;
       });
     } catch (error) {
-      reportError(error);
+      if (current()) reportError(error);
       return Promise.resolve(null);
     }
   }
 
   function subscribe(name, handler) {
-    const cancel = runtime.EventsOn(name, handler);
+    const epoch = generation;
+    const cancel = runtime.EventsOn(name, (...args) => {
+      if (started && generation === epoch) return handler(...args);
+    });
     subscriptions.push({ name, cancel });
   }
 
@@ -379,29 +401,25 @@ export function createApplication(deps) {
     if (started) return readyPromise;
     started = true;
     const startupGeneration = ++generation;
+    registerBusSubscriptions();
     const current = () => started && generation === startupGeneration;
     nodes.terminal.inert = true;
     resizeHandler = () => {
+      if (!current()) return;
       if (typeof paneController.resizeVisible === 'function') paneController.resizeVisible();
       else terminalController.resizeActive();
     };
     windowRef.addEventListener('resize', resizeHandler);
-    subscribe('agents:update', list => {
-      if (current()) agentController.applyAgents(list);
-    });
-    subscribe('quota:changed', event => {
-      if (current()) quotaController.observeQuotaEvent(event);
-    });
+    subscribe('agents:update', list => agentController.applyAgents(list));
+    subscribe('quota:changed', event => emitChange('quota:changed', event));
     subscribe('usage:changed', events => {
-      if (current() && Array.isArray(events)) return usageController.observeUsageChanged(events);
+      if (Array.isArray(events)) return emitChange('usage:changed', events);
     });
     subscribe('delivery:changed', event => {
-      if (current() && event && typeof event === 'object' && !Array.isArray(event)) {
-        return Promise.all([reviewFeedbackController.observeDeliveryChanged(event), fileInstructionController.observeDeliveryChanged(event)]);
-      }
+      if (event && typeof event === 'object' && !Array.isArray(event)) return emitChange('delivery:changed', event);
     });
     subscribe('sessions:history-changed', ids => {
-      if (current() && Array.isArray(ids)) return sessionController.requestHistoryRefresh(ids).catch(() => {});
+      if (Array.isArray(ids)) return sessionController.requestHistoryRefresh(ids).catch(() => {});
     });
     subscribe('term:data', (token, b64) => terminalController.handleData(token, b64));
     subscribe('term:exit', (token) => terminalController.handleExit(token));
@@ -419,20 +437,25 @@ export function createApplication(deps) {
       sessionController.start();
       settingsController.start();
       updateController.start?.();
-      await initialize(paneController);
+      await initialize(paneController, current);
       if (!current()) return;
-      await initialize(settingsController);
+      await initialize(settingsController, current);
       if (!current()) return;
       // Local layout and themes are ready. Native history may take seconds;
       // keep the workspace usable while restoration continues in background.
       nodes.terminal.inert = false;
-      await initialize(sessionController);
+      await initialize(sessionController, current);
     });
     return readyPromise;
   }
 
   function stop() {
-    if (!started) return;
+    bus.clear();
+    busSubscribed = false;
+    if (!started) {
+      if (generation === 0) generation = 1;
+      return;
+    }
     started = false;
     generation += 1;
     nodes.terminal.inert = false;

@@ -29,6 +29,7 @@ export function createAgentController(deps) {
 
   let refreshTimer = null;
   let started = false;
+  let generation = 0, statusRevision = 0;
   let baselineReady = false;
   const completedNativeTurns = new Map();
 
@@ -182,6 +183,8 @@ export function createAgentController(deps) {
   }
 
   function applyAgents(list) {
+    // A pushed snapshot supersedes any older in-flight fallback read.
+    statusRevision += 1;
     const safeList = Array.isArray(list) ? list : [];
     onAgents?.(safeList);
     const next = new Map();
@@ -250,12 +253,17 @@ export function createAgentController(deps) {
   }
 
   async function refreshAgents() {
+    // Standalone callers may read before first start; a retired lifecycle
+    // must not issue a read or apply an old completion/status snapshot.
+    if (!started && generation !== 0) return;
+    const epoch = generation, request = ++statusRevision;
     let list;
     try {
       list = await GetAgents();
     } catch (error) {
       return;
     }
+    if (generation !== epoch || statusRevision !== request) return;
     applyAgents(list);
     return list;
   }
@@ -263,12 +271,19 @@ export function createAgentController(deps) {
   function start() {
     if (started) return;
     started = true;
-    refreshTimer = setIntervalFn(() => { refreshAgents(); }, 30000);
+    const epoch = ++generation;
+    refreshTimer = setIntervalFn(() => {
+      if (started && generation === epoch) void refreshAgents();
+    }, 30000);
   }
 
   function stop() {
     if (!started) return;
     started = false;
+    generation += 1;
+    statusRevision += 1;
+    baselineReady = false;
+    completedNativeTurns.clear();
     clearIntervalFn(refreshTimer);
     refreshTimer = null;
   }
