@@ -7,7 +7,7 @@ import (
 	"syscall"
 )
 
-func lockProjectsFile(path string) (func() error, error) {
+func lockDocumentFile(path string) (func() error, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

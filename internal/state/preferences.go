@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -19,6 +18,8 @@ var preferenceKeys = map[string]bool{
 	"session-provider-filter": true, "quota-source": true,
 	"sidebar-width": true, "sidebar-collapsed": true,
 }
+
+var providerFilterIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // Validate renderer settings before storing them in the shared JSON document.
 func normalizePreference(key, value string) (string, bool) {
@@ -41,10 +42,9 @@ func normalizePreference(key, value string) (string, bool) {
 		if json.Unmarshal([]byte(value), &ids) != nil || len(ids) == 0 || len(ids) > 32 {
 			return "", false
 		}
-		validID := regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 		unique := make(map[string]bool)
 		for _, id := range ids {
-			if !validID.MatchString(id) {
+			if !providerFilterIDPattern.MatchString(id) {
 				return "", false
 			}
 			unique[id] = true
@@ -98,30 +98,6 @@ func normalizePreference(key, value string) (string, bool) {
 	return "", false
 }
 
-func (s *Store) withPreferenceLock(fn func() error) error {
-	return s.withDocumentLock(".preferences.lock", fn)
-}
-
-func (s *Store) withDocumentLock(name string, fn func() error) error {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return err
-	}
-	release, err := lockProjectsFile(filepath.Join(s.dir, name))
-	if err != nil {
-		return err
-	}
-	defer release()
-	return fn()
-}
-
-func savePreferenceValues(path string, values map[string]string) error {
-	data, err := json.Marshal(values)
-	if err != nil {
-		return err
-	}
-	return atomicWrite(path, data)
-}
-
 func (s *Store) Preferences() (map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -143,14 +119,8 @@ func (s *Store) SetPreference(key, value string) error {
 	if !preferenceKeys[key] || !valid {
 		return errors.New("invalid application preference")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withPreferenceLock(func() error {
-		values, err := s.preferencesLocked()
-		if err != nil {
-			return err
-		}
-		values[key] = normalized
-		return savePreferenceValues(filepath.Join(s.dir, "preferences.json"), values)
+	return updateJSONDocument(s, ".preferences.lock", "preferences.json", s.preferencesLocked, func(values *map[string]string) error {
+		(*values)[key] = normalized
+		return nil
 	})
 }

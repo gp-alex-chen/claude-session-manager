@@ -1,7 +1,6 @@
 package state
 
 import (
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"regexp"
@@ -55,23 +54,24 @@ func (s *Store) Reviews() (ReviewState, error) {
 	defer s.mu.Unlock()
 	return s.reviewsLocked()
 }
-func (s *Store) mutateReviews(fn func(*ReviewState) error) error {
+
+// ReviewDispatchSnapshot is used by the directory-driven worker. On
+// Windows a reader of the old file can otherwise block MoveFileEx, even
+// with delete sharing. Take the existing document lease for the short
+// read only; this does not claim the dispatch lease or keep a lock idle.
+func (s *Store) ReviewDispatchSnapshot() (doc ReviewState, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.withDocumentLock(".reviews.lock", func() error {
-		doc, err := s.reviewsLocked()
-		if err != nil {
-			return err
-		}
-		if err = fn(&doc); err != nil {
-			return err
-		}
-		data, err := json.Marshal(doc)
-		if err != nil {
-			return err
-		}
-		return atomicWrite(filepath.Join(s.dir, "reviews.json"), data)
+	doc = ReviewState{Rules: []ReviewRule{}, Sessions: []ReviewSession{}}
+	err = s.withDocumentLock(".reviews.lock", func() error {
+		var readErr error
+		doc, readErr = s.reviewsLocked()
+		return readErr
 	})
+	return doc, err
+}
+func (s *Store) mutateReviews(fn func(*ReviewState) error) error {
+	return updateJSONDocument(s, ".reviews.lock", "reviews.json", s.reviewsLocked, fn)
 }
 func (s *Store) PutReviewRule(rule ReviewRule) error {
 	rule.Name = strings.TrimSpace(rule.Name)

@@ -1,7 +1,6 @@
 package state
 
 import (
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -36,23 +35,7 @@ func (s *Store) FileTasks() ([]FileTask, error) {
 	return s.fileTasksLocked()
 }
 func (s *Store) mutateFileTasks(fn func(*[]FileTask) (bool, error)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withDocumentLock(".file-tasks.lock", func() error {
-		items, err := s.fileTasksLocked()
-		if err != nil {
-			return err
-		}
-		changed, err := fn(&items)
-		if err != nil || !changed {
-			return err
-		}
-		data, err := json.Marshal(items)
-		if err != nil {
-			return err
-		}
-		return atomicWrite(filepath.Join(s.dir, "file-tasks.json"), data)
-	})
+	return mutateJSONDocument(s, ".file-tasks.lock", "file-tasks.json", s.fileTasksLocked, fn)
 }
 func (s *Store) PutFileTask(item FileTask) error {
 	if !reviewID.MatchString(item.ID) || item.Target == "" || item.Path == "" || item.Hash == "" || strings.TrimSpace(item.Text) == "" || len(item.Text) > 8<<10 || item.Stage != "prepared" {

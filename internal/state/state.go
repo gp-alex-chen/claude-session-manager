@@ -140,32 +140,26 @@ func (s *Store) Save(st *FavState) error {
 	})
 }
 
+func (s *Store) mutateFavorites(fn func(*FavState) error) error {
+	// Preserve the legacy favorites encoding (including exact field names).
+	return mutateDocument(s, ".favorites.lock", s.loadLocked, s.saveLocked, func(doc **FavState) (bool, error) {
+		return true, fn(*doc)
+	})
+}
+
 func (s *Store) SetAlias(id, name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withDocumentLock(".favorites.lock", func() error {
-		st, err := s.loadLocked()
-		if err != nil {
-			// Preserve the safe state but do not overwrite a corrupt file silently.
-			return err
-		}
+	return s.mutateFavorites(func(st *FavState) error {
 		if name == "" {
 			delete(st.Aliases, id)
 		} else {
 			st.Aliases[id] = name
 		}
-		return s.saveLocked(st)
+		return nil
 	})
 }
 
 func (s *Store) SetHidden(id string, hidden bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withDocumentLock(".favorites.lock", func() error {
-		st, err := s.loadLocked()
-		if err != nil {
-			return err
-		}
+	return s.mutateFavorites(func(st *FavState) error {
 		if hidden {
 			seen := false
 			out := st.Hidden[:0]
@@ -191,7 +185,7 @@ func (s *Store) SetHidden(id string, hidden bool) error {
 			}
 			st.Hidden = out
 		}
-		return s.saveLocked(st)
+		return nil
 	})
 }
 
@@ -257,18 +251,6 @@ func normalizeProjectDirs(dirs []string) ([]string, error) {
 	return result, nil
 }
 
-func (s *Store) withProjectsFileLock(fn func() error) error {
-	release, err := lockProjectsFile(filepath.Join(s.dir, ".projects.lock"))
-	if err != nil {
-		return err
-	}
-	result := fn()
-	if releaseErr := release(); result == nil {
-		return releaseErr
-	}
-	return result
-}
-
 func (s *Store) loadProjectsDocumentLocked() (projectsDocument, error) {
 	doc := projectsDocument{Dirs: []string{}, Favorites: []string{}}
 	found, err := loadJSON(s.projectsPath(), &doc)
@@ -294,14 +276,6 @@ func (s *Store) loadProjectsLocked() ([]string, error) {
 	return doc.Dirs, err
 }
 
-func saveProjectsDocumentLocked(path string, doc projectsDocument) error {
-	b, err := json.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	return atomicWrite(path, b)
-}
-
 func (s *Store) LoadProjects() ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -313,15 +287,9 @@ func (s *Store) SaveProjects(dirs []string) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withProjectsFileLock(func() error {
-		doc, err := s.loadProjectsDocumentLocked()
-		if err != nil {
-			return err
-		}
+	return updateJSONDocument(s, ".projects.lock", "projects.json", s.loadProjectsDocumentLocked, func(doc *projectsDocument) error {
 		doc.Dirs = normalized
-		return saveProjectsDocumentLocked(s.projectsPath(), doc)
+		return nil
 	})
 }
 
@@ -330,20 +298,14 @@ func (s *Store) AddProject(dir string) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withProjectsFileLock(func() error {
-		doc, err := s.loadProjectsDocumentLocked()
-		if err != nil {
-			return err
-		}
+	return mutateJSONDocument(s, ".projects.lock", "projects.json", s.loadProjectsDocumentLocked, func(doc *projectsDocument) (bool, error) {
 		for _, existing := range doc.Dirs {
 			if sameProjectPath(existing, normalized) {
-				return nil
+				return false, nil
 			}
 		}
 		doc.Dirs = append(doc.Dirs, normalized)
-		return saveProjectsDocumentLocked(s.projectsPath(), doc)
+		return true, nil
 	})
 }
 
@@ -352,13 +314,7 @@ func (s *Store) DeleteProject(dir string) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withProjectsFileLock(func() error {
-		doc, err := s.loadProjectsDocumentLocked()
-		if err != nil {
-			return err
-		}
+	return mutateJSONDocument(s, ".projects.lock", "projects.json", s.loadProjectsDocumentLocked, func(doc *projectsDocument) (bool, error) {
 		filtered := doc.Dirs[:0]
 		removed := false
 		for _, existing := range doc.Dirs {
@@ -369,7 +325,7 @@ func (s *Store) DeleteProject(dir string) error {
 			filtered = append(filtered, existing)
 		}
 		if !removed {
-			return nil
+			return false, nil
 		}
 		doc.Dirs = filtered
 		favorites := doc.Favorites[:0]
@@ -379,7 +335,7 @@ func (s *Store) DeleteProject(dir string) error {
 			}
 		}
 		doc.Favorites = favorites
-		return saveProjectsDocumentLocked(s.projectsPath(), doc)
+		return true, nil
 	})
 }
 
@@ -398,13 +354,7 @@ func (s *Store) SetProjectFavorite(dir string, favorite bool) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withProjectsFileLock(func() error {
-		doc, err := s.loadProjectsDocumentLocked()
-		if err != nil {
-			return err
-		}
+	return updateJSONDocument(s, ".projects.lock", "projects.json", s.loadProjectsDocumentLocked, func(doc *projectsDocument) error {
 		filtered := make([]string, 0, len(doc.Favorites)+1)
 		for _, existing := range doc.Favorites {
 			if sameProjectPath(existing, normalized) {
@@ -417,7 +367,7 @@ func (s *Store) SetProjectFavorite(dir string, favorite bool) error {
 		} else {
 			doc.Favorites = filtered
 		}
-		return saveProjectsDocumentLocked(s.projectsPath(), doc)
+		return nil
 	})
 }
 

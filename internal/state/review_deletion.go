@@ -84,13 +84,7 @@ func (s *Store) FinishReviewDeletion(id, target string) error {
 	})
 }
 func (s *Store) ForgetSessionReferences(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withDocumentLock(".favorites.lock", func() error {
-		doc, err := s.loadLocked()
-		if err != nil {
-			return err
-		}
+	return s.mutateFavorites(func(doc *FavState) error {
 		delete(doc.Aliases, id)
 		filter := func(items []string) []string {
 			out := items[:0]
@@ -103,7 +97,7 @@ func (s *Store) ForgetSessionReferences(id string) error {
 		}
 		doc.Ids = filter(doc.Ids)
 		doc.Hidden = filter(doc.Hidden)
-		return s.saveLocked(doc)
+		return nil
 	})
 }
 func (s *Store) ForgetOpenSession(id string) error {

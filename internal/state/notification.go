@@ -1,7 +1,6 @@
 package state
 
 import (
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -90,16 +89,8 @@ func (s *Store) SaveNotificationConfig(c NotificationConfig) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withDocumentLock(".notification.lock", func() error {
-		if _, err := s.notificationConfigLocked(); err != nil {
-			return err
-		}
-		data, err := json.Marshal(c)
-		if err != nil {
-			return err
-		}
-		return atomicWrite(filepath.Join(s.dir, "notification.json"), data)
+	return updateJSONDocument(s, ".notification.lock", "notification.json", s.notificationConfigLocked, func(doc *NotificationConfig) error {
+		*doc = c
+		return nil
 	})
 }

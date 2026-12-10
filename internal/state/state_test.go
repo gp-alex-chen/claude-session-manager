@@ -383,7 +383,7 @@ func TestProjectDeleteUsesCaseInsensitiveIdentityAndRemovesFavorite(t *testing.T
 
 func TestProjectMutationsAcrossStoresUseFileLock(t *testing.T) {
 	root := t.TempDir()
-	release, err := lockProjectsFile(filepath.Join(root, ".projects.lock"))
+	release, err := lockDocumentFile(filepath.Join(root, ".projects.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,5 +403,18 @@ func TestProjectMutationsAcrossStoresUseFileLock(t *testing.T) {
 	}
 	if err := <-completed; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProjectMutationCreatesMissingStoreDirectory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "missing", "nested")
+	s := NewStore(root)
+	project := filepath.Join(root, "fixture")
+	if err := s.AddProject(project); err != nil {
+		t.Fatal("initial project mutation failed:", err)
+	}
+	got, err := NewStore(root).LoadProjects()
+	if err != nil || !reflect.DeepEqual(got, []string{project}) {
+		t.Fatal(got, err)
 	}
 }

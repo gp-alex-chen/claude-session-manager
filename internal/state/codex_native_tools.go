@@ -1,7 +1,6 @@
 package state
 
 import (
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"regexp"
@@ -33,18 +32,8 @@ func (s *Store) SaveCodexNativeTools(id, catalog string) error {
 	if !nativeToolSessionID.MatchString(id) || catalog == "" || len(catalog) > 128 {
 		return errors.New("invalid native tool capability")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.withDocumentLock(".codex-native-tools.lock", func() error {
-		values, err := s.loadCodexNativeToolsLocked()
-		if err != nil {
-			return err
-		}
-		values[id] = catalog
-		data, err := json.Marshal(values)
-		if err != nil {
-			return err
-		}
-		return atomicWrite(filepath.Join(s.dir, "codex-native-tools.json"), data)
+	return updateJSONDocument(s, ".codex-native-tools.lock", "codex-native-tools.json", s.loadCodexNativeToolsLocked, func(values *map[string]string) error {
+		(*values)[id] = catalog
+		return nil
 	})
 }
