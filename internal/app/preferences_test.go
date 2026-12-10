@@ -44,7 +44,7 @@ func TestLocalAppDataShutdownPersistStartupRestore(t *testing.T) {
 	restarted.providers = restarted.newProviderRegistry(false)
 	restarted.debugLog = func(string) {}
 	started := []string{}
-	restarted.startPTYFn = func(token, _, gotDir string) error {
+	restarted.launch.startPTYFn = func(token, _, gotDir string) error {
 		if gotDir != project {
 			t.Fatalf("restore directory=%q", gotDir)
 		}

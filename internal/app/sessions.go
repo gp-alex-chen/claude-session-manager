@@ -4,7 +4,6 @@ package app
 
 import (
 	"errors"
-	"sort"
 	"strings"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
@@ -99,9 +98,9 @@ type OpenSessionRef struct {
 }
 
 func (a *App) GetOpenSessionRefs() []OpenSessionRef {
-	a.lifecycleMu.Lock()
+	a.lifecycle.mu.Lock()
 	keys, err := a.captureStartupRestoreReferencesLocked()
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Unlock()
 	if err != nil {
 		a.log("读取启动恢复清单失败: " + err.Error())
 	}
@@ -159,103 +158,22 @@ func (a *App) AdoptSession(runtimeToken, sessionID string) error {
 }
 
 func (a *App) registerPendingAdoption(runtimeToken, sessionID string) (*pendingAdoption, error) {
-	a.adoptionMu.Lock()
-	defer a.adoptionMu.Unlock()
-	if a.pendingAdoptions == nil {
-		a.pendingAdoptions = make(map[string]*pendingAdoption)
-	}
-	if a.cancelledAdoptions == nil {
-		a.cancelledAdoptions = make(map[string]struct{})
-	}
-	if _, cancelled := a.cancelledAdoptions[runtimeToken]; cancelled {
-		return nil, errors.New("adoption was cancelled")
-	}
-	if pending, ok := a.pendingAdoptions[runtimeToken]; ok && pending.id != sessionID {
-		return nil, errors.New("runtime token already has a different pending adoption")
-	}
-	pending := a.pendingAdoptions[runtimeToken]
-	if pending == nil {
-		pending = &pendingAdoption{id: sessionID}
-	}
-	pending.id = sessionID
-	pending.count++
-	a.pendingAdoptions[runtimeToken] = pending
-	return pending, nil
+	return a.adoptions.registerPendingAdoption(runtimeToken, sessionID)
 }
-
 func (a *App) unregisterPendingAdoption(runtimeToken, sessionID string) {
-	a.adoptionMu.Lock()
-	defer a.adoptionMu.Unlock()
-	pending, ok := a.pendingAdoptions[runtimeToken]
-	if !ok || pending.id != sessionID {
-		return
-	}
-	if pending.count <= 1 {
-		delete(a.pendingAdoptions, runtimeToken)
-		return
-	}
-	pending.count--
-	a.pendingAdoptions[runtimeToken] = pending
+	a.adoptions.unregisterPendingAdoption(runtimeToken, sessionID)
 }
-
 func (a *App) cancelPendingAdoption(runtimeToken string) {
-	runtimeToken = strings.TrimSpace(runtimeToken)
-	if runtimeToken == "" {
-		return
-	}
-	if !strings.HasPrefix(runtimeToken, "new-") {
-		return
-	}
-	a.adoptionMu.Lock()
-	defer a.adoptionMu.Unlock()
-	if a.cancelledAdoptions == nil {
-		a.cancelledAdoptions = make(map[string]struct{})
-	}
-	a.cancelledAdoptions[runtimeToken] = struct{}{}
-	if pending := a.pendingAdoptions[runtimeToken]; pending != nil {
-		pending.cancelled.Store(true)
-	}
+	a.adoptions.cancelPendingAdoption(runtimeToken)
 }
-
 func (a *App) clearAdoptionCancellation(runtimeToken string) {
-	a.adoptionMu.Lock()
-	delete(a.cancelledAdoptions, runtimeToken)
-	a.adoptionMu.Unlock()
+	a.adoptions.clearAdoptionCancellation(runtimeToken)
 }
-
 func (a *App) pendingAdoptionIDsLocked() []string {
-	ids := make([]string, 0, len(a.pendingAdoptions))
-	seen := make(map[string]struct{}, len(a.pendingAdoptions))
-	for _, pending := range a.pendingAdoptions {
-		if pending == nil || pending.cancelled.Load() || pending.count <= 0 || pending.id == "" {
-			continue
-		}
-		if _, ok := seen[pending.id]; ok {
-			continue
-		}
-		seen[pending.id] = struct{}{}
-		ids = append(ids, pending.id)
-	}
-	sort.Strings(ids)
-	return ids
+	return a.adoptions.pendingAdoptionIDsLocked()
 }
-
 func (a *App) cancelledAdoptionTokensLocked() []string {
-	seen := make(map[string]struct{}, len(a.cancelledAdoptions)+len(a.pendingAdoptions))
-	for token := range a.cancelledAdoptions {
-		seen[token] = struct{}{}
-	}
-	for token, pending := range a.pendingAdoptions {
-		if pending != nil && pending.cancelled.Load() {
-			seen[token] = struct{}{}
-		}
-	}
-	tokens := make([]string, 0, len(seen))
-	for token := range seen {
-		tokens = append(tokens, token)
-	}
-	sort.Strings(tokens)
-	return tokens
+	return a.adoptions.cancelledAdoptionTokensLocked()
 }
 
 func validateSessionID(id string) error {

@@ -41,10 +41,10 @@ func (a *App) BeginSessionRestore(id string) (SessionRestoreResult, error) {
 	if !ok {
 		return SessionRestoreResult{}, errors.New("此来源不支持批量启动恢复")
 	}
-	a.lifecycleMu.Lock()
+	a.lifecycle.mu.Lock()
 	saved, err := a.captureStartupRestoreReferencesLocked()
-	generation, parent, stopping := a.lifecycleID, a.ctx, a.stopping
-	a.lifecycleMu.Unlock()
+	generation, parent, stopping := a.lifecycle.id, a.lifecycle.ctx, a.lifecycle.stopping
+	a.lifecycle.mu.Unlock()
 	if err != nil {
 		return SessionRestoreResult{}, err
 	}
@@ -67,18 +67,18 @@ func (a *App) BeginSessionRestore(id string) (SessionRestoreResult, error) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	batch := &sessionRestoreBatch{token: hex.EncodeToString(nonce), provider: provider.ID(id), generation: generation, ctx: ctx, cancel: cancel, consumed: allowed, sessions: map[string]SessionInfo{}}
-	a.restoreMu.Lock()
-	if a.restoreBatches == nil {
-		a.restoreBatches = map[string]*sessionRestoreBatch{}
+	a.restore.mu.Lock()
+	if a.restore.batches == nil {
+		a.restore.batches = map[string]*sessionRestoreBatch{}
 	}
-	for token, old := range a.restoreBatches {
+	for token, old := range a.restore.batches {
 		if old.provider == batch.provider {
 			old.cancel()
-			delete(a.restoreBatches, token)
+			delete(a.restore.batches, token)
 		}
 	}
-	a.restoreBatches[batch.token] = batch
-	a.restoreMu.Unlock()
+	a.restore.batches[batch.token] = batch
+	a.restore.mu.Unlock()
 	success := false
 	defer func() {
 		if !success {
@@ -99,16 +99,16 @@ func (a *App) BeginSessionRestore(id string) (SessionRestoreResult, error) {
 		}
 	}
 	result := a.formatProviderSessions(valid, []provider.ID{batch.provider}, nil)
-	a.restoreMu.Lock()
-	defer a.restoreMu.Unlock()
-	a.lifecycleMu.Lock()
-	current := a.lifecycleID == generation && !a.stopping && (generation == 0 || a.ctx != nil)
+	a.restore.mu.Lock()
+	defer a.restore.mu.Unlock()
+	a.lifecycle.mu.Lock()
+	current := a.lifecycle.id == generation && !a.lifecycle.stopping && (generation == 0 || a.lifecycle.ctx != nil)
 	closed := map[string]bool{}
-	for key, value := range a.startupClosedIDs {
+	for key, value := range a.restore.closedIDs {
 		closed[key] = value
 	}
-	a.lifecycleMu.Unlock()
-	if !current || a.restoreBatches[batch.token] != batch || ctx.Err() != nil {
+	a.lifecycle.mu.Unlock()
+	if !current || a.restore.batches[batch.token] != batch || ctx.Err() != nil {
 		return SessionRestoreResult{}, errors.New("启动恢复已取消")
 	}
 	if history == nil {
@@ -126,24 +126,24 @@ func (a *App) BeginSessionRestore(id string) (SessionRestoreResult, error) {
 }
 
 func (a *App) RestoreSession(token, id string) (string, error) {
-	a.restoreMu.Lock()
-	batch := a.restoreBatches[token]
+	a.restore.mu.Lock()
+	batch := a.restore.batches[token]
 	if batch == nil || batch.ctx.Err() != nil || batch.history == nil || !time.Now().Before(batch.expires) {
-		a.restoreMu.Unlock()
+		a.restore.mu.Unlock()
 		return "", errors.New("启动恢复凭据无效或已过期，请手动打开")
 	}
 	row, allowed := batch.sessions[id]
 	used, known := batch.consumed[id]
-	a.lifecycleMu.Lock()
-	current := a.lifecycleID == batch.generation && !a.stopping && (batch.generation == 0 || a.ctx != nil) && !a.startupClosedIDs[id]
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Lock()
+	current := a.lifecycle.id == batch.generation && !a.lifecycle.stopping && (batch.generation == 0 || a.lifecycle.ctx != nil) && !a.restore.closedIDs[id]
+	a.lifecycle.mu.Unlock()
 	if !current || !allowed || !known || used {
-		a.restoreMu.Unlock()
+		a.restore.mu.Unlock()
 		return "", errors.New("此会话的启动恢复已失效或已取消")
 	}
 	ref, err := provider.DecodeKey(id)
 	if err != nil || ref.Provider != batch.provider {
-		a.restoreMu.Unlock()
+		a.restore.mu.Unlock()
 		return "", errors.New("启动恢复来源不一致")
 	}
 	batch.consumed[id] = true
@@ -153,7 +153,7 @@ func (a *App) RestoreSession(token, id string) (string, error) {
 	}
 	batch.launches[id] = cancel
 	history := batch.history
-	a.restoreMu.Unlock()
+	a.restore.mu.Unlock()
 	defer cancel()
 	if err := a.startAntigravityPTYWithHistory(id, &ref, row.Dir, history, ctx); err != nil {
 		return "", err
@@ -162,35 +162,45 @@ func (a *App) RestoreSession(token, id string) (string, error) {
 }
 
 func (a *App) EndSessionRestore(token string) {
-	a.restoreMu.Lock()
-	defer a.restoreMu.Unlock()
-	if batch := a.restoreBatches[token]; batch != nil {
+	a.restore.end(token)
+}
+func (c *restoreCoordinator) end(token string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if batch := c.batches[token]; batch != nil {
 		batch.cancel()
-		delete(a.restoreBatches, token)
+		delete(c.batches, token)
 	}
 }
 func (a *App) invalidateSessionRestores() { a.invalidateSessionRestoreGenerations(0, true, true) }
 func (a *App) invalidateSessionRestoreGenerations(generation uint64, older, all bool) {
-	a.restoreMu.Lock()
-	defer a.restoreMu.Unlock()
-	for token, batch := range a.restoreBatches {
+	a.restore.invalidateGenerations(generation, older, all)
+}
+func (c *restoreCoordinator) invalidateGenerations(generation uint64, older, all bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for token, batch := range c.batches {
 		if all || (older && batch.generation < generation) || (!older && batch.generation == generation) {
 			batch.cancel()
-			delete(a.restoreBatches, token)
+			delete(c.batches, token)
 		}
 	}
 }
 func (a *App) revokeSessionRestore(id string) {
-	a.lifecycleMu.Lock()
+	a.lifecycle.mu.Lock()
 	_, _ = a.captureStartupRestoreReferencesLocked()
-	if a.startupClosedIDs == nil {
-		a.startupClosedIDs = map[string]bool{}
+	if a.restore.closedIDs == nil {
+		a.restore.closedIDs = map[string]bool{}
 	}
-	a.startupClosedIDs[id] = true
-	a.lifecycleMu.Unlock()
-	a.restoreMu.Lock()
-	defer a.restoreMu.Unlock()
-	for _, batch := range a.restoreBatches {
+	a.restore.closedIDs[id] = true
+	a.lifecycle.mu.Unlock()
+	a.restore.revoke(id)
+}
+
+func (c *restoreCoordinator) revoke(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, batch := range c.batches {
 		if _, ok := batch.consumed[id]; ok {
 			batch.consumed[id] = true
 			if cancel := batch.launches[id]; cancel != nil {
@@ -200,55 +210,55 @@ func (a *App) revokeSessionRestore(id string) {
 	}
 }
 
-// lifecycleMu guards the original startup set. Live Manager persistence may
+// lifecycle.mu guards the original startup set. Live Manager persistence may
 // change the file while slower providers are still obtaining their history.
 func (a *App) captureStartupRestoreReferencesLocked() ([]string, error) {
-	// Shutdown advances lifecycleID before its final atomic close. Late reads
+	// Shutdown advances lifecycle.id before its final atomic close. Late reads
 	// and revocations must keep the stopping owner's snapshot and flags.
-	if a.stopping && !a.startupSavedReady {
+	if a.lifecycle.stopping && !a.restore.savedReady {
 		return nil, nil
 	}
-	if !a.startupSavedReady || (!a.stopping && a.startupSavedGeneration != a.lifecycleID) {
-		a.startupSavedIDs, a.startupSavedError = a.store.LoadOpen()
-		a.startupSavedReady = true
-		a.startupSavedGeneration = a.lifecycleID
-		a.startupClosedIDs = map[string]bool{}
-		a.startupStartedIDs = map[string]bool{}
+	if !a.restore.savedReady || (!a.lifecycle.stopping && a.restore.savedGeneration != a.lifecycle.id) {
+		a.restore.savedIDs, a.restore.savedError = a.store.LoadOpen()
+		a.restore.savedReady = true
+		a.restore.savedGeneration = a.lifecycle.id
+		a.restore.closedIDs = map[string]bool{}
+		a.restore.startedIDs = map[string]bool{}
 	}
-	ids := make([]string, 0, len(a.startupSavedIDs))
-	for _, id := range a.startupSavedIDs {
-		if !a.startupClosedIDs[id] {
+	ids := make([]string, 0, len(a.restore.savedIDs))
+	for _, id := range a.restore.savedIDs {
+		if !a.restore.closedIDs[id] {
 			ids = append(ids, id)
 		}
 	}
-	return ids, a.startupSavedError
+	return ids, a.restore.savedError
 }
 
 func (a *App) noteStartupSessionStarted(id string) {
-	a.lifecycleMu.Lock()
-	defer a.lifecycleMu.Unlock()
-	if !a.startupSavedReady || a.startupSavedGeneration != a.lifecycleID {
+	a.lifecycle.mu.Lock()
+	defer a.lifecycle.mu.Unlock()
+	if !a.restore.savedReady || a.restore.savedGeneration != a.lifecycle.id {
 		return
 	}
-	for _, saved := range a.startupSavedIDs {
+	for _, saved := range a.restore.savedIDs {
 		if saved == id {
-			a.startupStartedIDs[id] = true
+			a.restore.startedIDs[id] = true
 			return
 		}
 	}
 }
 
-// Called at the final atomic close with agentLaunchMu held. Carry preserves
+// Called at the final atomic close with launch.agentMu held. Carry preserves
 // only the previous startup intent, never a launched but unconfirmed identity.
 func (a *App) pendingStartupRestoreReferences(generation uint64) []string {
-	a.lifecycleMu.Lock()
-	defer a.lifecycleMu.Unlock()
-	if !a.startupSavedReady || a.startupSavedGeneration != generation {
+	a.lifecycle.mu.Lock()
+	defer a.lifecycle.mu.Unlock()
+	if !a.restore.savedReady || a.restore.savedGeneration != generation {
 		return nil
 	}
 	ids := []string{}
-	for _, key := range a.startupSavedIDs {
-		if a.startupClosedIDs[key] || a.startupStartedIDs[key] {
+	for _, key := range a.restore.savedIDs {
+		if a.restore.closedIDs[key] || a.restore.startedIDs[key] {
 			continue
 		}
 		ref, err := provider.DecodeKey(key)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
@@ -20,7 +21,7 @@ func continuationFixture(t *testing.T, legacy bool) (*App, *fileTaskProvider, st
 	}
 	if !legacy {
 		var err error
-		rec.ReportPath, err = writeProjectReviewFile(rec, "report.md", "上轮报告")
+		rec.ReportPath, err = reviewfs.Write(rec.Dir, rec.ID, "report.md", "上轮报告")
 		if err != nil {
 			t.Fatal(err)
 		}

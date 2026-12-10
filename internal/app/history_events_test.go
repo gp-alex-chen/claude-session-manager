@@ -8,7 +8,7 @@ import (
 )
 
 func TestClaudeHistoryObserverSignalsInteractiveMetadata(t *testing.T) {
-	a := &App{historyChanged: make(chan struct{}, 1)}
+	a := &App{history: historyNotifier{historyChanged: make(chan struct{}, 1)}}
 	observe := a.claudeHistoryObserver()
 	const id = "01900000-0000-7000-8000-000000000001"
 	for _, tc := range []struct {
@@ -25,9 +25,9 @@ func TestClaudeHistoryObserverSignalsInteractiveMetadata(t *testing.T) {
 		{nil, false},
 	} {
 		observe(tc.agents)
-		_, dirty := a.dirtyHistoryProviders.LoadAndDelete(provider.Claude)
+		_, dirty := a.history.dirtyProviders.LoadAndDelete(provider.Claude)
 		select {
-		case <-a.historyChanged:
+		case <-a.history.historyChanged:
 			if !tc.dirty {
 				t.Fatalf("unexpected notification for %v", tc.agents)
 			}

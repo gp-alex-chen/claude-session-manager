@@ -22,8 +22,8 @@ func TestNotificationShutdownPersistStartupRestoreAndGetterDoesNotDeliver(t *tes
 	cfg.Args = []string{"中文 参数"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a.ctx = ctx
-	a.cancelLifecycle = cancel
+	a.lifecycle.ctx = ctx
+	a.lifecycle.cancel = cancel
 	a.notificationProgram = notify.NewProgramService(ctx, state.DefaultNotificationConfig())
 	if err := a.SetNotificationConfig(cfg); err != nil {
 		t.Fatal(err)

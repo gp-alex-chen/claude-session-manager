@@ -59,7 +59,7 @@ func TestNewCodexIdentityPersistsThroughShutdownAndNativeRestore(t *testing.T) {
 				t.Fatalf("new terminal %s lost native identity at shutdown: %v", token, got)
 			}
 			var command string
-			restored.startPTYFn = func(_, cmd, _ string) error { command = cmd; return nil }
+			restored.launch.startPTYFn = func(_, cmd, _ string) error { command = cmd; return nil }
 			if _, err := restored.StartSession(key, `C:\work`); err != nil || !strings.Contains(command, "codex resume "+id) {
 				t.Fatalf("native restore command=%q err=%v", command, err)
 			}
@@ -250,7 +250,7 @@ func TestCodexOwnedShutdownPersistsBeforeRuntimeCancellationAndRestores(t *testi
 	}
 	// Model the owned server's cancellation synchronously terminating its
 	// attached PTY. This makes a shutdown ordering regression deterministic.
-	a.cancelLifecycle = func() { a.terms.Kill(key) }
+	a.lifecycle.cancel = func() { a.terms.Kill(key) }
 	a.Shutdown(context.Background())
 	restored := NewAppWithStore(store)
 	installTestCodex(restored, fakeCodexHistory{})
@@ -258,7 +258,7 @@ func TestCodexOwnedShutdownPersistsBeforeRuntimeCancellationAndRestores(t *testi
 		t.Fatal("runtime exit erased restore snapshot", restored.GetOpenSessions())
 	}
 	var command string
-	restored.startPTYFn = func(_, cmd, _ string) error { command = cmd; return nil }
+	restored.launch.startPTYFn = func(_, cmd, _ string) error { command = cmd; return nil }
 	if _, err := restored.StartSession(restored.GetOpenSessions()[0], `C:\work`); err != nil || !strings.Contains(command, "codex resume ") {
 		t.Fatalf("restore %q %v", command, err)
 	}
@@ -286,7 +286,7 @@ func TestShutdownRejectsLateTerminalLaunch(t *testing.T) {
 	a, _, _, _ := testApp(t)
 	installTestCodex(a, fakeCodexHistory{})
 	started := false
-	a.startPTYFn = func(string, string, string) error { started = true; return nil }
+	a.launch.startPTYFn = func(string, string, string) error { started = true; return nil }
 	a.Shutdown(context.Background())
 	if _, err := a.StartNewAgent("codex", `C:\work`); err == nil || started {
 		t.Fatalf("late launch err=%v started=%v", err, started)

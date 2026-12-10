@@ -13,6 +13,10 @@ import (
 // Each watcher delivers its successful snapshots in order. Runtime state is a
 // hint to reread the catalog, which still supplies the authoritative identity.
 func (a *App) claudeHistoryObserver() func([]agent.AgentInfo) {
+	return a.history.claudeObserver()
+}
+
+func (h *historyNotifier) claudeObserver() func([]agent.AgentInfo) {
 	var previous map[string]string
 	return func(list []agent.AgentInfo) {
 		current := make(map[string]string)
@@ -30,33 +34,42 @@ func (a *App) claudeHistoryObserver() func([]agent.AgentInfo) {
 			changed = changed || !known || name != oldName
 		}
 		if previous != nil && changed {
-			a.signalHistoryChanged(provider.Claude)
+			h.signalHistory(provider.Claude)
 		}
 		previous = current
 	}
 }
 
 func (a *App) signalHistoryChanged(id provider.ID) {
-	a.dirtyHistoryProviders.Store(id, struct{}{})
+	a.history.signalHistory(id)
+}
+
+func (h *historyNotifier) signalHistory(id provider.ID) {
+	h.dirtyProviders.Store(id, struct{}{})
 	select {
-	case a.historyChanged <- struct{}{}:
+	case h.historyChanged <- struct{}{}:
 	default:
 	}
 }
 
-func (a *App) emitHistoryChanged(ctx context.Context) {
-	a.lifecycleMu.Lock()
-	if a.ctx != ctx || a.stopping || ctx.Err() != nil {
-		a.lifecycleMu.Unlock()
-		return
-	}
+func (h *historyNotifier) takeDirty() []string {
 	var ids []string
-	a.dirtyHistoryProviders.Range(func(key, _ any) bool {
-		a.dirtyHistoryProviders.Delete(key)
+	h.dirtyProviders.Range(func(key, _ any) bool {
+		h.dirtyProviders.Delete(key)
 		ids = append(ids, string(key.(provider.ID)))
 		return true
 	})
-	a.lifecycleMu.Unlock()
+	return ids
+}
+
+func (a *App) emitHistoryChanged(ctx context.Context) {
+	a.lifecycle.mu.Lock()
+	if a.lifecycle.ctx != ctx || a.lifecycle.stopping || ctx.Err() != nil {
+		a.lifecycle.mu.Unlock()
+		return
+	}
+	ids := a.history.takeDirty()
+	a.lifecycle.mu.Unlock()
 	if len(ids) != 0 {
 		sort.Strings(ids)
 		runtime.EventsEmit(ctx, "sessions:history-changed", ids)

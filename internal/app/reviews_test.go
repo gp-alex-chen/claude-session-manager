@@ -64,7 +64,7 @@ func TestReviewLaunchPersistsSnapshotAndRestoresWithoutResending(t *testing.T) {
 	}
 	var command string
 	restored.lookPath = a.lookPath
-	restored.startPTYFn = func(_, cmd, _ string) error { command = cmd; return nil }
+	restored.launch.startPTYFn = func(_, cmd, _ string) error { command = cmd; return nil }
 	if _, err = restored.StartSession(rec.ChildID, root); err != nil {
 		t.Fatal(err)
 	}

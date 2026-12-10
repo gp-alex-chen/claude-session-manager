@@ -102,10 +102,10 @@ func TestReviewAutoCloseCancelsPendingTargetAndWaitsWithoutGlobalLocks(t *testin
 	// rather than depending on which goroutine runs immediately after cancel.
 	unlocked := make(chan struct{})
 	go func() {
-		a.launchMu.Lock()
-		a.agentLaunchMu.Lock()
-		a.agentLaunchMu.Unlock()
-		a.launchMu.Unlock()
+		a.launch.mu.Lock()
+		a.launch.agentMu.Lock()
+		a.launch.agentMu.Unlock()
+		a.launch.mu.Unlock()
 		close(unlocked)
 	}()
 	select {
@@ -126,7 +126,7 @@ func TestReviewAutoCloseCancelsPendingTargetAndWaitsWithoutGlobalLocks(t *testin
 func TestReviewAutoCloseCanceledWaitDoesNotDeleteOrLetRecoveryBypassCleanup(t *testing.T) {
 	a, s, p, rec := reviewDeletionFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	a.ctx = ctx
+	a.lifecycle.ctx = ctx
 	pty := &reviewClosingPTY{shutdownPty: newShutdownPty(), started: make(chan struct{}), release: make(chan struct{})}
 	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, s.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return pty, nil })
 	if err := a.terms.Start(rec.RuntimeToken, "fixture", rec.Dir); err != nil {
@@ -135,10 +135,10 @@ func TestReviewAutoCloseCanceledWaitDoesNotDeleteOrLetRecoveryBypassCleanup(t *t
 	resultCh := make(chan ReviewDeleteResult, 1)
 	go func() { result, _ := a.DeleteNativeReview(rec.ID); resultCh <- result }()
 	<-pty.started
-	if !a.launchMu.TryLock() {
+	if !a.launch.mu.TryLock() {
 		t.Fatal("physical close held app lock")
 	}
-	a.launchMu.Unlock()
+	a.launch.mu.Unlock()
 	cancel()
 	result := <-resultCh
 	if result.Stage != "close_pending" || p.calls != 0 {
@@ -152,7 +152,7 @@ func TestReviewAutoCloseCanceledWaitDoesNotDeleteOrLetRecoveryBypassCleanup(t *t
 	if err != nil || len(doc.Deletions) != 1 || len(doc.Sessions) != 1 {
 		t.Fatal(doc, err)
 	}
-	value, _ := a.reviewCloseTasks.Load(rec.ID)
+	value, _ := a.review.closeTasks.Load(rec.ID)
 	close(pty.release)
 	<-value.(*reviewCloseTask).done
 	a.Shutdown(context.Background())

@@ -67,9 +67,9 @@ func (a *App) startAgentPTY(token string, id provider.ID, ref *provider.SessionR
 func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provider.SessionRef, dir string, review *reviewLaunchOptions) error {
 	// Capture startup intent before any newly opened terminal can persist a
 	// different live set, including a manually created temporary session.
-	a.lifecycleMu.Lock()
+	a.lifecycle.mu.Lock()
 	_, startupErr := a.captureStartupRestoreReferencesLocked()
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Unlock()
 	if startupErr != nil {
 		a.log("读取启动恢复清单失败: " + startupErr.Error())
 	}
@@ -77,19 +77,14 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 		return a.startAntigravityPTYWithReview(token, ref, dir, nil, nil, review)
 	}
 	runtimeCtx := a.runtimeContext()
-	a.launchMu.Lock()
-	defer a.launchMu.Unlock()
-	a.lifecycleMu.Lock()
-	closed := a.stopping || (a.lifecycleID != 0 && a.ctx == nil)
-	a.lifecycleMu.Unlock()
+	a.launch.mu.Lock()
+	defer a.launch.mu.Unlock()
+	_, _, closed := a.lifecycle.launchSnapshot()
 	if closed {
 		return errors.New("应用已关闭，无法启动终端")
 	}
-	if ref != nil {
-		key, _ := provider.EncodeKey(*ref)
-		if err := a.reviewDeletionError(key); err != nil {
-			return err
-		}
+	if err := a.checkLaunchDeletion(ref); err != nil {
+		return err
 	}
 	if ref != nil && a.terms.IsRunning(token) {
 		if !a.agentRuntimeMatches(token, *ref) {
@@ -101,32 +96,12 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 	if err != nil {
 		return err
 	}
-	var command string
-	if review != nil {
-		command, err = a.prepareReviewCommand(id, &spec, review)
-	} else {
-		command, err = a.renderAgentCommand(id, spec)
-	}
+	command, err := a.prepareAgentLaunchCommand(id, &spec, review)
 	if err == nil {
-		if review != nil && id == provider.Claude {
-			err = a.terms.StartUnboundWithOptions(token, command, dir, spec.Env, spec.Close)
-			if err == nil {
-				a.clearAdoptionCancellation(token)
-			}
-		} else if spec.Close == nil && len(spec.Env) == 0 {
-			err = a.startPTY(token, command, dir)
-		} else {
-			err = a.terms.StartWithOptions(token, command, dir, spec.Env, spec.Close)
-			if err == nil {
-				a.clearAdoptionCancellation(token)
-			}
-		}
+		err = a.startPreparedAgentPTY(token, id, command, dir, spec, review != nil)
 	}
 	if err != nil && spec.Close != nil {
 		spec.Close()
-	}
-	if err == nil {
-		a.noteStartupSessionStarted(token)
 	}
 	if err == nil && id == provider.Codex {
 		// A fast native reply can arrive before Manager registers the PTY.
@@ -217,8 +192,12 @@ func (a *App) closeProviderServices() {
 }
 
 func (a *App) signalProviderUpdate() {
+	a.history.signalStatus()
+}
+
+func (h *historyNotifier) signalStatus() {
 	select {
-	case a.statusChanged <- struct{}{}:
+	case h.statusChanged <- struct{}{}:
 	default:
 	}
 }
@@ -228,9 +207,9 @@ func (a *App) watchProviderUpdates(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.statusChanged:
+		case <-a.history.statusChanged:
 			a.emitAgentUpdate(ctx)
-		case <-a.historyChanged:
+		case <-a.history.historyChanged:
 			a.emitHistoryChanged(ctx)
 		}
 	}
@@ -239,11 +218,11 @@ func (a *App) watchProviderUpdates(ctx context.Context) {
 func (a *App) emitAgentUpdate(ctx context.Context) {
 	// Only the update worker takes this lock; watcher callbacks merely queue.
 	// Recheck lifecycle after waiting so an old worker cannot emit after exit.
-	a.launchMu.Lock()
-	a.lifecycleMu.Lock()
-	current := a.ctx == ctx && ctx.Err() == nil
-	watcher := a.watcher
-	a.lifecycleMu.Unlock()
+	a.launch.mu.Lock()
+	a.lifecycle.mu.Lock()
+	current := a.lifecycle.ctx == ctx && ctx.Err() == nil
+	watcher := a.lifecycle.watcher
+	a.lifecycle.mu.Unlock()
 	var list, others []agent.AgentInfo
 	var antigravityQuotaRevision uint64
 	if current && watcher != nil {
@@ -255,7 +234,7 @@ func (a *App) emitAgentUpdate(ctx context.Context) {
 			antigravityQuotaRevision = source.QuotaRevision()
 		}
 	}
-	a.launchMu.Unlock()
+	a.launch.mu.Unlock()
 	if current && watcher != nil {
 		// Only Codex has a verified completion event. Other native providers
 		// still update UI/approval attention, without inheriting its source.
@@ -287,9 +266,9 @@ func (a *App) GetAgents() []agent.AgentInfo {
 	for _, warning := range warnings {
 		a.log(warning.Error())
 	}
-	a.launchMu.Lock()
+	a.launch.mu.Lock()
 	others := a.codexStatusLocked(a.runtimeContext(), false)
-	a.launchMu.Unlock()
+	a.launch.mu.Unlock()
 	out := []agent.AgentInfo{}
 	for _, info := range list {
 		if info.Provider == string(provider.Claude) {

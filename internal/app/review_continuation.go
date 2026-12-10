@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
@@ -27,7 +28,11 @@ type ReviewContinuation struct {
 }
 
 func (a *App) reviewContinuationRecord(id string) (state.ReviewSession, error) {
-	rec, err := a.reviewRecord(id)
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return state.ReviewSession{}, err
+	}
+	rec, err := findReviewSession(doc, id)
 	if err != nil {
 		return rec, err
 	}
@@ -40,7 +45,7 @@ func (a *App) reviewContinuationRecord(id string) (state.ReviewSession, error) {
 	default:
 		return rec, errors.New("该 Agent 暂不支持继续审核")
 	}
-	return rec, a.reviewDeletionError(rec.ChildID)
+	return rec, reviewDeletionErrorForDoc(doc, rec.ChildID)
 }
 
 func (a *App) SaveReviewContinuationFile(req ReviewContinuationRequest) (ReviewContinuation, error) {
@@ -68,7 +73,7 @@ func (a *App) SaveReviewContinuationFile(req ReviewContinuationRequest) (ReviewC
 	}
 	body += "\n## 审核报告\n\n如交付说明包含文件摘要，请核对版本并说明差异。完成后给出本轮结论，并将完整的 UTF-8 Markdown 报告保存到已有的报告位置：\n" + reportPath + "\n"
 	hash := state.ReviewTextHash(body)
-	path, err := writeProjectReviewFile(rec, "continue-"+hash+".md", body)
+	path, err := reviewfs.Write(rec.Dir, rec.ID, "continue-"+hash+".md", body)
 	if err != nil {
 		return ReviewContinuation{}, err
 	}
@@ -86,7 +91,7 @@ func (a *App) checkReviewContinuationFile(reviewID, target, dir string, file Ins
 	if rec.ChildID != target || !strings.EqualFold(filepath.Clean(rec.Dir), filepath.Clean(dir)) {
 		return errors.New("复审目标或工作目录已变化，请重新确认")
 	}
-	path, err := projectReviewFile(rec, "continue-"+file.Hash+".md")
+	path, err := reviewfs.Path(rec.Dir, rec.ID, "continue-"+file.Hash+".md")
 	if err != nil {
 		return err
 	}

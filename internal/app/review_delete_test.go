@@ -180,9 +180,9 @@ func TestReviewNativeDeleteDoesNotKillReviewRuntimeAfterNativeNew(t *testing.T) 
 
 func TestReviewNativeDeleteDuplicateRequestAndUnknownRestartNeverReplay(t *testing.T) {
 	a, s, p, rec := reviewDeletionFixture(t)
-	a.reviewDeleteMu.Lock()
+	a.review.deleteMu.Lock()
 	result, err := a.DeleteNativeReview(rec.ID)
-	a.reviewDeleteMu.Unlock()
+	a.review.deleteMu.Unlock()
 	if err == nil || result.Stage != "busy" || p.calls != 0 {
 		t.Fatal(result, err, p.calls)
 	}

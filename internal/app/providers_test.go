@@ -126,7 +126,7 @@ func TestCodexStartsWithSeparateIdentityAndTemporaryNewToken(t *testing.T) {
 	a, _, _, _ := testApp(t)
 	installTestCodex(a, fakeCodexHistory{})
 	var command, token string
-	a.startPTYFn = func(tok, cmd, dir string) error { token, command = tok, cmd; return nil }
+	a.launch.startPTYFn = func(tok, cmd, dir string) error { token, command = tok, cmd; return nil }
 	key := "codex:01900000-0000-7000-8000-000000000001"
 	if got, err := a.StartSession(key, `C:\work`); err != nil || got != key {
 		t.Fatalf("resume: %q %v", got, err)
@@ -193,7 +193,7 @@ func TestMixedProviderShutdownPersistStartupRestore(t *testing.T) {
 	restored := NewAppWithStore(store)
 	installTestCodex(restored, fakeCodexHistory{})
 	var commands []string
-	restored.startPTYFn = func(_, cmd, _ string) error { commands = append(commands, cmd); return nil }
+	restored.launch.startPTYFn = func(_, cmd, _ string) error { commands = append(commands, cmd); return nil }
 	if !reflect.DeepEqual(restored.GetOpenSessions(), keys) {
 		t.Fatalf("persisted: %v", restored.GetOpenSessions())
 	}
@@ -212,7 +212,7 @@ func TestUnknownOrMissingAgentNeverStartsPTY(t *testing.T) {
 	installTestCodex(a, fakeCodexHistory{})
 	a.lookPath = func(string) (string, error) { return "", errors.New("missing") }
 	started := false
-	a.startPTYFn = func(string, string, string) error { started = true; return nil }
+	a.launch.startPTYFn = func(string, string, string) error { started = true; return nil }
 	for _, id := range []string{"codex", "unknown"} {
 		if _, err := a.StartNewAgent(id, `C:\work`); err == nil {
 			t.Fatalf("accepted %s", id)

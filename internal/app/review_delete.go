@@ -29,29 +29,24 @@ type ReviewDeleteResult struct {
 	Message string `json:"message"`
 }
 
-func (a *App) reviewDeleteTarget(id string) (state.ReviewSession, provider.SessionRef, provider.NativeDeletionProvider, error) {
-	doc, err := a.store.Reviews()
+func (a *App) reviewDeleteTarget(doc state.ReviewState, id string) (state.ReviewSession, provider.SessionRef, provider.NativeDeletionProvider, error) {
+	rec, err := findReviewSession(doc, id)
 	if err != nil {
-		return state.ReviewSession{}, provider.SessionRef{}, nil, err
+		return state.ReviewSession{}, provider.SessionRef{}, nil, errors.New("该审核记录已不存在")
 	}
-	for _, rec := range doc.Sessions {
-		if rec.ID == id {
-			ref, err := provider.DecodeKey(rec.ChildID)
-			if err != nil || rec.ChildID == "" || string(ref.Provider) != rec.Provider {
-				return rec, ref, nil, errors.New("原生审核会话身份尚未保存，请先关闭临时终端并等待原生历史")
-			}
-			p, err := a.providers.Lookup(ref.Provider)
-			if err != nil {
-				return rec, ref, nil, err
-			}
-			source, ok := p.(provider.NativeDeletionProvider)
-			if !ok {
-				return rec, ref, nil, errors.New("该 Agent 未提供原生删除能力")
-			}
-			return rec, ref, source, nil
-		}
+	ref, err := provider.DecodeKey(rec.ChildID)
+	if err != nil || rec.ChildID == "" || string(ref.Provider) != rec.Provider {
+		return rec, ref, nil, errors.New("原生审核会话身份尚未保存，请先关闭临时终端并等待原生历史")
 	}
-	return state.ReviewSession{}, provider.SessionRef{}, nil, errors.New("该审核记录已不存在")
+	p, err := a.providers.Lookup(ref.Provider)
+	if err != nil {
+		return rec, ref, nil, err
+	}
+	source, ok := p.(provider.NativeDeletionProvider)
+	if !ok {
+		return rec, ref, nil, errors.New("该 Agent 未提供原生删除能力")
+	}
+	return rec, ref, source, nil
 }
 func (a *App) reviewTargetRunning(rec state.ReviewSession) bool {
 	if a.terms.IsRunning(rec.RuntimeToken) || a.terms.IsRunning(rec.ChildID) {
@@ -62,17 +57,21 @@ func (a *App) reviewTargetRunning(rec state.ReviewSession) bool {
 			return true
 		}
 	}
-	a.agentLaunchMu.Lock()
-	defer a.agentLaunchMu.Unlock()
+	a.launch.agentMu.Lock()
+	defer a.launch.agentMu.Unlock()
 	for _, key := range []string{rec.RuntimeToken, rec.ChildID} {
-		if pending := a.agentLaunches[key]; pending != nil && pending.ctx.Err() == nil {
+		if pending := a.launch.pending[key]; pending != nil && pending.ctx.Err() == nil {
 			return true
 		}
 	}
 	return false
 }
 func (a *App) GetReviewDeleteInfo(id string) (ReviewDeleteInfo, error) {
-	rec, ref, source, err := a.reviewDeleteTarget(id)
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return ReviewDeleteInfo{}, err
+	}
+	rec, ref, source, err := a.reviewDeleteTarget(doc, id)
 	if err != nil {
 		return ReviewDeleteInfo{}, err
 	}
@@ -93,10 +92,6 @@ func (a *App) GetReviewDeleteInfo(id string) (ReviewDeleteInfo, error) {
 	if info.Name == "" {
 		info.Name = "审核 · " + rec.ParentName
 	}
-	doc, err := a.store.Reviews()
-	if err != nil {
-		return info, err
-	}
 	for _, op := range doc.Deletions {
 		if op.ReviewID == id {
 			info.Pending = true
@@ -105,11 +100,11 @@ func (a *App) GetReviewDeleteInfo(id string) (ReviewDeleteInfo, error) {
 	return info, nil
 }
 func (a *App) registerReviewDeletion(rec state.ReviewSession, autoClose bool) error {
-	a.launchMu.Lock()
-	defer a.launchMu.Unlock()
-	a.lifecycleMu.Lock()
-	stopping := a.stopping
-	a.lifecycleMu.Unlock()
+	a.launch.mu.Lock()
+	defer a.launch.mu.Unlock()
+	a.lifecycle.mu.Lock()
+	stopping := a.lifecycle.stopping
+	a.lifecycle.mu.Unlock()
 	if stopping {
 		return errors.New("应用正在退出")
 	}
@@ -123,11 +118,15 @@ func (a *App) registerReviewDeletion(rec state.ReviewSession, autoClose bool) er
 	return a.store.ForgetOpenSession(rec.ChildID)
 }
 func (a *App) DeleteNativeReview(id string) (ReviewDeleteResult, error) {
-	if !a.reviewDeleteMu.TryLock() {
+	if !a.review.deleteMu.TryLock() {
 		return ReviewDeleteResult{Stage: "busy"}, errors.New("已有审核删除或核验正在执行")
 	}
-	defer a.reviewDeleteMu.Unlock()
-	rec, ref, source, err := a.reviewDeleteTarget(id)
+	defer a.review.deleteMu.Unlock()
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return ReviewDeleteResult{}, err
+	}
+	rec, ref, source, err := a.reviewDeleteTarget(doc, id)
 	if err != nil {
 		return ReviewDeleteResult{}, err
 	}
@@ -173,23 +172,23 @@ func (a *App) DeleteNativeReview(id string) (ReviewDeleteResult, error) {
 	return a.verifyReviewDeletionLocked(ctx, rec, ref, source)
 }
 func (a *App) CheckReviewDeletion(id string) (ReviewDeleteResult, error) {
-	if !a.reviewDeleteMu.TryLock() {
+	if !a.review.deleteMu.TryLock() {
 		return ReviewDeleteResult{Stage: "busy"}, errors.New("已有审核删除或核验正在执行")
 	}
-	defer a.reviewDeleteMu.Unlock()
+	defer a.review.deleteMu.Unlock()
 	if result, blocked := a.reviewCloseStatus(id); blocked {
 		return result, nil
 	}
-	rec, ref, source, err := a.reviewDeleteTarget(id)
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return ReviewDeleteResult{}, err
+	}
+	rec, ref, source, err := a.reviewDeleteTarget(doc, id)
 	if err != nil {
 		return ReviewDeleteResult{}, err
 	}
 	if a.reviewTargetRunning(rec) {
 		return ReviewDeleteResult{}, errors.New("终端仍在运行，核验操作不会自动关闭终端")
-	}
-	doc, err := a.store.Reviews()
-	if err != nil {
-		return ReviewDeleteResult{}, err
 	}
 	pending := false
 	for _, op := range doc.Deletions {
@@ -236,10 +235,10 @@ func (a *App) verifyReviewDeletionLocked(ctx context.Context, rec state.ReviewSe
 	return ReviewDeleteResult{Stage: "deleted", Message: "已核验原生会话不存在，并移除该审核记录"}, nil
 }
 func (a *App) reconcileReviewDeletions() {
-	if !a.reviewDeleteMu.TryLock() {
+	if !a.review.deleteMu.TryLock() {
 		return
 	}
-	defer a.reviewDeleteMu.Unlock()
+	defer a.review.deleteMu.Unlock()
 	doc, err := a.store.Reviews()
 	if err != nil || len(doc.Deletions) == 0 {
 		return
@@ -248,7 +247,7 @@ func (a *App) reconcileReviewDeletions() {
 	if _, blocked := a.reviewCloseStatus(op.ReviewID); blocked {
 		return
 	}
-	rec, ref, source, err := a.reviewDeleteTarget(op.ReviewID)
+	rec, ref, source, err := a.reviewDeleteTarget(doc, op.ReviewID)
 	if err != nil || a.reviewTargetRunning(rec) {
 		return
 	}
@@ -261,6 +260,10 @@ func (a *App) reviewDeletionError(key string) error {
 	if err != nil {
 		return fmt.Errorf("无法核对审核删除状态: %w", err)
 	}
+	return reviewDeletionErrorForDoc(doc, key)
+}
+
+func reviewDeletionErrorForDoc(doc state.ReviewState, key string) error {
 	for _, op := range doc.Deletions {
 		if op.TargetID == key {
 			return errors.New("该会话的原生删除结果待核验，暂不允许恢复或打开")

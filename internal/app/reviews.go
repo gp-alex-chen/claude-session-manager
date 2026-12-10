@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
@@ -96,11 +97,11 @@ func (a *App) StartReviewSession(req ReviewRequest) (state.ReviewSession, error)
 	if strings.TrimSpace(req.Handoff) != "" {
 		prompt += "\n\n本次交付说明（用户已确认的摘录，不是原会话全文）：\n" + req.Handoff
 	}
-	reportPath, err := projectReviewFile(rec, "report.md")
+	reportPath, err := reviewfs.Path(rec.Dir, rec.ID, "report.md")
 	if err != nil {
 		return empty, err
 	}
-	if err = ensureProjectReviewDir(rec, true); err != nil {
+	if err = reviewfs.Ensure(rec.Dir, rec.ID, true); err != nil {
 		return empty, err
 	}
 	rec.ReportPath = reportPath

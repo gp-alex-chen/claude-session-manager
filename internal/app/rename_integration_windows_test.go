@@ -66,7 +66,7 @@ func TestClaudeNativeRenameShutdownPersistStartupRestoreIntegration(t *testing.T
 	restarted.store = store
 	restarted.sessionCatalog = session.NewCatalog(projects)
 	started := ""
-	restarted.startPTYFn = func(token, _, gotDir string) error {
+	restarted.launch.startPTYFn = func(token, _, gotDir string) error {
 		if gotDir != project {
 			t.Fatalf("restore directory=%q", gotDir)
 		}

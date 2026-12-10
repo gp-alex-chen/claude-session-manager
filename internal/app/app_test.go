@@ -88,7 +88,7 @@ func TestClaudeCommandShellSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	var startedCommand string
-	a.startPTYFn = func(_, cmdLine, _ string) error {
+	a.launch.startPTYFn = func(_, cmdLine, _ string) error {
 		startedCommand = cmdLine
 		return nil
 	}
@@ -120,7 +120,7 @@ func TestClaudeCommandFallsBackWhenPwshMissing(t *testing.T) {
 func TestStartSessionRejectsUnsafeIDsBeforeLaunching(t *testing.T) {
 	a, _, _, _ := testApp(t)
 	started := []string{}
-	a.startPTYFn = func(_, cmdLine, _ string) error {
+	a.launch.startPTYFn = func(_, cmdLine, _ string) error {
 		started = append(started, cmdLine)
 		return nil
 	}
@@ -155,7 +155,7 @@ func TestStartSessionValidatesIDsBeforePowerShellCommandConstruction(t *testing.
 		t.Fatal(err)
 	}
 	started := []string{}
-	a.startPTYFn = func(_, cmdLine, _ string) error {
+	a.launch.startPTYFn = func(_, cmdLine, _ string) error {
 		started = append(started, cmdLine)
 		return nil
 	}
@@ -352,10 +352,10 @@ func TestTermKillCancelsInFlightAdoptionBeforeShutdownSnapshot(t *testing.T) {
 		close(killDone)
 	}()
 	for {
-		a.adoptionMu.Lock()
-		pending := a.pendingAdoptions["new-runtime"]
+		a.adoptions.mu.Lock()
+		pending := a.adoptions.pending["new-runtime"]
 		cancelled := pending != nil && pending.cancelled.Load()
-		a.adoptionMu.Unlock()
+		a.adoptions.mu.Unlock()
 		if cancelled {
 			break
 		}
@@ -484,7 +484,7 @@ func TestAdoptedSessionSurvivesShutdownAndRestoresByRealID(t *testing.T) {
 
 	restored := NewAppWithStore(store)
 	started := []string{}
-	restored.startPTYFn = func(token, _, dir string) error {
+	restored.launch.startPTYFn = func(token, _, dir string) error {
 		started = append(started, token+"|"+dir)
 		return nil
 	}
@@ -564,7 +564,7 @@ func TestUpdateShutdownPersistStartupRestore(t *testing.T) {
 	a.shutdown(context.Background())
 	restored := NewAppWithStore(store)
 	started := []string{}
-	restored.startPTYFn = func(token, _, _ string) error {
+	restored.launch.startPTYFn = func(token, _, _ string) error {
 		started = append(started, token)
 		return nil
 	}

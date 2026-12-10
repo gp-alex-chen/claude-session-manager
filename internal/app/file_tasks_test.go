@@ -67,7 +67,7 @@ func fileTaskApp(t *testing.T, kind provider.ID) (*App, *fileTaskProvider, strin
 	root := t.TempDir()
 	p := &fileTaskProvider{kind: kind, token: "fixture-runtime", dir: root, id: "01900000-0000-7000-8000-000000000001", state: "idle"}
 	a := NewAppWithStore(state.NewStore(root))
-	a.ctx = context.Background()
+	a.lifecycle.ctx = context.Background()
 	a.providers = provider.NewRegistry()
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)

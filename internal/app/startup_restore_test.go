@@ -159,14 +159,14 @@ func TestStartupRestoreCancellationExpiryAndGeneration(t *testing.T) {
 				}
 			}
 			if mode == "new-lifecycle" {
-				a.lifecycleMu.Lock()
-				a.lifecycleID++
-				a.lifecycleMu.Unlock()
+				a.lifecycle.mu.Lock()
+				a.lifecycle.id++
+				a.lifecycle.mu.Unlock()
 			}
 			if mode == "expired" {
-				a.restoreMu.Lock()
-				a.restoreBatches[batch.Token].expires = time.Now().Add(-time.Second)
-				a.restoreMu.Unlock()
+				a.restore.mu.Lock()
+				a.restore.batches[batch.Token].expires = time.Now().Add(-time.Second)
+				a.restore.mu.Unlock()
 			}
 			if mode == "close" || mode == "end" {
 				block.Store(true)
@@ -207,8 +207,8 @@ func TestStartupRestoreOldCleanupPreservesNewGeneration(t *testing.T) {
 			a.providers = a.newProviderRegistry(false)
 			a.providers.Register(p)
 			a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
-			a.ctx = context.Background()
-			a.lifecycleID = 1
+			a.lifecycle.ctx = context.Background()
+			a.lifecycle.id = 1
 			store.SaveOpen([]string{key})
 			old, err := a.BeginSessionRestore("antigravity")
 			if err != nil {
@@ -225,9 +225,9 @@ func TestStartupRestoreOldCleanupPreservesNewGeneration(t *testing.T) {
 				close(cleaned)
 			}()
 			// Publish the next lifecycle while the old owner's cleanup is suspended.
-			a.lifecycleMu.Lock()
-			a.lifecycleID = 2
-			a.lifecycleMu.Unlock()
+			a.lifecycle.mu.Lock()
+			a.lifecycle.id = 2
+			a.lifecycle.mu.Unlock()
 			fresh, err := a.BeginSessionRestore("antigravity")
 			if err != nil {
 				t.Fatal(err)
@@ -306,14 +306,14 @@ func TestStartupRestoreRejectsClosedIDEvenIfBatchPublishedFromEarlierSnapshot(t 
 	}
 	// Model a batch constructed from the old allowlist but not yet visible to
 	// TermKill: closing must remain authoritative when that batch is published.
-	a.restoreMu.Lock()
-	unpublished := a.restoreBatches[batch.Token]
-	delete(a.restoreBatches, batch.Token)
-	a.restoreMu.Unlock()
+	a.restore.mu.Lock()
+	unpublished := a.restore.batches[batch.Token]
+	delete(a.restore.batches, batch.Token)
+	a.restore.mu.Unlock()
 	a.TermKill(key)
-	a.restoreMu.Lock()
-	a.restoreBatches[batch.Token] = unpublished
-	a.restoreMu.Unlock()
+	a.restore.mu.Lock()
+	a.restore.batches[batch.Token] = unpublished
+	a.restore.mu.Unlock()
 	_, err = a.RestoreSession(batch.Token, key)
 	a.EndSessionRestore(batch.Token)
 	a.TermKill(key)
@@ -372,10 +372,10 @@ func TestStartupRestorePendingReferencesSurviveNormalExitWithoutRevivingOpenedTe
 					failed = true
 				}
 			case "old-generation":
-				a.lifecycleMu.Lock()
-				a.lifecycleID++
-				a.ctx = context.Background()
-				a.lifecycleMu.Unlock()
+				a.lifecycle.mu.Lock()
+				a.lifecycle.id++
+				a.lifecycle.ctx = context.Background()
+				a.lifecycle.mu.Unlock()
 			}
 			a.Shutdown(context.Background())
 			fresh := NewAppWithStore(store)
@@ -402,12 +402,12 @@ func TestStartupRestoreLateCloseDuringFinalShutdownKeepsOtherPendingReference(t 
 	if _, err := a.StartSession(claude, root); err != nil {
 		t.Fatal(err)
 	}
-	a.lifecycleMu.Lock()
-	generation := a.lifecycleID
-	a.stopping = true
-	a.lifecycleID++
-	a.ctx = nil
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Lock()
+	generation := a.lifecycle.id
+	a.lifecycle.stopping = true
+	a.lifecycle.id++
+	a.lifecycle.ctx = nil
+	a.lifecycle.mu.Unlock()
 	a.TermKill(ids[1])
 	a.GetOpenSessionRefs() // A late UI read must not replace the owner's snapshot.
 	if err := a.finishTerminals(nil, generation, false); err != nil {

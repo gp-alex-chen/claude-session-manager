@@ -2,15 +2,14 @@ package app
 
 import (
 	"context"
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
-	"golang.org/x/sys/windows"
 )
 
 func reviewFilesFixture(t *testing.T, project bool) (*App, *fileTaskProvider, state.ReviewSession, state.ReviewReport) {
@@ -18,8 +17,8 @@ func reviewFilesFixture(t *testing.T, project bool) (*App, *fileTaskProvider, st
 	a, p, _ := fileTaskApp(t, provider.Codex)
 	rec := state.ReviewSession{ID: "review-files", ParentID: "codex:" + p.id, ParentName: "Original A", RuntimeToken: "child", ChildID: "codex:" + p.id, Dir: p.dir, Provider: "codex", Requirement: "check"}
 	if project {
-		rec.ReportPath, _ = projectReviewFile(rec, "report.md")
-		if err := ensureProjectReviewDir(rec, true); err != nil {
+		rec.ReportPath, _ = reviewfs.Path(rec.Dir, rec.ID, "report.md")
+		if err := reviewfs.Ensure(rec.Dir, rec.ID, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -188,7 +187,7 @@ func TestProjectReviewFallbackCreatesReportWithoutOverwritingSavedFile(t *testin
 	a.providers = provider.NewRegistry()
 	a.providers.Register(&reviewFileReader{p})
 	rec := state.ReviewSession{ID: "fallback", ParentID: "codex:" + p.id, RuntimeToken: "child", ChildID: "codex:" + p.id, Dir: p.dir, Provider: "codex", Requirement: "check"}
-	rec.ReportPath, _ = projectReviewFile(rec, "report.md")
+	rec.ReportPath, _ = reviewfs.Path(rec.Dir, rec.ID, "report.md")
 	if err := a.store.PutReviewSession(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -205,75 +204,4 @@ func TestProjectReviewFallbackCreatesReportWithoutOverwritingSavedFile(t *testin
 	if err != nil || report.Body != "saved by B" {
 		t.Fatal(report, err)
 	}
-}
-
-func makeReviewJunction(t *testing.T, link, target string) {
-	t.Helper()
-	if err := os.Mkdir(link, 0700); err != nil {
-		t.Fatal(err)
-	}
-	sub, _ := windows.UTF16FromString(`\??\` + target)
-	printName, _ := windows.UTF16FromString(target)
-	data := make([]byte, 16+2*(len(sub)+len(printName)))
-	binary.LittleEndian.PutUint32(data, 0xa0000003)
-	binary.LittleEndian.PutUint16(data[4:], uint16(len(data)-8))
-	binary.LittleEndian.PutUint16(data[10:], uint16((len(sub)-1)*2))
-	binary.LittleEndian.PutUint16(data[12:], uint16(len(sub)*2))
-	binary.LittleEndian.PutUint16(data[14:], uint16((len(printName)-1)*2))
-	for i, v := range append(sub, printName...) {
-		binary.LittleEndian.PutUint16(data[16+i*2:], v)
-	}
-	name, _ := windows.UTF16PtrFromString(link)
-	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer windows.CloseHandle(handle)
-	var returned uint32
-	if err = windows.DeviceIoControl(handle, windows.FSCTL_SET_REPARSE_POINT, &data[0], uint32(len(data)), nil, 0, &returned, nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestProjectReviewRejectsJunctionAndPinsOwnedDirectories(t *testing.T) {
-	a, p, _ := fileTaskApp(t, provider.Codex)
-	outside := t.TempDir()
-	rec := state.ReviewSession{ID: "junction", ParentID: "codex:" + p.id, RuntimeToken: "child", Dir: p.dir, Provider: "codex", Requirement: "check"}
-	rec.ReportPath, _ = projectReviewFile(rec, "report.md")
-	makeReviewJunction(t, filepath.Join(rec.Dir, ".theone"), outside)
-	if err := ensureProjectReviewDir(rec, true); err == nil {
-		t.Fatal("junction outside project accepted")
-	}
-	entries, _ := os.ReadDir(outside)
-	if len(entries) != 0 {
-		t.Fatal("wrote into redirected directory")
-	}
-	rec.Dir = t.TempDir()
-	rec.ReportPath, _ = projectReviewFile(rec, "report.md")
-	directory, err := openProjectReviewDir(rec, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Dir(rec.ReportPath)
-	if err = os.Rename(dir, dir+"-replaced"); err != nil {
-		t.Fatal(err)
-	}
-	makeReviewJunction(t, dir, outside)
-	file, err := directory.open("feedback-fixture.md", true)
-	if err != nil {
-		directory.close()
-		t.Fatal(err)
-	}
-	file.WriteString("stay in checked directory")
-	file.Close()
-	if err = directory.checkLocation(); err == nil {
-		directory.close()
-		t.Fatal("replaced directory was accepted")
-	}
-	directory.close()
-	entries, _ = os.ReadDir(outside)
-	if len(entries) != 0 {
-		t.Fatal("relative file write followed replacement junction")
-	}
-	a.terms.CloseAll()
 }

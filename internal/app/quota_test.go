@@ -28,7 +28,7 @@ func TestAccountQuotaBindingValidatesCachesAndStopsAfterShutdown(t *testing.T) {
 	if calls != 1 {
 		t.Fatal("cache bypassed", calls)
 	}
-	a.lifecycleID = 1
+	a.lifecycle.id = 1
 	if _, err := a.GetAccountQuota("claude", false); err == nil {
 		t.Fatal("query allowed after shutdown")
 	}
@@ -40,9 +40,9 @@ func TestShutdownCancelsInFlightAccountQuota(t *testing.T) {
 	a.providers.Register(&provider.ClaudeAdapter{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a.ctx = ctx
-	a.cancelLifecycle = cancel
-	a.lifecycleID = 1
+	a.lifecycle.ctx = ctx
+	a.lifecycle.cancel = cancel
+	a.lifecycle.id = 1
 	entered := make(chan struct{})
 	a.quotaCache = provider.NewQuotaCache(func(ctx context.Context, _ provider.ID) (provider.QuotaSnapshot, error) {
 		close(entered)
@@ -61,7 +61,7 @@ func TestShutdownCancelsInFlightAccountQuota(t *testing.T) {
 
 func TestResetCreditBindingsRejectOldOffersAfterShutdown(t *testing.T) {
 	a := NewAppWithStore(state.NewStore(t.TempDir()))
-	a.lifecycleID = 1
+	a.lifecycle.id = 1
 	if _, err := a.GetCodexResetCredits(); err == nil {
 		t.Fatal("read allowed after shutdown")
 	}
@@ -108,10 +108,10 @@ func TestResetCreditBindingsShareCacheAndInvalidateOffersOnLifecycleChange(t *te
 		t.Fatal(cached)
 	}
 	// A new lifecycle cannot reuse any previous confirmation token.
-	a.lifecycleMu.Lock()
-	a.lifecycleID++
-	a.ctx = context.Background()
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Lock()
+	a.lifecycle.id++
+	a.lifecycle.ctx = context.Background()
+	a.lifecycle.mu.Unlock()
 	if _, err = a.ConsumeCodexResetCredit(view.OfferToken, ""); err == nil {
 		t.Fatal("old confirmation accepted")
 	}
@@ -131,8 +131,8 @@ func TestResetCreditBindingUsesCancellableLifecycleContext(t *testing.T) {
 	a.providers.Register(fake)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a.ctx = ctx
-	a.lifecycleID = 1
+	a.lifecycle.ctx = ctx
+	a.lifecycle.id = 1
 	done := make(chan error, 1)
 	go func() { _, err := a.GetCodexResetCredits(); done <- err }()
 	<-entered

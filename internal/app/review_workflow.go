@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -37,17 +38,21 @@ type ReviewFeedbackRequest struct {
 	Instruction string `json:"instruction"`
 }
 
-func (a *App) reviewRecord(id string) (state.ReviewSession, error) {
-	doc, err := a.store.Reviews()
-	if err != nil {
-		return state.ReviewSession{}, err
-	}
+func findReviewSession(doc state.ReviewState, id string) (state.ReviewSession, error) {
 	for _, rec := range doc.Sessions {
 		if rec.ID == id {
 			return rec, nil
 		}
 	}
 	return state.ReviewSession{}, errors.New("审核会话不存在")
+}
+
+func (a *App) reviewRecord(id string) (state.ReviewSession, error) {
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return state.ReviewSession{}, err
+	}
+	return findReviewSession(doc, id)
 }
 
 func boundedReviewExcerpt(text provider.ReviewText) provider.ReviewText {
@@ -79,7 +84,7 @@ func (a *App) GetReviewHandoff(key, dir string) (provider.ReviewText, error) {
 }
 
 func (a *App) ChooseReviewArtifact() (provider.ReviewText, error) {
-	path, err := runtime.OpenFileDialog(a.runtimeContext(), runtime.OpenDialogOptions{Title: "选择交付文件"})
+	path, err := a.fileTasks.choose(a.runtimeContext(), runtime.OpenDialogOptions{Title: "选择交付文件"})
 	if err != nil || path == "" {
 		return provider.ReviewText{}, err
 	}
@@ -108,7 +113,11 @@ func (a *App) ChooseReviewArtifact() (provider.ReviewText, error) {
 }
 
 func (a *App) GetReviewFeedbackView(id string) (ReviewFeedbackView, error) {
-	rec, err := a.reviewRecord(id)
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return ReviewFeedbackView{}, err
+	}
+	rec, err := findReviewSession(doc, id)
 	if err != nil {
 		return ReviewFeedbackView{}, err
 	}
@@ -131,10 +140,6 @@ func (a *App) GetReviewFeedbackView(id string) (ReviewFeedbackView, error) {
 	if view.CanSendFile {
 		view.CapabilityNote = "回传会先保存工作目录中的反馈文件，再确认发送给已打开的原会话；已接收不代表处理完成。"
 	}
-	doc, err := a.store.Reviews()
-	if err != nil {
-		return ReviewFeedbackView{}, err
-	}
 	for _, report := range doc.Reports {
 		if report.ReviewID == id && (rec.ReportID == "" || report.ID == rec.ReportID) {
 			copy := report
@@ -152,7 +157,7 @@ func (a *App) GetReviewFeedbackView(id string) (ReviewFeedbackView, error) {
 		if readErr != nil {
 			return ReviewFeedbackView{}, readErr
 		}
-		projectPath, pathErr := projectReviewFile(rec, "report.md")
+		projectPath, pathErr := reviewfs.Path(rec.Dir, rec.ID, "report.md")
 		if pathErr == nil {
 			for _, item := range files {
 				if strings.EqualFold(filepath.Clean(item.Path), view.ReportPath) || strings.EqualFold(filepath.Dir(item.Path), filepath.Dir(projectPath)) && strings.HasPrefix(filepath.Base(item.Path), "feedback-") {
@@ -173,15 +178,15 @@ func (a *App) CaptureReviewReport(id string) (state.ReviewReport, error) {
 	if err != nil {
 		return state.ReviewReport{}, err
 	}
-	var reportDir *reviewDirectory
+	var reportDir *reviewfs.Dir
 	if rec.ReportPath != "" {
 		var lockErr error
-		reportDir, lockErr = openProjectReviewDir(rec, false)
+		reportDir, lockErr = reviewfs.Open(rec.Dir, rec.ID, false)
 		if lockErr != nil && !os.IsNotExist(lockErr) {
 			return state.ReviewReport{}, lockErr
 		}
 		if reportDir != nil {
-			defer reportDir.close()
+			defer reportDir.Close()
 		}
 	}
 	text := provider.ReviewText{Source: "审核报告文件"}
@@ -201,24 +206,17 @@ func (a *App) CaptureReviewReport(id string) (state.ReviewReport, error) {
 			if reportDir == nil {
 				return state.ReviewReport{}, errors.New("审核报告目录刚变化，请重新读取")
 			}
-			file, openErr = reportDir.open("report.md", false)
+			file, openErr = reportDir.OpenFile("report.md", false)
 		} else {
 			file, openErr = os.Open(path)
 		}
 		if openErr != nil {
 			return state.ReviewReport{}, openErr
 		}
-		data, readErr := io.ReadAll(io.LimitReader(file, (64<<10)+1))
-		file.Close()
-		if reportDir != nil {
-			if err = reportDir.checkLocation(); err != nil {
-				return state.ReviewReport{}, err
-			}
+		text.Text, err = reviewfs.ReadReportText(file, reportDir)
+		if err != nil {
+			return state.ReviewReport{}, err
 		}
-		if readErr != nil || len(data) > 64<<10 || !utf8.Valid(data) {
-			return state.ReviewReport{}, errors.New("审核报告读取失败、过长或不是 UTF-8 文本")
-		}
-		text.Text = strings.TrimPrefix(string(data), "\ufeff")
 		text.SourceID = state.ReviewTextHash(text.Text)
 	} else if !os.IsNotExist(statErr) {
 		return state.ReviewReport{}, statErr
@@ -234,7 +232,7 @@ func (a *App) CaptureReviewReport(id string) (state.ReviewReport, error) {
 			return state.ReviewReport{}, errors.New("最近回复较长，未保存截断报告；请让审核会话将完整报告写入指定文件")
 		}
 		if rec.ReportPath != "" {
-			if _, err = writeProjectReviewFile(rec, "report.md", text.Text); err != nil {
+			if _, err = reviewfs.Write(rec.Dir, rec.ID, "report.md", text.Text); err != nil {
 				return state.ReviewReport{}, err
 			}
 		}
@@ -245,16 +243,16 @@ func (a *App) CaptureReviewReport(id string) (state.ReviewReport, error) {
 // SaveReviewFeedbackFile never queues a legacy review delivery. The file-task
 // panel owns the subsequent explicit send, including AG's editor confirmation.
 func (a *App) SaveReviewFeedbackFile(req ReviewFeedbackRequest) (InstructionFile, error) {
-	rec, err := a.reviewRecord(req.ReviewID)
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return InstructionFile{}, err
+	}
+	rec, err := findReviewSession(doc, req.ReviewID)
 	if err != nil {
 		return InstructionFile{}, err
 	}
 	if len(req.Body) > 64<<10 || !utf8.ValidString(req.Body) || strings.ContainsRune(req.Body, 0) || len(req.Instruction) > 4<<10 || !utf8.ValidString(req.Instruction) || strings.ContainsRune(req.Instruction, 0) {
 		return InstructionFile{}, errors.New("反馈内容或处理要求无效")
-	}
-	doc, err := a.store.Reviews()
-	if err != nil {
-		return InstructionFile{}, err
 	}
 	var selected *state.ReviewReport
 	for _, report := range doc.Reports {
@@ -292,7 +290,7 @@ func (a *App) SaveReviewFeedbackFile(req ReviewFeedbackRequest) (InstructionFile
 		body += "## 用户的处理要求\n\n" + req.Instruction + "\n"
 	}
 	id := state.ReviewTextHash(body)
-	path, err := writeProjectReviewFile(rec, "feedback-"+id+".md", body)
+	path, err := reviewfs.Write(rec.Dir, rec.ID, "feedback-"+id+".md", body)
 	if err != nil {
 		return InstructionFile{}, err
 	}
@@ -303,6 +301,11 @@ func (a *App) QueueReviewFeedback(req ReviewFeedbackRequest) (state.ReviewFeedba
 	item, err := a.store.QueueReviewFeedback(state.ReviewFeedback{ID: uuid.NewString(), ReviewID: req.ReviewID, ReportID: req.ReportID, Body: req.Body, Instruction: req.Instruction, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)})
 	if err != nil {
 		return state.ReviewFeedback{}, err
+	}
+	if item.Stage == "queued" {
+		// Notify even if the material write below fails. The durable record
+		// is sufficient for the worker to repair the derived file.
+		defer a.signalReviewFeedback()
 	}
 	// The durable record is the source of truth; this material can be repaired
 	// from it if a process exits before the file is committed.
@@ -317,7 +320,21 @@ func (a *App) CancelReviewFeedback(id string) error {
 	if err == nil && !changed {
 		return errors.New("该反馈已开始发送或已接收，不能取消")
 	}
+	if changed {
+		a.signalReviewFeedback()
+	}
 	return err
+}
+
+func (a *App) signalReviewFeedback() {
+	a.review.signalFeedback()
+}
+
+func (c *reviewCoordinator) signalFeedback() {
+	select {
+	case c.feedbackWake <- struct{}{}:
+	default:
+	}
 }
 
 func reviewFeedbackBody(item state.ReviewFeedback) string {
@@ -325,9 +342,9 @@ func reviewFeedbackBody(item state.ReviewFeedback) string {
 }
 
 func (a *App) recoverReviewFeedback() {
-	a.reviewWorkflowMu.Lock()
-	defer a.reviewWorkflowMu.Unlock()
-	doc, err := a.store.Reviews()
+	a.review.workflowMu.Lock()
+	defer a.review.workflowMu.Unlock()
+	doc, err := a.store.ReviewDispatchSnapshot()
 	if err != nil {
 		a.log("读取审核反馈状态失败: " + err.Error())
 		return
@@ -345,40 +362,103 @@ func (a *App) recoverReviewFeedback() {
 }
 
 func (a *App) runReviewFeedback(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
+	runReviewFeedbackLoop(ctx, a.review.feedbackWake, func() <-chan struct{} {
+		changes, err := a.store.WatchReviewChanges(ctx)
+		if err != nil && ctx.Err() == nil {
+			a.log("监听审核状态变化失败，暂时定时检查: " + err.Error())
+		}
+		return changes
+	}, func() bool { return a.processReviewFeedback(ctx) }, func() (<-chan time.Time, func()) {
+		timer := time.NewTimer(time.Second)
+		return timer.C, func() { timer.Stop() }
+	})
+}
+
+// The retry clock is only armed when work remains or the OS watcher is
+// unavailable. While queued, keep the coalesced filesystem signal buffered:
+// our own state writes must not turn the retry loop into a hot loop.
+func runReviewFeedbackLoop(ctx context.Context, wake <-chan struct{}, watch func() <-chan struct{}, scan func() bool, retry func() (<-chan time.Time, func())) {
+	waitForRetry := func() {
+		tick, stop := retry()
+		defer stop()
+		select {
+		case <-ctx.Done():
+		case <-wake:
+		case <-tick:
+		}
+	}
+	var changes <-chan struct{}
+	for ctx.Err() == nil {
+		if changes == nil {
+			changes = watch()
+		}
+		active := scan()
 		if ctx.Err() != nil {
 			return
 		}
-		a.processReviewFeedback(ctx)
+		if active || changes == nil {
+			waitForRetry()
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-wake:
+		case _, ok := <-changes:
+			if !ok {
+				changes = nil
+				// A failed rearm/closed watcher must not cause a rapid
+				// register-scan-close loop. Re-register after a retry.
+				waitForRetry()
+			}
 		}
 	}
 }
 
 func (a *App) reviewFeedbackCurrent(ctx context.Context) bool {
-	a.lifecycleMu.Lock()
-	defer a.lifecycleMu.Unlock()
-	return ctx.Err() == nil && a.ctx == ctx && !a.stopping
+	return a.lifecycle.runningContext(ctx)
 }
 
-func (a *App) processReviewFeedback(ctx context.Context) {
-	a.reviewWorkflowMu.Lock()
-	defer a.reviewWorkflowMu.Unlock()
+func hasQueuedReviewFeedback(doc state.ReviewState) bool {
+	for _, item := range doc.Feedback {
+		if item.Stage == "queued" {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) processReviewFeedback(ctx context.Context) bool {
+	if !a.reviewFeedbackCurrent(ctx) {
+		return false
+	}
+	doc, err := a.store.ReviewDispatchSnapshot()
+	if err != nil {
+		return true // A failed scan cannot prove there is no work.
+	}
+	if !hasQueuedReviewFeedback(doc) {
+		return false
+	}
+	a.review.workflowMu.Lock()
+	defer a.review.workflowMu.Unlock()
+	if !a.reviewFeedbackCurrent(ctx) {
+		return false
+	}
 	if err := a.store.WithReviewDispatchLock(func() error { a.processReviewFeedbackLocked(ctx); return nil }); err != nil {
 		a.log("获取反馈投递锁失败: " + err.Error())
+		return true
 	}
+	// A new queue entry or cancellation may have arrived during dispatch.
+	// Read once more, never cache the snapshot across scans.
+	doc, err = a.store.ReviewDispatchSnapshot()
+	return err != nil || hasQueuedReviewFeedback(doc)
 }
 
 func (a *App) processReviewFeedbackLocked(ctx context.Context) {
 	if !a.reviewFeedbackCurrent(ctx) {
 		return
 	}
-	doc, err := a.store.Reviews()
+	doc, err := a.store.ReviewDispatchSnapshot()
 	if err != nil {
 		return
 	}
@@ -386,7 +466,7 @@ func (a *App) processReviewFeedbackLocked(ctx context.Context) {
 		if item.Stage != "queued" || !a.reviewFeedbackCurrent(ctx) {
 			continue
 		}
-		rec, recErr := a.reviewRecord(item.ReviewID)
+		rec, recErr := findReviewSession(doc, item.ReviewID)
 		if recErr != nil || rec.ParentID != item.ParentID {
 			a.store.TransitionReviewFeedback(item.ID, "queued", "canceled", "审核关系已移除，反馈未发送", "")
 			continue

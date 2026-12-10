@@ -1,33 +1,38 @@
-package app
+//go:build windows
+
+package reviewfs
 
 import (
 	"errors"
 	"os"
 	"unsafe"
 
-	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"golang.org/x/sys/windows"
 )
 
-type reviewDirectory struct {
-	rec     state.ReviewSession
-	handles []windows.Handle
+type Dir struct {
+	root, id string
+	handles  []windows.Handle
 }
 
-func (d *reviewDirectory) close() {
+func (d *Dir) Close() {
+	if d == nil {
+		return
+	}
 	for i := len(d.handles) - 1; i >= 0; i-- {
 		windows.CloseHandle(d.handles[i])
 	}
+	d.handles = nil
 }
 
 // Open owned components relative to checked handles. Renaming a directory or
 // replacing its pathname with a junction cannot redirect subsequent file I/O.
 // Only the explicitly selected workspace root may resolve a directory mapping.
-func openProjectReviewDir(rec state.ReviewSession, create bool) (*reviewDirectory, error) {
-	if _, err := projectReviewFile(rec, "report.md"); err != nil {
+func Open(rootPath, id string, create bool) (*Dir, error) {
+	if _, err := Path(rootPath, id, "report.md"); err != nil {
 		return nil, err
 	}
-	name, err := windows.UTF16PtrFromString(rec.Dir)
+	name, err := windows.UTF16PtrFromString(rootPath)
 	if err != nil {
 		return nil, err
 	}
@@ -39,11 +44,11 @@ func openProjectReviewDir(rec state.ReviewSession, create bool) (*reviewDirector
 	if err != nil {
 		return nil, err
 	}
-	dir := &reviewDirectory{rec: rec, handles: []windows.Handle{root}}
-	for _, part := range []string{".theone", "reviews", rec.ID} {
+	dir := &Dir{root: rootPath, id: id, handles: []windows.Handle{root}}
+	for _, part := range []string{".theone", "reviews", id} {
 		handle, err := openReviewRelative(dir.handles[len(dir.handles)-1], part, create, true)
 		if err != nil {
-			dir.close()
+			dir.Close()
 			return nil, err
 		}
 		dir.handles = append(dir.handles, handle)
@@ -94,8 +99,11 @@ func openReviewRelative(parent windows.Handle, name string, create, directory bo
 	return handle, nil
 }
 
-func (d *reviewDirectory) open(name string, create bool) (*os.File, error) {
-	path, err := projectReviewFile(d.rec, name)
+func (d *Dir) OpenFile(name string, create bool) (*os.File, error) {
+	if d == nil || len(d.handles) == 0 {
+		return nil, os.ErrClosed
+	}
+	path, err := Path(d.root, d.id, name)
 	if err != nil {
 		return nil, err
 	}
@@ -106,12 +114,15 @@ func (d *reviewDirectory) open(name string, create bool) (*os.File, error) {
 	return os.NewFile(uintptr(handle), path), nil
 }
 
-func (d *reviewDirectory) checkLocation() error {
-	current, err := openProjectReviewDir(d.rec, false)
+func (d *Dir) CheckLocation() error {
+	if d == nil || len(d.handles) == 0 {
+		return os.ErrClosed
+	}
+	current, err := Open(d.root, d.id, false)
 	if err != nil {
 		return err
 	}
-	defer current.close()
+	defer current.Close()
 	for i, handle := range d.handles {
 		var before, after windows.ByHandleFileInformation
 		if err = windows.GetFileInformationByHandle(handle, &before); err != nil {

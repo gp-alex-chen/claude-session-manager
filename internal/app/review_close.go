@@ -20,7 +20,11 @@ type reviewCloseTask struct {
 type reviewCloseRetryError struct{ error }
 
 func (a *App) reviewCloseStatus(id string) (ReviewDeleteResult, bool) {
-	value, exists := a.reviewCloseTasks.Load(id)
+	return a.review.closeStatus(id)
+}
+
+func (c *reviewCoordinator) closeStatus(id string) (ReviewDeleteResult, bool) {
+	value, exists := c.closeTasks.Load(id)
 	if !exists {
 		return ReviewDeleteResult{}, false
 	}
@@ -30,7 +34,7 @@ func (a *App) reviewCloseStatus(id string) (ReviewDeleteResult, bool) {
 		if task.err != nil {
 			return ReviewDeleteResult{Stage: "close_pending", Message: "终端关闭失败，尚未发起原生删除：" + task.err.Error()}, true
 		}
-		a.reviewCloseTasks.Delete(id)
+		c.closeTasks.Delete(id)
 		return ReviewDeleteResult{}, false
 	default:
 		return ReviewDeleteResult{Stage: "close_pending", Message: "正在等待审核终端关闭，尚未发起原生删除"}, true
@@ -38,12 +42,12 @@ func (a *App) reviewCloseStatus(id string) (ReviewDeleteResult, bool) {
 }
 
 func (a *App) closeReviewTerminals(ctx context.Context, rec state.ReviewSession, ref provider.SessionRef) error {
-	a.launchMu.Lock()
+	a.launch.mu.Lock()
 	var tickets []func() error
 	var preparations []<-chan struct{}
 	var claimErr error
-	a.agentLaunchMu.Lock()
-	for token, pending := range a.agentLaunches {
+	a.launch.agentMu.Lock()
+	for token, pending := range a.launch.pending {
 		origin := token == rec.RuntimeToken && strings.HasPrefix(token, "new-"+rec.Provider+"-review-")
 		if pending.targetID == rec.ChildID || (origin && pending.targetID == "") {
 			pending.cancel()
@@ -52,7 +56,7 @@ func (a *App) closeReviewTerminals(ctx context.Context, rec state.ReviewSession,
 			claimErr = errors.New("该终端正在准备另一会话，已保留")
 		}
 	}
-	a.agentLaunchMu.Unlock()
+	a.launch.agentMu.Unlock()
 	p, lookupErr := a.providers.Lookup(ref.Provider)
 	if lookupErr != nil {
 		claimErr = lookupErr
@@ -79,8 +83,8 @@ func (a *App) closeReviewTerminals(ctx context.Context, rec state.ReviewSession,
 		}
 	}
 	task := &reviewCloseTask{done: make(chan struct{})}
-	a.reviewCloseTasks.Store(rec.ID, task)
-	a.launchMu.Unlock()
+	a.review.closeTasks.Store(rec.ID, task)
+	a.launch.mu.Unlock()
 	go func() {
 		for _, finish := range tickets {
 			if err := finish(); err != nil {
@@ -99,7 +103,7 @@ func (a *App) closeReviewTerminals(ctx context.Context, rec state.ReviewSession,
 		if task.err != nil {
 			return task.err
 		}
-		a.reviewCloseTasks.Delete(rec.ID)
+		a.review.closeTasks.Delete(rec.ID)
 	}
 	if err := ctx.Err(); err != nil {
 		return err

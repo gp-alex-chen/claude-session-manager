@@ -370,10 +370,10 @@ func TestAntigravityShutdownDoesNotWaitForHistoryAndRejectsLatePreparation(t *te
 		t.Fatal("shutdown waited for uncancellable history preparation")
 	}
 	// Model a fresh lifecycle while an old, cancellation-ignoring query returns.
-	a.lifecycleMu.Lock()
-	a.lifecycleID++
-	a.ctx = context.Background()
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Lock()
+	a.lifecycle.id++
+	a.lifecycle.ctx = context.Background()
+	a.lifecycle.mu.Unlock()
 	release()
 	err := <-opening
 	openReceived = true
@@ -694,13 +694,13 @@ func TestAntigravityOldShutdownCannotCloseNewLifecycleAfterSlowRestoreQuery(t *t
 	<-h.started
 	// The same synchronized lifecycle transition used by Startup, without
 	// installing Wails callbacks or starting real user-state watchers.
-	a.launchMu.Lock()
-	a.lifecycleMu.Lock()
-	a.lifecycleID++
-	a.stopping = false
-	a.ctx = context.Background()
-	a.lifecycleMu.Unlock()
-	a.launchMu.Unlock()
+	a.launch.mu.Lock()
+	a.lifecycle.mu.Lock()
+	a.lifecycle.id++
+	a.lifecycle.stopping = false
+	a.lifecycle.ctx = context.Background()
+	a.lifecycle.mu.Unlock()
+	a.launch.mu.Unlock()
 	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
 	token, err := a.StartNewAgent("claude", root)
 	if err != nil {
@@ -719,8 +719,8 @@ func observedAntigravityForExit(t *testing.T, history provider.HistoryProvider, 
 	t.Helper()
 	a, store, _, root := testApp(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	a.ctx = ctx
-	a.cancelLifecycle = cancel
+	a.lifecycle.ctx = ctx
+	a.lifecycle.cancel = cancel
 	bin := filepath.Join(root, "agy.exe")
 	if err := os.WriteFile(bin, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)

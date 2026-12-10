@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
@@ -34,59 +33,48 @@ type SessionInfo struct {
 	RawID    string `json:"rawId"`
 }
 
-type pendingAdoption struct {
-	id        string
-	count     int
-	cancelled atomic.Bool
-}
-
+// App is the Wails facade and the composition root of the domain coordinators.
+//
+// Preserve the established lock partial order (locks on the same line may
+// be acquired independently, not in an arbitrary reverse order):
+//
+//	launch.mu -> launch.agentMu -> adoptions.mu -> terminal Manager
+//	launch.mu -> lifecycle.mu
+//	launch.agentMu -> restore.mu -> lifecycle.mu
+//	launch.agentMu -> lifecycle.mu
+//	adoptions.mu -> lifecycle.mu
+//	notificationMu -> lifecycle.mu
+//	review.deleteMu -> launch.mu
+//	review.workflowMu -> dispatch lease -> launch/lifecycle operations
+//
+// Startup intent in restore is guarded by lifecycle.mu; batches by restore.mu.
+// In particular revoke releases lifecycle.mu before taking restore.mu.
+// Antigravity metadata preparation, review physical close tickets, and
+// notification execution stay outside the global launch locks. Ordinary
+// launch and the final atomic terminate/persist boundary retain their
+// existing serialization (including the Manager locks).
 type App struct {
-	launchMu               sync.Mutex
-	restoreMu              sync.Mutex
-	restoreBatches         map[string]*sessionRestoreBatch
-	startupSavedIDs        []string
-	startupSavedReady      bool
-	startupSavedGeneration uint64
-	startupSavedError      error
-	startupClosedIDs       map[string]bool
-	startupStartedIDs      map[string]bool
-	agentLaunchMu          sync.Mutex
-	agentLaunches          map[string]*pendingAgentLaunch
-	renameMu               sync.Mutex
-	reviewDeleteMu         sync.Mutex
-	reviewCloseTasks       sync.Map
-	reviewWorkflowMu       sync.Mutex
-	fileTasksMu            sync.Mutex
-	fileTaskTargets        map[string]*fileTaskTarget
-	chooseFileFn           func(context.Context, runtime.OpenDialogOptions) (string, error)
-	lifecycleMu            sync.Mutex
-	notificationMu         sync.Mutex
-	adoptionMu             sync.Mutex
-	ctx                    context.Context
-	cancelLifecycle        context.CancelFunc
-	terms                  *terminal.Manager
-	store                  *state.Store
-	watcher                *agent.Watcher
-	lifecycleID            uint64
-	stopping               bool
-	stoppingDone           chan struct{}
-	lookPath               func(string) (string, error)
-	debugLog               func(string)
-	startPTYFn             func(string, string, string) error
-	chooseDirFn            func(context.Context, runtime.OpenDialogOptions) (string, error)
-	usageScanner           *usage.Scanner
-	providers              *provider.Registry
-	quotaCache             *provider.QuotaCache
-	resetCredits           *provider.ResetCreditService
-	resetCreditsEpoch      uint64
-	completionBadge        *notify.TaskbarBadge
-	notificationProgram    *notify.ProgramService
-	sessionCatalog         *session.Catalog
-	pendingAdoptions       map[string]*pendingAdoption
-	cancelledAdoptions     map[string]struct{}
-	statusChanged          chan struct{}
-	historyChanged         chan struct{}
-	dirtyHistoryProviders  sync.Map
+	lifecycle           lifecycleCoordinator
+	restore             restoreCoordinator
+	launch              launchCoordinator
+	adoptions           adoptionTracker
+	review              reviewCoordinator
+	fileTasks           fileTaskCoordinator
+	history             historyNotifier
+	renameMu            sync.Mutex
+	notificationMu      sync.Mutex // serializes notification configuration
+	terms               *terminal.Manager
+	store               *state.Store
+	lookPath            func(string) (string, error)
+	debugLog            func(string)
+	chooseDirFn         func(context.Context, runtime.OpenDialogOptions) (string, error)
+	usageScanner        *usage.Scanner
+	providers           *provider.Registry
+	quotaCache          *provider.QuotaCache
+	resetCredits        *provider.ResetCreditService // guarded by lifecycle.mu
+	resetCreditsEpoch   uint64                       // guarded by lifecycle.mu
+	notificationProgram *notify.ProgramService       // guarded by lifecycle.mu
+	sessionCatalog      *session.Catalog
 }
 
 func NewApp() *App {
@@ -98,16 +86,19 @@ func NewAppWithStore(store *state.Store) *App {
 		store = state.Default()
 	}
 	a := &App{
-		store:              store,
-		lookPath:           exec.LookPath,
-		debugLog:           agent.DebugLog,
-		chooseDirFn:        runtime.OpenDirectoryDialog,
-		usageScanner:       defaultUsageScanner(),
-		sessionCatalog:     defaultSessionCatalog(),
-		pendingAdoptions:   make(map[string]*pendingAdoption),
-		cancelledAdoptions: make(map[string]struct{}),
-		statusChanged:      make(chan struct{}, 1),
-		historyChanged:     make(chan struct{}, 1),
+		store:          store,
+		lookPath:       exec.LookPath,
+		debugLog:       agent.DebugLog,
+		chooseDirFn:    runtime.OpenDirectoryDialog,
+		usageScanner:   defaultUsageScanner(),
+		sessionCatalog: defaultSessionCatalog(),
+		adoptions: adoptionTracker{
+			pending: make(map[string]*pendingAdoption), cancelled: make(map[string]struct{}),
+		},
+		history: historyNotifier{
+			statusChanged: make(chan struct{}, 1), historyChanged: make(chan struct{}, 1),
+		},
+		review: reviewCoordinator{feedbackWake: make(chan struct{}, 1)},
 	}
 	a.terms = terminal.NewManager(terminal.Callbacks{}, func(ids []string) error {
 		return a.store.SaveOpen(ids)
@@ -149,23 +140,23 @@ func (a *App) startup(ctx context.Context) {
 		a.observeNotificationSource(ctx, "claude", list)
 	})
 	// Register the candidate before stopping the old watcher. Stop may wait on
-	// its fetch loop, so it must never run while lifecycleMu is held.
-	a.launchMu.Lock()
-	a.lifecycleMu.Lock()
-	old := a.watcher
-	oldCancel := a.cancelLifecycle
+	// its fetch loop, so it must never run while lifecycle.mu is held.
+	a.launch.mu.Lock()
+	a.lifecycle.mu.Lock()
+	old := a.lifecycle.watcher
+	oldCancel := a.lifecycle.cancel
 	oldNotifications := a.notificationProgram
 	a.notificationProgram = nil
-	a.lifecycleID++
-	lifecycleID := a.lifecycleID
-	a.ctx = ctx
-	a.stopping = false
+	a.lifecycle.id++
+	lifecycleID := a.lifecycle.id
+	a.lifecycle.ctx = ctx
+	a.lifecycle.stopping = false
 	_, startupRefsErr := a.captureStartupRestoreReferencesLocked()
-	a.stoppingDone = nil
-	a.cancelLifecycle = cancel
-	a.watcher = watcher
-	a.lifecycleMu.Unlock()
-	a.launchMu.Unlock()
+	a.lifecycle.stoppingDone = nil
+	a.lifecycle.cancel = cancel
+	a.lifecycle.watcher = watcher
+	a.lifecycle.mu.Unlock()
+	a.launch.mu.Unlock()
 	a.invalidateSessionRestoreGenerations(lifecycleID, true, false)
 	if startupRefsErr != nil {
 		a.log("读取启动恢复清单失败: " + startupRefsErr.Error())
@@ -186,16 +177,16 @@ func (a *App) startup(ctx context.Context) {
 	if configErr != nil {
 		notificationConfig = state.DefaultNotificationConfig()
 	}
-	a.lifecycleMu.Lock()
-	current := a.lifecycleID == lifecycleID && a.watcher == watcher
+	a.lifecycle.mu.Lock()
+	current := a.lifecycle.id == lifecycleID && a.lifecycle.watcher == watcher
 	if current {
 		a.beginProviderServices()
 		a.notificationProgram = notify.NewProgramService(ctx, notificationConfig)
-		if a.completionBadge != nil {
-			a.completionBadge.Close()
+		if a.lifecycle.completionBadge != nil {
+			a.lifecycle.completionBadge.Close()
 		}
-		a.completionBadge = notify.NewTaskbarBadge()
-		go a.completionBadge.Run(ctx)
+		a.lifecycle.completionBadge = notify.NewTaskbarBadge()
+		go a.lifecycle.completionBadge.Run(ctx)
 		a.terms.SetCallbacks(terminal.Callbacks{
 			Data: func(token, data string) { runtime.EventsEmit(ctx, "term:data", token, data) },
 			Exit: func(token string) { runtime.EventsEmit(ctx, "term:exit", token) },
@@ -204,7 +195,7 @@ func (a *App) startup(ctx context.Context) {
 		go a.watchProviderUpdates(ctx)
 		a.signalProviderUpdate()
 	}
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Unlock()
 	a.notificationMu.Unlock()
 	if current {
 		a.recoverReviewFeedback()
@@ -224,41 +215,41 @@ func (a *App) shutdown(context.Context) {
 	defer a.completeStop(generation, done, false)
 	a.cancelAgentLaunches(generation)
 	refs := a.antigravityRestoreReferences()
-	a.launchMu.Lock()
+	a.launch.mu.Lock()
 	var notifications *notify.ProgramService
 	defer func() {
-		a.launchMu.Unlock()
+		a.launch.mu.Unlock()
 		if notifications != nil {
 			notifications.Close()
 		}
 	}()
-	a.lifecycleMu.Lock()
-	current := a.lifecycleID == generation && a.stopping
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Lock()
+	current := a.lifecycle.id == generation && a.lifecycle.stopping
+	a.lifecycle.mu.Unlock()
 	if !current {
 		return
 	}
 	// Stop delivery before shutdown snapshots or terminal exits can be observed.
-	a.lifecycleMu.Lock()
+	a.lifecycle.mu.Lock()
 	notifications = a.notificationProgram
 	a.notificationProgram = nil
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Unlock()
 	if notifications != nil {
 		notifications.Stop()
 	}
 	// Capture native identities even when the UI has never queried agents.
 	a.sealProviderRestoration()
 	a.codexStatusLocked(context.Background(), true)
-	a.lifecycleMu.Lock()
-	watcher := a.watcher
-	cancel := a.cancelLifecycle
-	a.lifecycleID++
-	a.watcher = nil
-	a.ctx = nil
-	a.cancelLifecycle = nil
-	badge := a.completionBadge
-	a.completionBadge = nil
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Lock()
+	watcher := a.lifecycle.watcher
+	cancel := a.lifecycle.cancel
+	a.lifecycle.id++
+	a.lifecycle.watcher = nil
+	a.lifecycle.ctx = nil
+	a.lifecycle.cancel = nil
+	badge := a.lifecycle.completionBadge
+	a.lifecycle.completionBadge = nil
+	a.lifecycle.mu.Unlock()
 	if badge != nil {
 		badge.Close()
 	}
@@ -422,8 +413,8 @@ func (a *App) StartNewAgent(agentID, dir string) (string, error) {
 	return token, nil
 }
 func (a *App) startPTY(token, cmdLine, dir string) error {
-	if a.startPTYFn != nil {
-		err := a.startPTYFn(token, cmdLine, dir)
+	if a.launch.startPTYFn != nil {
+		err := a.launch.startPTYFn(token, cmdLine, dir)
 		if err == nil {
 			a.clearAdoptionCancellation(token)
 		}
@@ -510,23 +501,26 @@ func (a *App) log(msg string) {
 }
 func (a *App) DebugLog(msg string) { a.log(msg) }
 func (a *App) runtimeContext() context.Context {
-	a.lifecycleMu.Lock()
-	ctx := a.ctx
-	a.lifecycleMu.Unlock()
+	return a.lifecycle.runtimeContext()
+}
+func (c *lifecycleCoordinator) runtimeContext() context.Context {
+	c.mu.Lock()
+	ctx := c.ctx
+	c.mu.Unlock()
 	if ctx == nil {
 		return context.Background()
 	}
 	return ctx
 }
 func (a *App) claudeAgents(context.Context) []agent.AgentInfo {
-	a.lifecycleMu.Lock()
-	watcher := a.watcher
-	ctx := a.ctx
+	a.lifecycle.mu.Lock()
+	watcher := a.lifecycle.watcher
+	ctx := a.lifecycle.ctx
 	if watcher == nil {
 		watcher = agent.NewWatcher(nil)
-		a.watcher = watcher
+		a.lifecycle.watcher = watcher
 	}
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Unlock()
 	if ctx == nil {
 		ctx = a.runtimeContext()
 	}

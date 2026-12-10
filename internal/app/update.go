@@ -97,11 +97,11 @@ func (a *App) applyDownloadedUpdate(downloaded string, apply func(string, bool) 
 	defer a.completeStop(generation, done, true)
 	a.cancelAgentLaunches(generation)
 	refs := a.antigravityRestoreReferences()
-	a.launchMu.Lock()
-	defer a.launchMu.Unlock()
-	a.lifecycleMu.Lock()
-	current := a.lifecycleID == generation && a.stopping
-	a.lifecycleMu.Unlock()
+	a.launch.mu.Lock()
+	defer a.launch.mu.Unlock()
+	a.lifecycle.mu.Lock()
+	current := a.lifecycle.id == generation && a.lifecycle.stopping
+	a.lifecycle.mu.Unlock()
 	if !current {
 		return fmt.Errorf("应用生命周期已变化，更新已取消")
 	}
@@ -150,16 +150,16 @@ func (a *App) finishTerminals(refs map[string]string, generation uint64, updatin
 	if a.terms == nil {
 		return nil
 	}
-	a.agentLaunchMu.Lock()
-	defer a.agentLaunchMu.Unlock()
+	a.launch.agentMu.Lock()
+	defer a.launch.agentMu.Unlock()
 	carry := a.pendingStartupRestoreReferences(generation)
 	if p, err := a.providers.Lookup(provider.Antigravity); err == nil {
 		if source, ok := p.(antigravityRestoreSource); ok {
 			refs = source.FilterRestoreReferences(refs)
 		}
 	}
-	a.adoptionMu.Lock()
-	defer a.adoptionMu.Unlock()
+	a.adoptions.mu.Lock()
+	defer a.adoptions.mu.Unlock()
 	pending := append(carry, a.pendingAdoptionIDsLocked()...)
 	forget := a.cancelledAdoptionTokensLocked()
 	if !updating {

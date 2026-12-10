@@ -12,10 +12,10 @@ func (a *App) GetAccountQuota(id string, force bool) (provider.QuotaSnapshot, er
 	if _, err := a.providers.Lookup(provider.ID(id)); err != nil {
 		return provider.QuotaSnapshot{}, err
 	}
-	a.lifecycleMu.Lock()
-	ctx := a.ctx
-	closed := a.lifecycleID != 0 && a.ctx == nil
-	a.lifecycleMu.Unlock()
+	a.lifecycle.mu.Lock()
+	ctx := a.lifecycle.ctx
+	closed := a.lifecycle.id != 0 && a.lifecycle.ctx == nil
+	a.lifecycle.mu.Unlock()
 	if closed {
 		return provider.QuotaSnapshot{}, errors.New("应用已关闭")
 	}
@@ -32,12 +32,12 @@ func (a *App) GetAccountQuota(id string, force bool) (provider.QuotaSnapshot, er
 
 // Use the lifecycle context for card queries/mutations, never a model turn.
 func (a *App) codexResetService() (context.Context, *provider.ResetCreditService, error) {
-	a.lifecycleMu.Lock()
-	defer a.lifecycleMu.Unlock()
-	if a.ctx == nil && a.lifecycleID != 0 {
+	a.lifecycle.mu.Lock()
+	defer a.lifecycle.mu.Unlock()
+	if a.lifecycle.ctx == nil && a.lifecycle.id != 0 {
 		return nil, nil, errors.New("应用已关闭")
 	}
-	if a.resetCredits == nil || a.resetCreditsEpoch != a.lifecycleID {
+	if a.resetCredits == nil || a.resetCreditsEpoch != a.lifecycle.id {
 		p, err := a.providers.Lookup(provider.Codex)
 		if err != nil {
 			return nil, nil, err
@@ -47,9 +47,9 @@ func (a *App) codexResetService() (context.Context, *provider.ResetCreditService
 			return nil, nil, errors.New("当前 Codex 不支持重置卡")
 		}
 		a.resetCredits = provider.NewResetCreditService(capability, a.quotaCache)
-		a.resetCreditsEpoch = a.lifecycleID
+		a.resetCreditsEpoch = a.lifecycle.id
 	}
-	ctx := a.ctx
+	ctx := a.lifecycle.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}

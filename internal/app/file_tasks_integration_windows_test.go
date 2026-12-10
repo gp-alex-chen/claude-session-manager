@@ -19,6 +19,7 @@ import (
 
 	"github.com/UserExistsError/conpty"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
@@ -65,7 +66,7 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 	t.Setenv("GOOGLE_GEMINI_BASE_URL", server.URL)
 	store := state.NewStore(filepath.Join(root, "state"))
 	a := NewAppWithStore(store)
-	a.ctx = context.Background()
+	a.lifecycle.ctx = context.Background()
 	a.debugLog = func(string) {}
 	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return cli, nil }, HelperExecutable: host, TempRoot: filepath.Join(root, "runtimes")})
 	a.providers = provider.NewRegistry()
@@ -148,11 +149,11 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 	material := filepath.Join(project, "中文 交付 & 复核.md")
 	os.WriteFile(material, []byte("# Local review fixture\n"), 0600)
 	review := state.ReviewSession{ID: "project-feedback", ParentID: key, ParentName: "A", RuntimeToken: "review-child", ChildID: "antigravity:01900000-0000-7000-8000-000000000002", Dir: project, Provider: "antigravity", Requirement: "check"}
-	review.ReportPath, _ = projectReviewFile(review, "report.md")
+	review.ReportPath, _ = reviewfs.Path(review.Dir, review.ID, "report.md")
 	if err = a.store.PutReviewSession(review); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = writeProjectReviewFile(review, "report.md", "# Review result\nCheck this finding.\n"); err != nil {
+	if _, err = reviewfs.Write(review.Dir, review.ID, "report.md", "# Review result\nCheck this finding.\n"); err != nil {
 		t.Fatal(err)
 	}
 	report, err := a.CaptureReviewReport(review.ID)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -81,27 +82,14 @@ func readInstructionFile(path string) (InstructionFile, error) {
 	if err != nil {
 		return InstructionFile{}, err
 	}
-	if len(body) > 2<<20 || !utf8.Valid(body) || bytesContainNUL(body) {
+	if len(body) > 2<<20 || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
 		return InstructionFile{}, errors.New("任务文件必须为 UTF-8 文本，且最多 2 MiB")
 	}
 	hash := sha256.Sum256(body)
 	return InstructionFile{Path: filepath.Clean(path), Hash: hex.EncodeToString(hash[:]), Size: int64(len(body))}, nil
 }
-func bytesContainNUL(data []byte) bool {
-	for _, b := range data {
-		if b == 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *App) ChooseInstructionFile() (InstructionFile, error) {
-	choose := a.chooseFileFn
-	if choose == nil {
-		choose = runtime.OpenFileDialog
-	}
-	path, err := choose(a.runtimeContext(), runtime.OpenDialogOptions{Title: "选择本地任务文件", Filters: []runtime.FileFilter{{DisplayName: "文本任务 (*.md; *.txt)", Pattern: "*.md;*.markdown;*.txt"}}})
+	path, err := a.fileTasks.choose(a.runtimeContext(), runtime.OpenDialogOptions{Title: "选择本地任务文件", Filters: []runtime.FileFilter{{DisplayName: "文本任务 (*.md; *.txt)", Pattern: "*.md;*.markdown;*.txt"}}})
 	if err != nil || path == "" {
 		return InstructionFile{}, err
 	}
@@ -189,12 +177,7 @@ func (a *App) PrepareFileInstruction(req FileInstructionRequest) (state.FileTask
 	if err = a.store.PutFileTask(item); err != nil {
 		return state.FileTask{}, err
 	}
-	a.fileTasksMu.Lock()
-	if a.fileTaskTargets == nil {
-		a.fileTaskTargets = map[string]*fileTaskTarget{}
-	}
-	a.fileTaskTargets[id] = target
-	a.fileTasksMu.Unlock()
+	a.fileTasks.put(id, target)
 	return item, nil
 }
 
@@ -222,9 +205,7 @@ func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, e
 		if item.Stage != "prepared" {
 			return nil
 		}
-		a.fileTasksMu.Lock()
-		target := a.fileTaskTargets[id]
-		a.fileTasksMu.Unlock()
+		target := a.fileTasks.get(id)
 		reject := func(cause error) error {
 			_, err := a.store.TransitionFileTask(id, "prepared", "canceled", cause.Error(), "", "")
 			result, _ = a.fileTask(id)
@@ -233,10 +214,10 @@ func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, e
 		if target == nil {
 			return reject(errors.New("发送确认已过期，请重新选择文件并发送"))
 		}
-		defer func() { a.fileTasksMu.Lock(); delete(a.fileTaskTargets, id); a.fileTasksMu.Unlock() }()
-		a.lifecycleMu.Lock()
-		stopping := a.stopping
-		a.lifecycleMu.Unlock()
+		defer a.fileTasks.forget(id)
+		a.lifecycle.mu.Lock()
+		stopping := a.lifecycle.stopping
+		a.lifecycle.mu.Unlock()
 		if stopping {
 			return reject(errors.New("应用正在退出，未发送"))
 		}
@@ -266,9 +247,9 @@ func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, e
 			if ref.Provider == provider.Codex && !a.terms.FileInputUnchanged(token, target.ticket) {
 				return errors.New("目标终端或输入已变化，请重新确认")
 			}
-			a.lifecycleMu.Lock()
-			stopping := a.stopping
-			a.lifecycleMu.Unlock()
+			a.lifecycle.mu.Lock()
+			stopping := a.lifecycle.stopping
+			a.lifecycle.mu.Unlock()
 			if stopping {
 				return errors.New("应用正在退出，未发送")
 			}
