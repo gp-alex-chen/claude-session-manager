@@ -34,6 +34,7 @@ main.go
 后端职责按领域划分：
 
 - `internal/app`：Wails 门面（原公开方法签名不变）与业务编排；`coordinators.go` 将生命周期、恢复、启动、adoption、审核、文件任务、历史通知各自的锁与状态归入私有协作者，纯状态方法由对应 receiver 管理。原锁偏序集中在 `app.go`：恢复批次用 `restore.mu`，原始 saved/closed/started 启动集合仍由 `lifecycle.mu` 保护；保持 `restore.mu → lifecycle.mu`、`launch.mu → launch.agentMu → adoptions.mu` 及已有跨域锁序。普通启动和 AG 异步准备保留各自锁/取消协议，共用 command 与 PTY 注册分支；AG、Claude 审核保留 unbound，普通启动保留测试注入和资源交接。
+- `internal/provider/antigravity`：AG 适配、ACP 共享 metadata 服务、历史和 startup proof、审核、恢复授权、状态快照及文件投递进程/回执校验；`main.go` 直接使用 `HelperFlag` / `WriteSnapshot`，在 GUI 启动前处理内部状态回调。
 - `internal/provider/claude`：Claude 适配、原生重命名/删除/最近回复、审核模型及账户额度；两个 SDK bundle 随实现包内嵌，构建脚本与合成测试路径同步，仍分别生成。
 - `internal/provider/rpc`：独立的 stdio/流式 JSON-RPC 原语，`ProcessConn` 共用唯一 Close/Abort 与 Wait；`Session` 保留普通通知流与 metadata 丢通知模式，调用者串行请求并拥有 transport 生命周期，Codex/ACP 各自保留握手及协议设置。
 - `internal/terminal`：ConPTY 启停、读写、resize、close、token 和命令外的进程边界；不依赖 Wails runtime，通过 callbacks 发事件。
@@ -88,7 +89,7 @@ Claude `settings.disableAllHooks` 禁止用户/项目/插件 hooks 和 status li
 
 本地文件指令由 `internal/app/file_tasks.go` 提供四个文件操作绑定，`internal/state/file_tasks.go` 管理 `file-tasks.json` 和外发 journal，前端内部确认面板为 `sessions/file-instructions.js`，由审核报告回传与复审入口打开。文件承载任务，短句包含绝对路径、预期 hash 和唯一任务 ID；目标必须已经打开，不恢复或新建终端。同一个会话每次新任务使用新 ID，重复确认同一 ID 不重发。Codex 复用原生 sender，写入前的确切 PTY/revision 检查只尝试取得 Manager 锁，忙则拒绝，避免 native gate/referenceMu 与更新关闭的锁反转。AG 的 `provider/file_input.go`、`file_process_windows.go` 和 `file_receipt.go` 分别核对 fresh 身份、由状态助手祖先观察的 PID/创建时间/CLI 路径/ConPTY 根，以及精确原生 user-message 回执。`terminal/file_input.go` 将人工输入与有条件 paste/Enter 串行；AG 输入区就绪声明只用于当前一次发送，`submitted` 不等于 `accepted`。详情及真实隔离 AG 集成条件见 [本地文件指令](session-review.md#本地文件指令)。
 
-审核面板的「读取最近结果」通过 `ReviewTextSource` 分别读取各家最近回复。AG 适配在 `internal/provider/antigravity_review_text.go`，与文件投递回执共用已知 UUID 的有界 JSONL 尾部读取；只取已完成的 `MODEL / PLANNER_RESPONSE` 正文，按 step index 选择最新记录，排除用户、工具、思考及未完成记录。原生提取最多 32 KiB，审核摘录最多 8 KiB，均保持 UTF-8 字符完整。前端显示具体读取错误及空结果提示，迟到读取不能覆盖用户编辑或已提交内容。
+审核面板的「读取最近结果」通过 `ReviewTextSource` 分别读取各家最近回复。AG 适配在 `internal/provider/antigravity/review_text.go`，与文件投递回执共用已知 UUID 的有界 JSONL 尾部读取；只取已完成的 `MODEL / PLANNER_RESPONSE` 正文，按 step index 选择最新记录，排除用户、工具、思考及未完成记录。原生提取最多 32 KiB，审核摘录最多 8 KiB，均保持 UTF-8 字符完整。前端显示具体读取错误及空结果提示，迟到读取不能覆盖用户编辑或已提交内容。
 
 前端目录：
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
 
@@ -31,7 +32,7 @@ func TestStartupRestoreOneCatalogForMultipleAntigravitySessionsAndLifecycle(t *t
 	snapshots := map[string]string{}
 	install := func(a *App) {
 		a.providers = a.newProviderRegistry(false)
-		p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: codexHistoryFunc(func(context.Context) ([]provider.Session, error) { reads++; return rows, nil })})
+		p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: codexHistoryFunc(func(context.Context) ([]provider.Session, error) { reads++; return rows, nil })})
 		if err := a.providers.Register(p); err != nil {
 			t.Fatal(err)
 		}
@@ -77,7 +78,7 @@ func TestStartupRestoreOneCatalogForMultipleAntigravitySessionsAndLifecycle(t *t
 			t.Fatal("consumed restore ID reused")
 		}
 		for _, id := range ids {
-			if err := provider.WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"idle"}`), snapshots[id]); err != nil {
+			if err := antigravity.WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"idle"}`), snapshots[id]); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -124,7 +125,7 @@ func TestStartupRestoreCancellationExpiryAndGeneration(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var block atomic.Bool
 			failed := false
-			p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) {
+			p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) {
 				if block.Load() {
 					close(entered)
 					<-release
@@ -203,7 +204,7 @@ func TestStartupRestoreOldCleanupPreservesNewGeneration(t *testing.T) {
 			os.WriteFile(bin, []byte("fixture"), 0600)
 			id := "01900000-0000-7000-8000-000000000001"
 			key := "antigravity:" + id
-			p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}})
+			p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}})
 			a.providers = a.newProviderRegistry(false)
 			a.providers.Register(p)
 			a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
@@ -256,7 +257,7 @@ func TestStartupRestoreAllowlistSurvivesEarlierProviderPersistence(t *testing.T)
 			id := "01900000-0000-7000-8000-000000000001"
 			key := "antigravity:" + id
 			claude := "01900000-0000-7000-8000-000000000002"
-			p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}})
+			p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}})
 			a.providers = a.newProviderRegistry(false)
 			a.providers.Register(p)
 			a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
@@ -294,7 +295,7 @@ func TestStartupRestoreRejectsClosedIDEvenIfBatchPublishedFromEarlierSnapshot(t 
 	os.WriteFile(bin, []byte("fixture"), 0600)
 	id := "01900000-0000-7000-8000-000000000001"
 	key := "antigravity:" + id
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}})
 	a.providers = a.newProviderRegistry(false)
 	a.providers.Register(p)
 	starts := 0
@@ -333,7 +334,7 @@ func TestStartupRestorePendingReferencesSurviveNormalExitWithoutRevivingOpenedTe
 			key := "antigravity:" + id
 			claude := "01900000-0000-7000-8000-000000000002"
 			failed := false
-			p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: codexHistoryFunc(func(context.Context) ([]provider.Session, error) {
+			p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: codexHistoryFunc(func(context.Context) ([]provider.Session, error) {
 				if failed {
 					return nil, errors.New("synthetic exit query failure")
 				}
@@ -368,7 +369,7 @@ func TestStartupRestorePendingReferencesSurviveNormalExitWithoutRevivingOpenedTe
 				}
 				a.EndSessionRestore(batch.Token)
 				if mode == "opened-query-failed" {
-					provider.WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"idle"}`), snapshot)
+					antigravity.WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"idle"}`), snapshot)
 					failed = true
 				}
 			case "old-generation":
@@ -393,7 +394,7 @@ func TestStartupRestorePendingReferencesSurviveNormalExitWithoutRevivingOpenedTe
 
 func TestStartupRestoreLateCloseDuringFinalShutdownKeepsOtherPendingReference(t *testing.T) {
 	a, store, _, root := testApp(t)
-	a.providers.Register(provider.NewAntigravity(provider.AntigravityConfig{History: appAntigravityHistory{}}))
+	a.providers.Register(antigravity.New(antigravity.Config{History: appAntigravityHistory{}}))
 	ids := []string{"antigravity:01900000-0000-7000-8000-000000000001", "antigravity:01900000-0000-7000-8000-000000000002"}
 	claude := "01900000-0000-7000-8000-000000000003"
 	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })

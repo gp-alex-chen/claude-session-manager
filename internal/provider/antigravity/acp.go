@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"context"
@@ -12,17 +12,18 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
-// AntigravityACP only discovers public metadata. It never creates, loads,
+// ACP only discovers public metadata. It never creates, loads,
 // prompts, authenticates or mutates a session, and grants no client tools.
-type AntigravityACP struct {
+type ACP struct {
 	Open func(context.Context) (io.ReadWriteCloser, error)
 }
 
-func antigravityACPForExecutable(bin string) *AntigravityACP {
-	return &AntigravityACP{Open: func(ctx context.Context) (io.ReadWriteCloser, error) { return openAntigravityACPProcess(ctx, bin) }}
+func antigravityACPForExecutable(bin string) *ACP {
+	return &ACP{Open: func(ctx context.Context) (io.ReadWriteCloser, error) { return openAntigravityACPProcess(ctx, bin) }}
 }
 
 func openAntigravityACPProcess(ctx context.Context, bin string) (io.ReadWriteCloser, error) {
@@ -36,7 +37,7 @@ func openAntigravityACPProcess(ctx context.Context, bin string) (io.ReadWriteClo
 	return conn, nil
 }
 
-func (c *AntigravityACP) ListSessions(parent context.Context) ([]Session, error) {
+func (c *ACP) ListSessions(parent context.Context) ([]provider.Session, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -76,8 +77,8 @@ func initializeAntigravityACP(ctx context.Context, r *rpc.Session) error {
 	return nil
 }
 
-func listAntigravityACPSessions(ctx context.Context, r *rpc.Session) ([]Session, error) {
-	out := []Session{}
+func listAntigravityACPSessions(ctx context.Context, r *rpc.Session) ([]provider.Session, error) {
+	out := []provider.Session{}
 	cursor := ""
 	cursors := map[string]bool{}
 	ids := map[string]string{}
@@ -105,7 +106,7 @@ func listAntigravityACPSessions(ctx context.Context, r *rpc.Session) ([]Session,
 			return nil, errors.New("Antigravity ACP 会话记录数量超过上限")
 		}
 		for _, item := range *response.Sessions {
-			if !uuidPattern.MatchString(item.SessionID) {
+			if !provider.ValidUUID(item.SessionID) {
 				continue
 			}
 			dir, err := normalizeAntigravityDirectory(item.Cwd)
@@ -125,7 +126,7 @@ func listAntigravityACPSessions(ctx context.Context, r *rpc.Session) ([]Session,
 			if name == "" {
 				name = "Antigravity · " + item.SessionID[:8]
 			}
-			out = append(out, Session{Ref: SessionRef{Antigravity, item.SessionID}, Dir: dir, Name: name, Time: updated})
+			out = append(out, provider.Session{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: item.SessionID}, Dir: dir, Name: name, Time: updated})
 			if len(out) > 100000 {
 				return nil, errors.New("Antigravity ACP 会话数量超过上限")
 			}

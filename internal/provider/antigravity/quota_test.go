@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"context"
@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 func TestAntigravityQuotaCallbackWhitelistAndLatestWholeSnapshot(t *testing.T) {
-	p := NewAntigravity(AntigravityConfig{})
-	registry := NewRegistry()
+	p := New(Config{})
+	registry := provider.NewRegistry()
 	if err := registry.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +22,7 @@ func TestAntigravityQuotaCallbackWhitelistAndLatestWholeSnapshot(t *testing.T) {
 	write := func(token, payload string) {
 		t.Helper()
 		path := filepath.Join(root, token+".json")
-		if err := WriteAntigravitySnapshot(strings.NewReader(payload), path); err != nil {
+		if err := WriteSnapshot(strings.NewReader(payload), path); err != nil {
 			t.Fatal(err)
 		}
 		data, _ := os.ReadFile(path)
@@ -30,7 +32,7 @@ func TestAntigravityQuotaCallbackWhitelistAndLatestWholeSnapshot(t *testing.T) {
 		p.runtimes[token] = &antigravityRuntime{snapshotPath: path}
 	}
 	write("first", `{"agent_state":"idle","email":"PRIVATE","plan_tier":"Pro","quota":{"gemini-weekly":{"remaining_fraction":0,"reset_in_seconds":60,"secret":"PRIVATE"},"amount-only":{"remaining_amount":50},"disabled":{"remaining_fraction":1,"disabled":true},"bad":{"remaining_fraction":2}}}`)
-	q, err := registry.AccountQuota(context.Background(), Antigravity)
+	q, err := registry.AccountQuota(context.Background(), provider.Antigravity)
 	if err != nil || q.Status != "available" || len(q.Windows) != 1 || q.Windows[0].UsedPercent != 100 || q.ReadAt.IsZero() || q.Plan != "Pro" {
 		t.Fatal("callback quota not preserved", q, err)
 	}
@@ -51,18 +53,18 @@ func TestAntigravityQuotaCallbackWhitelistAndLatestWholeSnapshot(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	q, err = registry.AccountQuota(context.Background(), Antigravity)
+	q, err = registry.AccountQuota(context.Background(), provider.Antigravity)
 	if err != nil || q.Plan != "Ultra" || len(q.Windows) != 1 || q.Windows[0].ID != "other-group" || q.Windows[0].UsedPercent != 0 {
 		t.Fatal("terminals were merged or latest callback was ignored", q, err)
 	}
 	p.now = func() time.Time { return firstTime.Add(time.Hour) }
-	q, _ = registry.AccountQuota(context.Background(), Antigravity)
+	q, _ = registry.AccountQuota(context.Background(), provider.Antigravity)
 	if !q.Stale || !q.ReadAt.Equal(firstTime.Add(time.Second)) {
 		t.Fatal("old callback shown as fresh", q)
 	}
 	delete(p.runtimes, "first")
 	delete(p.runtimes, "second")
-	q, _ = registry.AccountQuota(context.Background(), Antigravity)
+	q, _ = registry.AccountQuota(context.Background(), provider.Antigravity)
 	if q.Status == "available" || len(q.Windows) != 0 {
 		t.Fatal("closed terminals retained current quota", q)
 	}
@@ -71,7 +73,7 @@ func TestAntigravityQuotaCallbackWhitelistAndLatestWholeSnapshot(t *testing.T) {
 func TestAntigravityMalformedQuotaDoesNotBreakTaskStatus(t *testing.T) {
 	for _, raw := range []string{`false`, `[]`, `{"broken":{"remaining_fraction":"bad"}}`, `{"amount":{"remaining_amount":42}}`} {
 		path := filepath.Join(t.TempDir(), "snapshot.json")
-		if err := WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"working","quota":`+raw+`}`), path); err != nil {
+		if err := WriteSnapshot(strings.NewReader(`{"agent_state":"working","quota":`+raw+`}`), path); err != nil {
 			t.Fatal(err)
 		}
 		data, _ := os.ReadFile(path)
@@ -82,7 +84,7 @@ func TestAntigravityMalformedQuotaDoesNotBreakTaskStatus(t *testing.T) {
 }
 
 func TestAntigravityQuotaRevisionOnlyTracksQuotaObservations(t *testing.T) {
-	p := NewAntigravity(AntigravityConfig{})
+	p := New(Config{})
 	path := filepath.Join(t.TempDir(), "snapshot.json")
 	p.runtimes["runtime"] = &antigravityRuntime{snapshotPath: path}
 	status := func(data string) uint64 {
@@ -115,7 +117,7 @@ func TestAntigravityQuotaKeepsModelGroupsAndWindowDurations(t *testing.T) {
 		"gemini-5h":{"remaining_fraction":0.8},"gemini-weekly":{"remaining_fraction":0.6},
 		"3p-5h":{"remaining_fraction":0.4},"3p-weekly":{"remaining_fraction":0},
 		"future-unknown":{"remaining_fraction":1},"Gemini":{"remaining_fraction":0.5}}`)})
-	windows := map[string]QuotaWindow{}
+	windows := map[string]provider.QuotaWindow{}
 	for _, w := range q.Windows {
 		windows[w.ID] = w
 	}

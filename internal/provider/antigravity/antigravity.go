@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"context"
@@ -15,10 +15,11 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 const antigravitySnapshotLimit = 256 << 10
-const AntigravityHelperFlag = "--internal-antigravity-status"
+const HelperFlag = "--internal-antigravity-status"
 
 // The native background updater can create an independent Windows console.
 // Managed processes keep their executable stable; updates remain available from
@@ -27,7 +28,7 @@ const antigravityDisableAutoUpdateEnv = "AGY_CLI_DISABLE_AUTO_UPDATE=true"
 
 var errAntigravitySnapshotBusy = errors.New("Antigravity snapshot is being committed")
 
-type AntigravityConfig struct {
+type Config struct {
 	Lookup           func(string) (string, error)
 	Getenv           func(string) string
 	HelperExecutable string
@@ -39,7 +40,7 @@ type AntigravityConfig struct {
 	// metadata may retain this exact ID; only RestoreReferences grants restore.
 	OnIdentity func(token, id string)
 	OnError    func(error)
-	History    HistoryProvider
+	History    provider.HistoryProvider
 }
 
 type antigravitySnapshot struct {
@@ -57,7 +58,7 @@ type antigravitySnapshot struct {
 
 // Only documented display fields cross this boundary. Credentials, email,
 // transcripts and unverified usage/restore claims are deliberately not stored.
-func WriteAntigravitySnapshot(input io.Reader, path string) error {
+func WriteSnapshot(input io.Reader, path string) error {
 	data, err := io.ReadAll(io.LimitReader(input, antigravitySnapshotLimit+1))
 	if err != nil {
 		return err
@@ -115,25 +116,25 @@ type antigravityRuntime struct {
 	identitySeen bool
 	ambiguous    bool
 	closing      bool
-	quota        QuotaSnapshot
+	quota        provider.QuotaSnapshot
 	bin          string
 }
 
-type AntigravityAdapter struct {
-	config       AntigravityConfig
+type Adapter struct {
+	config       Config
 	metadata     *sharedAntigravityACP
 	historyEpoch uint64
 	mu           sync.Mutex
 	runtimes     map[string]*antigravityRuntime
 	quotaVersion uint64
 	historyGate  chan struct{}
-	historyCache []Session
+	historyCache []provider.Session
 	historyAt    time.Time
 	historyErr   error
 	now          func() time.Time
 }
 
-func NewAntigravity(config AntigravityConfig) *AntigravityAdapter {
+func New(config Config) *Adapter {
 	if config.Lookup == nil {
 		config.Lookup = exec.LookPath
 	}
@@ -143,20 +144,20 @@ func NewAntigravity(config AntigravityConfig) *AntigravityAdapter {
 	if config.HelperExecutable == "" {
 		config.HelperExecutable, _ = os.Executable()
 	}
-	return &AntigravityAdapter{config: config, metadata: newSharedAntigravityACP(openAntigravityACPProcess), runtimes: make(map[string]*antigravityRuntime), historyGate: make(chan struct{}, 1), now: time.Now}
+	return &Adapter{config: config, metadata: newSharedAntigravityACP(openAntigravityACPProcess), runtimes: make(map[string]*antigravityRuntime), historyGate: make(chan struct{}, 1), now: time.Now}
 }
 
-func (*AntigravityAdapter) Descriptor() Descriptor {
-	return Descriptor{ID: Antigravity, Name: "Antigravity", NewSessionRestorable: true}
+func (*Adapter) Descriptor() provider.Descriptor {
+	return provider.Descriptor{ID: provider.Antigravity, Name: "Antigravity", NewSessionRestorable: true}
 }
-func (*AntigravityAdapter) ValidateSessionID(id string) error {
-	if !uuidPattern.MatchString(id) {
+func (*Adapter) ValidateSessionID(id string) error {
+	if !provider.ValidUUID(id) {
 		return errors.New("invalid Antigravity session UUID")
 	}
 	return nil
 }
 
-func (p *AntigravityAdapter) resolveExecutable() (string, error) {
+func (p *Adapter) resolveExecutable() (string, error) {
 	if bin, err := p.config.Lookup("agy"); err == nil && filepath.IsAbs(bin) {
 		return bin, nil
 	}
@@ -176,88 +177,88 @@ func (p *AntigravityAdapter) resolveExecutable() (string, error) {
 	return "", errors.New("未检测到 Antigravity CLI，请先安装 agy")
 }
 
-func (p *AntigravityAdapter) PrepareLaunch(ctx context.Context, req OpenRequest) (LaunchSpec, error) {
+func (p *Adapter) PrepareLaunch(ctx context.Context, req provider.OpenRequest) (provider.LaunchSpec, error) {
 	return p.prepareLaunch(ctx, req, nil)
 }
 
-func (p *AntigravityAdapter) prepareLaunch(ctx context.Context, req OpenRequest, startup *antigravityStartupHistory) (LaunchSpec, error) {
+func (p *Adapter) prepareLaunch(ctx context.Context, req provider.OpenRequest, startup *antigravityStartupHistory) (provider.LaunchSpec, error) {
 	if strings.ContainsAny(req.RuntimeToken, "\x00\r\n") {
-		return LaunchSpec{}, errors.New("invalid Antigravity runtime token")
+		return provider.LaunchSpec{}, errors.New("invalid Antigravity runtime token")
 	}
 	resumeID := ""
 	if req.Ref != nil {
-		if req.Ref.Provider != Antigravity {
-			return LaunchSpec{}, errors.New("session belongs to another agent")
+		if req.Ref.Provider != provider.Antigravity {
+			return provider.LaunchSpec{}, errors.New("session belongs to another agent")
 		}
 		if err := p.ValidateSessionID(req.Ref.ID); err != nil {
-			return LaunchSpec{}, err
+			return provider.LaunchSpec{}, err
 		}
 		resumeID = req.Ref.ID
 	}
-	key, _ := EncodeKey(SessionRef{Antigravity, resumeID})
+	key, _ := provider.EncodeKey(provider.SessionRef{Provider: provider.Antigravity, ID: resumeID})
 	if !strings.HasPrefix(req.RuntimeToken, "new-antigravity-") && (resumeID == "" || req.RuntimeToken != key) {
-		return LaunchSpec{}, errors.New("invalid Antigravity runtime token")
+		return provider.LaunchSpec{}, errors.New("invalid Antigravity runtime token")
 	}
 	bin, err := p.resolveExecutable()
 	if err != nil {
-		return LaunchSpec{}, err
+		return provider.LaunchSpec{}, err
 	}
 	if st, err := os.Stat(bin); err != nil || st.IsDir() {
-		return LaunchSpec{}, errors.New("Antigravity 程序不可用")
+		return provider.LaunchSpec{}, errors.New("Antigravity 程序不可用")
 	}
 	if resumeID != "" {
-		var list []Session
+		var list []provider.Session
 		if startup != nil {
 			if startup.owner != p || startup.bin != bin || !p.now().Before(startup.expires) {
-				return LaunchSpec{}, errors.New("启动恢复快照已过期或 CLI 程序已变化，请手动重新打开")
+				return provider.LaunchSpec{}, errors.New("启动恢复快照已过期或 CLI 程序已变化，请手动重新打开")
 			}
 			list = startup.sessions
 		} else {
 			list, err = p.readHistory(ctx, true, bin)
 			if err != nil {
-				return LaunchSpec{}, err
+				return provider.LaunchSpec{}, err
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			return LaunchSpec{}, err
+			return provider.LaunchSpec{}, err
 		}
 		dir, err := normalizeAntigravityDirectory(req.Dir)
 		if err != nil {
-			return LaunchSpec{}, err
+			return provider.LaunchSpec{}, err
 		}
 		found := false
 		for _, session := range list {
-			if session.Ref.Provider == Antigravity && session.Ref.ID == resumeID {
+			if session.Ref.Provider == provider.Antigravity && session.Ref.ID == resumeID {
 				if !strings.EqualFold(session.Dir, dir) {
-					return LaunchSpec{}, errors.New("项目目录与 Antigravity 原生会话不一致，请刷新历史")
+					return provider.LaunchSpec{}, errors.New("项目目录与 Antigravity 原生会话不一致，请刷新历史")
 				}
 				found = true
 				break
 			}
 		}
 		if !found {
-			return LaunchSpec{}, errors.New("Antigravity 原生历史中未找到该会话，请刷新历史；未启动新会话")
+			return provider.LaunchSpec{}, errors.New("Antigravity 原生历史中未找到该会话，请刷新历史；未启动新会话")
 		}
 		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-			return LaunchSpec{}, errors.New("Antigravity 会话的工作目录不存在或不可访问")
+			return provider.LaunchSpec{}, errors.New("Antigravity 会话的工作目录不存在或不可访问")
 		}
 	}
 	if !filepath.IsAbs(p.config.HelperExecutable) {
-		return LaunchSpec{}, errors.New("Antigravity status helper is unavailable")
+		return provider.LaunchSpec{}, errors.New("Antigravity status helper is unavailable")
 	}
 	if p.config.TempRoot != "" {
 		if !filepath.IsAbs(p.config.TempRoot) {
-			return LaunchSpec{}, errors.New("Antigravity runtime directory must be absolute")
+			return provider.LaunchSpec{}, errors.New("Antigravity runtime directory must be absolute")
 		}
 		if err = os.MkdirAll(p.config.TempRoot, 0700); err != nil {
-			return LaunchSpec{}, err
+			return provider.LaunchSpec{}, err
 		}
 	}
 	root, err := os.MkdirTemp(p.config.TempRoot, "theone-agy-")
 	if err != nil {
-		return LaunchSpec{}, err
+		return provider.LaunchSpec{}, err
 	}
-	fail := func(err error) (LaunchSpec, error) { os.RemoveAll(root); return LaunchSpec{}, err }
+	fail := func(err error) (provider.LaunchSpec, error) { os.RemoveAll(root); return provider.LaunchSpec{}, err }
 	settings := filepath.Join(root, "settings.json")
 	// The shell expands a single environment variable instead of interpreting a
 	// JSON string or an executable path as shell source. No global CLI settings
@@ -265,7 +266,7 @@ func (p *AntigravityAdapter) prepareLaunch(ctx context.Context, req OpenRequest,
 	// Keep the CLI's command string free of nested quotes. cmd resolves this
 	// private shim from the terminal-only PATH; the shim safely quotes the host.
 	helperName := "theone-antigravity-status.cmd"
-	if err := os.WriteFile(filepath.Join(root, helperName), []byte("@echo off\r\n@\"%THEONE_AGY_HOST%\" "+AntigravityHelperFlag+"\r\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, helperName), []byte("@echo off\r\n@\"%THEONE_AGY_HOST%\" "+HelperFlag+"\r\n"), 0600); err != nil {
 		return fail(err)
 	}
 	payload := map[string]any{"statusLine": map[string]any{"type": "command", "command": helperName, "stack_with_default": true}}
@@ -348,7 +349,7 @@ func (p *AntigravityAdapter) prepareLaunch(ctx context.Context, req OpenRequest,
 			}
 		}
 	}()
-	env := codexExecutableEnvironment(bin, nil)
+	env := provider.ExecutableEnvironment(bin, nil)
 	// cmd honours this flag when resolving a bare executable name. A project
 	// cannot shadow the private shim with a same-named file in its directory.
 	env[0] = "PATH=" + root + string(os.PathListSeparator) + strings.TrimPrefix(env[0], "PATH=")
@@ -359,16 +360,16 @@ func (p *AntigravityAdapter) prepareLaunch(ctx context.Context, req OpenRequest,
 	if resumeID != "" {
 		args = []string{"--conversation", resumeID, "--settings", settings}
 	}
-	return LaunchSpec{Command: "agy", Executable: bin, Args: args, Env: env, Close: cleanup}, nil
+	return provider.LaunchSpec{Command: "agy", Executable: bin, Args: args, Env: env, Close: cleanup}, nil
 }
 
-func (p *AntigravityAdapter) changed() {
+func (p *Adapter) changed() {
 	if p.config.OnChange != nil {
 		p.config.OnChange()
 	}
 }
 
-func (p *AntigravityAdapter) removeRuntime(root string) {
+func (p *Adapter) removeRuntime(root string) {
 	if err := os.RemoveAll(root); err == nil {
 		return
 	}
@@ -395,7 +396,7 @@ func (p *AntigravityAdapter) removeRuntime(root string) {
 	}()
 }
 
-func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
+func (p *Adapter) refresh(token string, r *antigravityRuntime) {
 	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
 	unlock, lockErr := lockAntigravitySnapshot(r.snapshotPath, false)
@@ -432,7 +433,7 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 	r.quota = quota
 	wasConfirmed := r.info.IdentityConfirmed
 	r.info = antigravityAgent(token, snapshot)
-	if r.expectedID == "" && uuidPattern.MatchString(snapshot.ConversationID) {
+	if r.expectedID == "" && provider.ValidUUID(snapshot.ConversationID) {
 		r.expectedID = snapshot.ConversationID
 	}
 	if r.expectedID != "" {
@@ -453,7 +454,7 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 	}
 	r.info.Cwd = r.dir
 	identity := ""
-	if r.identitySeen && uuidPattern.MatchString(r.expectedID) {
+	if r.identitySeen && provider.ValidUUID(r.expectedID) {
 		identity = r.expectedID
 	}
 	historyChanged := r.info.IdentityConfirmed && (!wasConfirmed || (r.info.Name != "" && r.info.Name != r.historyTitle))
@@ -472,9 +473,9 @@ func (p *AntigravityAdapter) refresh(token string, r *antigravityRuntime) {
 
 func antigravityAgent(token string, s antigravitySnapshot) agent.AgentInfo {
 	name := antigravityTitle(s.ConversationTitle)
-	info := agent.AgentInfo{Provider: string(Antigravity), SessionID: token, RuntimeToken: token, Kind: "interactive", Name: name, State: "unknown", Status: "unknown"}
+	info := agent.AgentInfo{Provider: string(provider.Antigravity), SessionID: token, RuntimeToken: token, Kind: "interactive", Name: name, State: "unknown", Status: "unknown"}
 	info.BackgroundTasks = max(s.TaskCount, 0)
-	if uuidPattern.MatchString(s.ConversationID) {
+	if provider.ValidUUID(s.ConversationID) {
 		info.SessionID = s.ConversationID
 	}
 	switch s.AgentState {
@@ -496,7 +497,7 @@ func antigravityAgent(token string, s antigravitySnapshot) agent.AgentInfo {
 	return info
 }
 
-func (p *AntigravityAdapter) Status(context.Context) ([]agent.AgentInfo, error) {
+func (p *Adapter) Status(context.Context) ([]agent.AgentInfo, error) {
 	// A direct query also observes the latest atomic snapshot. Tests need no
 	// timer/sleep, and a paused event worker cannot leave a query behind.
 	p.mu.Lock()
@@ -520,18 +521,18 @@ func (p *AntigravityAdapter) Status(context.Context) ([]agent.AgentInfo, error) 
 
 // RuntimeMatches is intentionally independent of persistence permission.
 // Waiting for the expected ID can be reused; a switched runtime cannot.
-func (p *AntigravityAdapter) RuntimeMatches(token, id string) bool {
+func (p *Adapter) RuntimeMatches(token, id string) bool {
 	expectedID, ok := p.runtimeSessionID(token, false)
 	return ok && expectedID == id
 }
 
 // ConfirmedRuntimeSession resolves an observed identity for local metadata.
 // It does not bind the runtime to a restorable session.
-func (p *AntigravityAdapter) ConfirmedRuntimeSession(token string) (string, bool) {
+func (p *Adapter) ConfirmedRuntimeSession(token string) (string, bool) {
 	return p.runtimeSessionID(token, true)
 }
 
-func (p *AntigravityAdapter) runtimeSessionID(token string, requireObserved bool) (string, bool) {
+func (p *Adapter) runtimeSessionID(token string, requireObserved bool) (string, bool) {
 	p.mu.Lock()
 	r := p.runtimes[token]
 	p.mu.Unlock()
@@ -551,8 +552,8 @@ func (p *AntigravityAdapter) runtimeSessionID(token string, requireObserved bool
 
 // The executable and settings paths are passed as environment values, not
 // inserted into shell source. This also handles spaces, Unicode, %, &, and !.
-func AntigravityShellCommand(shell string, spec LaunchSpec) (string, error) {
-	resume := len(spec.Args) == 4 && spec.Args[0] == "--conversation" && uuidPattern.MatchString(spec.Args[1]) && spec.Args[2] == "--settings"
+func ShellCommand(shell string, spec provider.LaunchSpec) (string, error) {
+	resume := len(spec.Args) == 4 && spec.Args[0] == "--conversation" && provider.ValidUUID(spec.Args[1]) && spec.Args[2] == "--settings"
 	if spec.Command != "agy" || (!resume && (len(spec.Args) != 2 || spec.Args[0] != "--settings")) {
 		return "", fmt.Errorf("invalid Antigravity launch specification")
 	}

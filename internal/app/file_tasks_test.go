@@ -10,6 +10,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
@@ -49,10 +50,10 @@ func (p *fileTaskProvider) SendReviewMessage(_ context.Context, id, dir, text st
 	}
 	return provider.ReviewMessageReceipt{TurnID: "turn"}, nil
 }
-func (p *fileTaskProvider) PrepareFileTerminal(token, id string) (*provider.FileTerminalTarget, error) {
-	return &provider.FileTerminalTarget{Token: token, ID: id, Dir: p.dir}, nil
+func (p *fileTaskProvider) PrepareFileTerminal(token, id string) (*antigravity.FileTerminalTarget, error) {
+	return &antigravity.FileTerminalTarget{Token: token, ID: id, Dir: p.dir}, nil
 }
-func (p *fileTaskProvider) GuardFileTerminal(*provider.FileTerminalTarget, int) (func() error, func(), error) {
+func (p *fileTaskProvider) GuardFileTerminal(*antigravity.FileTerminalTarget, int) (func() error, func(), error) {
 	return func() error {
 		if p.state != "idle" {
 			return errors.New("busy")

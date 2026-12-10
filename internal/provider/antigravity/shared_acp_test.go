@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"bufio"
@@ -173,7 +173,7 @@ func TestAntigravityFreshHistoriesShareMetadataOwnerAndLifecycleInvalidatesCache
 		t.Fatal(err)
 	}
 	f := &sharedACPFixture{}
-	p := NewAntigravity(AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }})
+	p := New(Config{Lookup: func(string) (string, error) { return bin, nil }})
 	p.metadata = newSharedAntigravityACP(f.open)
 	defer p.CloseService()
 	for i := 0; i < 3; i++ {

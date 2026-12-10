@@ -51,7 +51,7 @@ func TestCodexTerminalEnvironmentPrefersResolvedDirectoryAndKeepsInheritedPath(t
 	root := t.TempDir()
 	bin := filepath.Join(root, "official install", "codex.exe")
 	inherited := []string{"Path=old-tool-directory", "UNCHANGED=fixture"}
-	got := codexExecutableEnvironment(bin, inherited)
+	got := ExecutableEnvironment(bin, inherited)
 	want := []string{"PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + "old-tool-directory"}
 	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(inherited, []string{"Path=old-tool-directory", "UNCHANGED=fixture"}) {
 		t.Fatal(got, inherited)

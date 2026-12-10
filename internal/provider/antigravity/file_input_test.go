@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"encoding/json"
@@ -10,7 +10,7 @@ import (
 func TestAGFileTargetRequiresFreshIdentityIdleAndProcessProof(t *testing.T) {
 	root := t.TempDir()
 	id := "01900000-0000-7000-8000-000000000001"
-	p := NewAntigravity(AntigravityConfig{TempRoot: root})
+	p := New(Config{TempRoot: root})
 	r := &antigravityRuntime{dir: root, bin: "fixture.exe", snapshotPath: filepath.Join(root, "snapshot.json"), expectedID: id, identitySeen: true}
 	p.runtimes["runtime"] = r
 	write := func(snapshot antigravitySnapshot) {

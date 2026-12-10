@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
@@ -27,7 +28,7 @@ func TestAntigravityStartsWithStalePathReportsStatusAndDoesNotPersistUnverifiedI
 	if err := os.WriteFile(bin, []byte("fixture; never run"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestAntigravityStartsWithStalePathReportsStatusAndDoesNotPersistUnverifiedI
 	if snapshot == "" {
 		t.Fatal("status helper not connected")
 	}
-	if err := provider.WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"working","conversation_title":"Synthetic title","conversation_id":"12345678-abcd-ef01-2345-6789abcdef01"}`), snapshot); err != nil {
+	if err := antigravity.WriteSnapshot(strings.NewReader(`{"agent_state":"working","conversation_title":"Synthetic title","conversation_id":"12345678-abcd-ef01-2345-6789abcdef01"}`), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	list := a.GetAgents()
@@ -119,7 +120,7 @@ func TestAntigravityKnownHistoryShutdownPersistStartupAndManualReopen(t *testing
 	history := appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root, Name: "Durable native title"}}}
 	install := func(app *App) *[]string {
 		app.providers = app.newProviderRegistry(false)
-		p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: history})
+		p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: history})
 		if err := app.providers.Register(p); err != nil {
 			t.Fatal(err)
 		}
@@ -149,7 +150,7 @@ func TestAntigravityKnownHistoryShutdownPersistStartupAndManualReopen(t *testing
 			snapshot = v
 		}
 	}
-	if err := provider.WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+id+`","conversation_title":"Durable native title","agent_state":"idle"}`), snapshot); err != nil {
+	if err := antigravity.WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`","conversation_title":"Durable native title","agent_state":"idle"}`), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if list := a.GetAgents(); len(list) != 1 || list[0].State != "idle" || list[0].Restorable {
@@ -187,7 +188,7 @@ func TestAntigravityRuntimeRenameRequiresConfirmedIdentity(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.providers.Register(provider.NewAntigravity(provider.AntigravityConfig{
+	if err := a.providers.Register(antigravity.New(antigravity.Config{
 		Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root,
 		History: appAntigravityHistory{},
 	})); err != nil {
@@ -212,7 +213,7 @@ func TestAntigravityRuntimeRenameRequiresConfirmedIdentity(t *testing.T) {
 	observe := func(id string) {
 		t.Helper()
 		content := `{"conversation_id":"` + id + `","conversation_title":"Native title","agent_state":"idle"}`
-		if err := provider.WriteAntigravitySnapshot(strings.NewReader(content), snapshot); err != nil {
+		if err := antigravity.WriteSnapshot(strings.NewReader(content), snapshot); err != nil {
 			t.Fatal(err)
 		}
 		a.GetAgents()
@@ -266,7 +267,7 @@ func TestAntigravityClosingDuringHistoryPreflightCannotStartOrphanTerminal(t *te
 	id := "01900000-0000-7000-8000-000000000001"
 	key := "antigravity:" + id
 	h := blockingAntigravityHistory{started: make(chan struct{}), release: make(chan struct{}), sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: h})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: h})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +307,7 @@ func blockedAntigravityLaunch(t *testing.T) (*App, *state.Store, string, blockin
 	}
 	id := "01900000-0000-7000-8000-000000000001"
 	h := blockingAntigravityHistory{started: make(chan struct{}), release: make(chan struct{}), sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: h})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: h})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +521,7 @@ func TestAntigravityQuotaReadsNewCallbacksAndClearsAfterTerminalClose(t *testing
 	if err := os.WriteFile(bin, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -544,7 +545,7 @@ func TestAntigravityQuotaReadsNewCallbacksAndClearsAfterTerminalClose(t *testing
 	}
 	revision := p.QuotaRevision()
 	for _, fraction := range []string{"0.75", "0"} {
-		if err := provider.WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"idle","quota":{"synthetic-model":{"remaining_fraction":`+fraction+`}}}`), snapshot); err != nil {
+		if err := antigravity.WriteSnapshot(strings.NewReader(`{"agent_state":"idle","quota":{"synthetic-model":{"remaining_fraction":`+fraction+`}}}`), snapshot); err != nil {
 			t.Fatal(err)
 		}
 		q, err := a.GetAccountQuota("antigravity", false)
@@ -585,7 +586,7 @@ func TestAntigravityNewConversationShutdownPersistStartupRestoreAndUserClose(t *
 	type launched struct{ snapshot, conversation, command string }
 	install := func(app *App) *launched {
 		app.providers = app.newProviderRegistry(false)
-		p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root,
+		p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root,
 			History: codexHistoryFunc(func(ctx context.Context) ([]provider.Session, error) {
 				// Model a metadata transport needing ten seconds of budget,
 				// without sleeping or consulting the installed CLI. Exit must
@@ -616,7 +617,7 @@ func TestAntigravityNewConversationShutdownPersistStartupRestoreAndUserClose(t *
 	}
 	observe := func(run *launched) {
 		t.Helper()
-		if err := provider.WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"idle"}`), run.snapshot); err != nil {
+		if err := antigravity.WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"idle"}`), run.snapshot); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -670,7 +671,7 @@ func TestAntigravityOldShutdownCannotCloseNewLifecycleAfterSlowRestoreQuery(t *t
 	}
 	id := "01900000-0000-7000-8000-000000000001"
 	h := blockingAntigravityHistory{started: make(chan struct{}), release: make(chan struct{}), sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: h})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: h})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +688,7 @@ func TestAntigravityOldShutdownCannotCloseNewLifecycleAfterSlowRestoreQuery(t *t
 	if _, err := a.StartNewAgent("antigravity", root); err != nil {
 		t.Fatal(err)
 	}
-	if err := provider.WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+id+`"}`), snapshot); err != nil {
+	if err := antigravity.WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`"}`), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -733,7 +734,7 @@ func observedAntigravityForExit(t *testing.T, history provider.HistoryProvider, 
 	if h, ok := history.(*blockingAntigravityHistory); ok {
 		h.sessions = []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}
 	}
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: history})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: history})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +758,7 @@ func observedAntigravityForExit(t *testing.T, history provider.HistoryProvider, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := provider.WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+id+`"}`), snapshot); err != nil {
+	if err := antigravity.WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`"}`), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	return a, store, cancel, token

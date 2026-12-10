@@ -1,10 +1,12 @@
-package provider
+package antigravity
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 func extractAGFileReceipt(data []byte, text string) string {
@@ -33,8 +35,8 @@ func extractAGFileReceipt(data []byte, text string) string {
 
 // Only the documented CLI transcript for this already-confirmed native UUID
 // is inspected. No session enumeration or unrelated history is read.
-func (p *AntigravityAdapter) FileInstructionReceipt(id, text string) string {
-	if !uuidPattern.MatchString(id) || strings.TrimSpace(text) == "" {
+func (p *Adapter) FileInstructionReceipt(id, text string) string {
+	if !provider.ValidUUID(id) || strings.TrimSpace(text) == "" {
 		return ""
 	}
 	data, err := p.readTranscriptTail(id, 2<<20)

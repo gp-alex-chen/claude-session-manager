@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// Supply the resolved native binary's directory to this terminal only. Do
+// ExecutableEnvironment supplies the resolved native binary's directory to this terminal only. Do
 // not mutate the application's environment or discard inherited tool paths.
-func codexExecutableEnvironment(bin string, inherited []string) []string {
+func ExecutableEnvironment(bin string, inherited []string) []string {
 	if inherited == nil {
 		inherited = os.Environ()
 	}

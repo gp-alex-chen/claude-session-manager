@@ -9,7 +9,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/app"
 	"github.com/gp-alex-chen/claude-session-manager/internal/notify"
-	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -22,8 +22,8 @@ var assets embed.FS
 
 func main() {
 	// CLI callbacks must exit before any GUI, updater or user-state startup.
-	if len(os.Args) == 2 && os.Args[1] == provider.AntigravityHelperFlag {
-		if err := provider.WriteAntigravitySnapshot(os.Stdin, os.Getenv("THEONE_AGY_SNAPSHOT")); err != nil {
+	if len(os.Args) == 2 && os.Args[1] == antigravity.HelperFlag {
+		if err := antigravity.WriteSnapshot(os.Stdin, os.Getenv("THEONE_AGY_SNAPSHOT")); err != nil {
 			fmt.Fprintln(os.Stderr, "TheOne Antigravity status:", err)
 			os.Exit(1)
 		}

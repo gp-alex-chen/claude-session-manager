@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 func TestAntigravityLaunchIsolationAndCapabilities(t *testing.T) {
@@ -21,30 +23,30 @@ func TestAntigravityLaunchIsolationAndCapabilities(t *testing.T) {
 	bin := filepath.Join(root, "official install", "agy.exe")
 	os.MkdirAll(filepath.Dir(bin), 0700)
 	os.WriteFile(bin, []byte("fixture; never executed"), 0600)
-	p := NewAntigravity(AntigravityConfig{Lookup: func(string) (string, error) { return "", errors.New("stale PATH") }, Getenv: func(name string) string {
+	p := New(Config{Lookup: func(string) (string, error) { return "", errors.New("stale PATH") }, Getenv: func(name string) string {
 		if name == "LOCALAPPDATA" {
 			return root
 		}
 		return ""
 	}, HelperExecutable: bin, TempRoot: root})
 	// A missing fallback must fail before allocating runtime resources.
-	if _, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: "new-antigravity-one"}); err == nil {
+	if _, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "new-antigravity-one"}); err == nil {
 		t.Fatal("missing CLI accepted")
 	}
 	official := filepath.Join(root, "agy", "bin", "agy.exe")
 	os.MkdirAll(filepath.Dir(official), 0700)
 	os.WriteFile(official, []byte("fixture"), 0600)
-	a, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: "new-antigravity-one", Dir: root})
+	a, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "new-antigravity-one", Dir: root})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	b, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: "new-antigravity-two", Dir: root})
+	b, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "new-antigravity-two", Dir: root})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer b.Close()
-	for _, spec := range []LaunchSpec{a, b} {
+	for _, spec := range []provider.LaunchSpec{a, b} {
 		if !slices.Contains(spec.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true") {
 			t.Fatal("managed CLI can spawn its independent updater console")
 		}
@@ -63,7 +65,7 @@ func TestAntigravityLaunchIsolationAndCapabilities(t *testing.T) {
 	if json.Unmarshal(data, &settings) != nil || settings["statusLine"] == nil {
 		t.Fatal(string(data))
 	}
-	r := NewRegistry()
+	r := provider.NewRegistry()
 	if err := r.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +73,7 @@ func TestAntigravityLaunchIsolationAndCapabilities(t *testing.T) {
 	if !d.HasStatus || !d.HasHistory || !d.HasQuota || d.HasUsage || d.HasRename || !d.NewSessionRestorable {
 		t.Fatalf("overclaimed capabilities: %#v", d)
 	}
-	if _, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: "restore", Ref: &SessionRef{Antigravity, "id"}}); err == nil {
+	if _, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "restore", Ref: &provider.SessionRef{Provider: provider.Antigravity, ID: "id"}}); err == nil {
 		t.Fatal("unverified restoration accepted")
 	}
 	a.Close()
@@ -87,7 +89,7 @@ func TestAntigravityLaunchIsolationAndCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.config.UserSettingsPath = customPath
-	c, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: "new-antigravity-custom"})
+	c, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "new-antigravity-custom"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +108,7 @@ func TestAntigravitySnapshotHelperFiltersAndReplaces(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "snapshot.json")
 	for _, state := range []string{"working", "idle"} {
 		input := `{"conversation_id":"12345678-abcd-ef01-2345-6789abcdef01","conversation_title":"Synthetic title","agent_state":"` + state + `","email":"private@example.invalid","unexpected":"omit"}`
-		if err := WriteAntigravitySnapshot(strings.NewReader(input), path); err != nil {
+		if err := WriteSnapshot(strings.NewReader(input), path); err != nil {
 			t.Fatal(err)
 		}
 		data, _ := os.ReadFile(path)
@@ -116,7 +118,7 @@ func TestAntigravitySnapshotHelperFiltersAndReplaces(t *testing.T) {
 	}
 	before, _ := os.ReadFile(path)
 	for _, input := range []string{`null`, `{`, strings.Repeat("x", antigravitySnapshotLimit+1), `{"agent_state":"idle"} garbage`} {
-		if err := WriteAntigravitySnapshot(strings.NewReader(input), path); err == nil {
+		if err := WriteSnapshot(strings.NewReader(input), path); err == nil {
 			t.Fatal("accepted invalid payload")
 		}
 	}
@@ -128,14 +130,14 @@ func TestAntigravitySnapshotHelperFiltersAndReplaces(t *testing.T) {
 
 func TestAntigravitySnapshotReaderSkipsInFlightCommitAndObservesFinalState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "snapshot.json")
-	if err := WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"working"}`), path); err != nil {
+	if err := WriteSnapshot(strings.NewReader(`{"agent_state":"working"}`), path); err != nil {
 		t.Fatal(err)
 	}
 	unlock, err := lockAntigravitySnapshot(path, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := NewAntigravity(AntigravityConfig{})
+	p := New(Config{})
 	r := &antigravityRuntime{snapshotPath: path, info: antigravityAgent("new-antigravity-test", antigravitySnapshot{AgentState: "working"})}
 	p.runtimes["new-antigravity-test"] = r
 	p.refresh("new-antigravity-test", r)
@@ -143,7 +145,7 @@ func TestAntigravitySnapshotReaderSkipsInFlightCommitAndObservesFinalState(t *te
 		t.Fatal("contended reader overwrote last state")
 	}
 	unlock()
-	if err := WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"idle"}`), path); err != nil {
+	if err := WriteSnapshot(strings.NewReader(`{"agent_state":"idle"}`), path); err != nil {
 		t.Fatal(err)
 	}
 	p.refresh("new-antigravity-test", r)
@@ -175,7 +177,7 @@ func TestAntigravityStatusMappingDoesNotInferSuccess(t *testing.T) {
 func TestAntigravityBackgroundTasksCoexistWithForegroundStatus(t *testing.T) {
 	const token = "new-antigravity-tasks"
 	path := filepath.Join(t.TempDir(), "snapshot.json")
-	p := NewAntigravity(AntigravityConfig{})
+	p := New(Config{})
 	p.runtimes[token] = &antigravityRuntime{snapshotPath: path}
 	for _, tc := range []struct {
 		payload, state, waitingFor string
@@ -187,7 +189,7 @@ func TestAntigravityBackgroundTasksCoexistWithForegroundStatus(t *testing.T) {
 		{`{"agent_state":"idle","task_count":1}`, "idle", "", 1},
 		{`{"agent_state":"idle"}`, "idle", "", 0},
 	} {
-		if err := WriteAntigravitySnapshot(strings.NewReader(tc.payload), path); err != nil {
+		if err := WriteSnapshot(strings.NewReader(tc.payload), path); err != nil {
 			t.Fatal(err)
 		}
 		list, err := p.Status(context.Background())
@@ -217,7 +219,7 @@ func TestAntigravityHistorySignalsConfirmedMetadataChanges(t *testing.T) {
 	const id = "01900000-0000-7000-8000-000000000001"
 	path := filepath.Join(t.TempDir(), "snapshot.json")
 	signals := 0
-	p := NewAntigravity(AntigravityConfig{OnHistoryChanged: func() { signals++ }})
+	p := New(Config{OnHistoryChanged: func() { signals++ }})
 	p.runtimes[token] = &antigravityRuntime{snapshotPath: path}
 	for _, tc := range []struct {
 		snapshot string
@@ -231,7 +233,7 @@ func TestAntigravityHistorySignalsConfirmedMetadataChanges(t *testing.T) {
 		{`{"conversation_id":"` + id + `","conversation_title":"Native title","agent_state":"working"}`, 2},
 		{`{"conversation_id":"01900000-0000-7000-8000-000000000002","conversation_title":"Ambiguous switch"}`, 2},
 	} {
-		if err := WriteAntigravitySnapshot(strings.NewReader(tc.snapshot), path); err != nil {
+		if err := WriteSnapshot(strings.NewReader(tc.snapshot), path); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := p.Status(context.Background()); err != nil {
@@ -246,12 +248,12 @@ func TestAntigravityHistorySignalsConfirmedMetadataChanges(t *testing.T) {
 func TestAntigravityRefreshSignalsOnlyChangedTerminalAndRetainsQuietState(t *testing.T) {
 	root := t.TempDir()
 	var updates atomic.Int64
-	p := NewAntigravity(AntigravityConfig{OnChange: func() { updates.Add(1) }})
+	p := New(Config{OnChange: func() { updates.Add(1) }})
 	for _, token := range []string{"new-antigravity-one", "new-antigravity-two"} {
 		p.runtimes[token] = &antigravityRuntime{dir: root, snapshotPath: filepath.Join(root, token+".json"), info: antigravityAgent(token, antigravitySnapshot{})}
 	}
 	path := p.runtimes["new-antigravity-one"].snapshotPath
-	if err := WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"working","conversation_title":"Only one"}`), path); err != nil {
+	if err := WriteSnapshot(strings.NewReader(`{"agent_state":"working","conversation_title":"Only one"}`), path); err != nil {
 		t.Fatal(err)
 	}
 	list, _ := p.Status(context.Background())
@@ -262,7 +264,7 @@ func TestAntigravityRefreshSignalsOnlyChangedTerminalAndRetainsQuietState(t *tes
 	if list[0].State != "working" || updates.Load() != 1 {
 		t.Fatal("quiet snapshot treated as stale or repeatedly notified")
 	}
-	if err := WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"idle"}`), path); err != nil {
+	if err := WriteSnapshot(strings.NewReader(`{"agent_state":"idle"}`), path); err != nil {
 		t.Fatal(err)
 	}
 	list, _ = p.Status(context.Background())
@@ -281,7 +283,7 @@ func TestAntigravityRefreshSignalsOnlyChangedTerminalAndRetainsQuietState(t *tes
 func TestAntigravityRefreshRecoversWhenLockFileBecomesAvailable(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "snapshot.json")
-	if err := WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"working"}`), path); err != nil {
+	if err := WriteSnapshot(strings.NewReader(`{"agent_state":"working"}`), path); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path + ".lock"); err != nil {
@@ -290,7 +292,7 @@ func TestAntigravityRefreshRecoversWhenLockFileBecomesAvailable(t *testing.T) {
 	if err := os.Mkdir(path+".lock", 0700); err != nil {
 		t.Fatal(err)
 	}
-	p := NewAntigravity(AntigravityConfig{})
+	p := New(Config{})
 	token := "new-antigravity-recover-lock"
 	p.runtimes[token] = &antigravityRuntime{snapshotPath: path, info: antigravityAgent(token, antigravitySnapshot{})}
 	list, _ := p.Status(context.Background())
@@ -306,9 +308,11 @@ func TestAntigravityRefreshRecoversWhenLockFileBecomesAvailable(t *testing.T) {
 	}
 }
 
-type antigravityHistoryFunc func(context.Context) ([]Session, error)
+type antigravityHistoryFunc func(context.Context) ([]provider.Session, error)
 
-func (f antigravityHistoryFunc) ListSessions(ctx context.Context) ([]Session, error) { return f(ctx) }
+func (f antigravityHistoryFunc) ListSessions(ctx context.Context) ([]provider.Session, error) {
+	return f(ctx)
+}
 
 func TestAntigravityRestorationConfirmsFirstIdentityAndRejectsAmbiguousSwitches(t *testing.T) {
 	for _, nextID := range []string{"", "01900000-0000-7000-8000-000000000002"} {
@@ -317,12 +321,12 @@ func TestAntigravityRestorationConfirmsFirstIdentityAndRejectsAmbiguousSwitches(
 			token, dir := "new-antigravity-restore", `C:\synthetic`
 			failed := false
 			reads := 0
-			p := NewAntigravity(AntigravityConfig{History: antigravityHistoryFunc(func(context.Context) ([]Session, error) {
+			p := New(Config{History: antigravityHistoryFunc(func(context.Context) ([]provider.Session, error) {
 				reads++
 				if failed {
 					return nil, errors.New("synthetic catalog failure")
 				}
-				return []Session{{Ref: SessionRef{Antigravity, id}, Dir: dir}}, nil
+				return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: dir}}, nil
 			})})
 			source, ok := any(p).(interface {
 				RestoreReferences(context.Context) (map[string]string, error)
@@ -334,7 +338,7 @@ func TestAntigravityRestorationConfirmsFirstIdentityAndRejectsAmbiguousSwitches(
 			p.runtimes[token] = &antigravityRuntime{dir: dir, snapshotPath: path}
 			write := func(value string) {
 				t.Helper()
-				if err := WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+value+`","agent_state":"idle"}`), path); err != nil {
+				if err := WriteSnapshot(strings.NewReader(`{"conversation_id":"`+value+`","agent_state":"idle"}`), path); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -368,7 +372,7 @@ func TestAntigravityRestorationConfirmsFirstIdentityAndRejectsAmbiguousSwitches(
 
 func TestAntigravityPowerShellHostSkipsProfiles(t *testing.T) {
 	for _, args := range [][]string{{"--settings", "synthetic"}, {"--conversation", "01900000-0000-7000-8000-000000000001", "--settings", "synthetic"}} {
-		command, err := AntigravityShellCommand("pwsh", LaunchSpec{Command: "agy", Args: args})
+		command, err := ShellCommand("pwsh", provider.LaunchSpec{Command: "agy", Args: args})
 		if err != nil || !strings.HasPrefix(command, `pwsh -NoLogo -NoProfile -NoExit -Command `) {
 			t.Fatalf("agent startup may run profile commands outside the embedded terminal: %q %v", command, err)
 		}
@@ -380,19 +384,19 @@ func TestAntigravityRestoreQueryCannotReviveClosedOrReplacedRuntime(t *testing.T
 		t.Run(fmt.Sprint(replace), func(t *testing.T) {
 			id, token, dir := "01900000-0000-7000-8000-000000000001", "new-antigravity-old", `C:\synthetic`
 			path := filepath.Join(t.TempDir(), "snapshot.json")
-			if err := WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+id+`"}`), path); err != nil {
+			if err := WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`"}`), path); err != nil {
 				t.Fatal(err)
 			}
-			p := NewAntigravity(AntigravityConfig{})
+			p := New(Config{})
 			p.runtimes[token] = &antigravityRuntime{dir: dir, snapshotPath: path}
-			p.config.History = antigravityHistoryFunc(func(context.Context) ([]Session, error) {
+			p.config.History = antigravityHistoryFunc(func(context.Context) ([]provider.Session, error) {
 				p.mu.Lock()
 				delete(p.runtimes, token)
 				if replace {
 					p.runtimes[token] = &antigravityRuntime{dir: dir, snapshotPath: path}
 				}
 				p.mu.Unlock()
-				return []Session{{Ref: SessionRef{Antigravity, id}, Dir: dir}}, nil
+				return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: dir}}, nil
 			})
 			refs, err := p.RestoreReferences(context.Background())
 			if err != nil || len(refs) != 0 {
@@ -407,9 +411,9 @@ func TestAntigravityHistoryCacheStartsAfterSlowQueryCompletes(t *testing.T) {
 		t.Run(map[bool]string{false: "success", true: "failure-retains-last-good"}[failed], func(t *testing.T) {
 			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			reads := 0
-			lastGood := []Session{{Ref: SessionRef{Antigravity, "01900000-0000-7000-8000-000000000001"}, Dir: `C:\synthetic`, Name: "Last good title"}}
+			lastGood := []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: "01900000-0000-7000-8000-000000000001"}, Dir: `C:\synthetic`, Name: "Last good title"}}
 			queryErr := errors.New("synthetic catalog failure")
-			p := NewAntigravity(AntigravityConfig{History: antigravityHistoryFunc(func(context.Context) ([]Session, error) {
+			p := New(Config{History: antigravityHistoryFunc(func(context.Context) ([]provider.Session, error) {
 				reads++
 				now = now.Add(12 * time.Second)
 				if failed {
@@ -456,13 +460,13 @@ func TestAntigravityKnownHistoryLaunchRequiresFreshExactIdentityAndDirectory(t *
 	key := "antigravity:" + id
 	reads := 0
 	fail := false
-	p := NewAntigravity(AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root,
-		History: antigravityHistoryFunc(func(context.Context) ([]Session, error) {
+	p := New(Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root,
+		History: antigravityHistoryFunc(func(context.Context) ([]provider.Session, error) {
 			reads++
 			if fail {
 				return nil, errors.New("catalog unavailable")
 			}
-			return []Session{{Ref: SessionRef{Antigravity, id}, Dir: root, Name: "Saved native title"}}, nil
+			return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root, Name: "Saved native title"}}, nil
 		})})
 	if list, err := p.ListSessions(context.Background()); err != nil || len(list) != 1 {
 		t.Fatal(list, err)
@@ -470,7 +474,7 @@ func TestAntigravityKnownHistoryLaunchRequiresFreshExactIdentityAndDirectory(t *
 	if _, err := p.ListSessions(context.Background()); err != nil || reads != 1 {
 		t.Fatal("history cache not reused", reads, err)
 	}
-	spec, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: key, Dir: root, Ref: &SessionRef{Antigravity, id}})
+	spec, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: key, Dir: root, Ref: &provider.SessionRef{Provider: provider.Antigravity, ID: id}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,15 +486,15 @@ func TestAntigravityKnownHistoryLaunchRequiresFreshExactIdentityAndDirectory(t *
 	if err := os.Mkdir(wrong, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: key, Dir: wrong, Ref: &SessionRef{Antigravity, id}}); err == nil {
+	if _, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: key, Dir: wrong, Ref: &provider.SessionRef{Provider: provider.Antigravity, ID: id}}); err == nil {
 		t.Fatal("cross-directory resume accepted")
 	}
 	missing := "01900000-0000-7000-8000-000000000002"
-	if _, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: "antigravity:" + missing, Dir: root, Ref: &SessionRef{Antigravity, missing}}); err == nil {
+	if _, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "antigravity:" + missing, Dir: root, Ref: &provider.SessionRef{Provider: provider.Antigravity, ID: missing}}); err == nil {
 		t.Fatal("missing native ID treated as new")
 	}
 	fail = true
-	if _, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: key, Dir: root, Ref: &SessionRef{Antigravity, id}}); err == nil {
+	if _, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: key, Dir: root, Ref: &provider.SessionRef{Provider: provider.Antigravity, ID: id}}); err == nil {
 		t.Fatal("stale cached history authorized resume")
 	}
 	p.now = func() time.Time { return time.Now().Add(time.Hour) }
@@ -503,13 +507,13 @@ func TestAntigravityKnownRuntimeNeverReconfirmsAfterAmbiguousNativeSwitch(t *tes
 	root := t.TempDir()
 	path := filepath.Join(root, "snapshot.json")
 	a, b := "01900000-0000-7000-8000-000000000001", "01900000-0000-7000-8000-000000000002"
-	p := NewAntigravity(AntigravityConfig{})
+	p := New(Config{})
 	r := &antigravityRuntime{expectedID: a, snapshotPath: path, info: antigravityAgent("antigravity:"+a, antigravitySnapshot{})}
 	token := "antigravity:" + a
 	p.runtimes[token] = r
 	for i, id := range []string{a, b, a} {
 		payload := `{"conversation_id":"` + id + `","conversation_title":"Native title","agent_state":"idle"}`
-		if err := WriteAntigravitySnapshot(strings.NewReader(payload), path); err != nil {
+		if err := WriteSnapshot(strings.NewReader(payload), path); err != nil {
 			t.Fatal(err)
 		}
 		list, _ := p.Status(context.Background())
@@ -532,14 +536,14 @@ func TestAntigravitySuccessfulLaunchOutlivesCanceledPreparationContext(t *testin
 		t.Fatal(err)
 	}
 	changed := make(chan struct{}, 1)
-	p := NewAntigravity(AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, OnChange: func() {
+	p := New(Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, OnChange: func() {
 		select {
 		case changed <- struct{}{}:
 		default:
 		}
 	}})
 	preparation, cancel := context.WithCancel(context.Background())
-	spec, err := p.PrepareLaunch(preparation, OpenRequest{RuntimeToken: "new-antigravity-context", Dir: root, RuntimeContext: context.Background()})
+	spec, err := p.PrepareLaunch(preparation, provider.OpenRequest{RuntimeToken: "new-antigravity-context", Dir: root, RuntimeContext: context.Background()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +555,7 @@ func TestAntigravitySuccessfulLaunchOutlivesCanceledPreparationContext(t *testin
 			path = value
 		}
 	}
-	if err := WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"working"}`), path); err != nil {
+	if err := WriteSnapshot(strings.NewReader(`{"agent_state":"working"}`), path); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -574,7 +578,7 @@ func TestAntigravityExitCatalogBudgetStartsAfterQueuedQuery(t *testing.T) {
 				started := make(chan struct{})
 				calls := 0
 				var queryBudget time.Duration
-				p := NewAntigravity(AntigravityConfig{History: antigravityHistoryFunc(func(ctx context.Context) ([]Session, error) {
+				p := New(Config{History: antigravityHistoryFunc(func(ctx context.Context) ([]provider.Session, error) {
 					calls++
 					if calls == 1 {
 						close(started)
@@ -588,10 +592,10 @@ func TestAntigravityExitCatalogBudgetStartsAfterQueuedQuery(t *testing.T) {
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
-					return []Session{{Ref: SessionRef{Antigravity, id}, Dir: dir}}, nil
+					return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: dir}}, nil
 				})})
 				path := filepath.Join(t.TempDir(), "snapshot.json")
-				if err := WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"idle"}`), path); err != nil {
+				if err := WriteSnapshot(strings.NewReader(`{"conversation_id":"`+id+`","agent_state":"idle"}`), path); err != nil {
 					t.Fatal(err)
 				}
 				p.runtimes[token] = &antigravityRuntime{dir: dir, snapshotPath: path}

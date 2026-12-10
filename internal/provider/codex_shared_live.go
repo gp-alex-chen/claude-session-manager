@@ -74,7 +74,7 @@ func newSharedCodexLive(lookup func(string) (string, error), env []string, root 
 		}
 		// ConPTY and the native registration hook both carry the project cwd.
 		// The path never enters a shell command's quoting/expansion layer.
-		return LaunchSpec{Command: "codex", Executable: instance.executable, Args: []string{"--remote", relay.url, "--remote-auth-token-env", codexTokenEnv}, Env: append([]string{codexTokenEnv + "=" + relay.token}, codexExecutableEnvironment(instance.executable, env)...), Close: relay.Close, rpc: relay, shared: instance}, nil
+		return LaunchSpec{Command: "codex", Executable: instance.executable, Args: []string{"--remote", relay.url, "--remote-auth-token-env", codexTokenEnv}, Env: append([]string{codexTokenEnv + "=" + relay.token}, ExecutableEnvironment(instance.executable, env)...), Close: relay.Close, rpc: relay, shared: instance}, nil
 	}
 	return p
 }

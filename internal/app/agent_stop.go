@@ -4,11 +4,11 @@ import (
 	"context"
 	"time"
 
-	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 )
 
 // Include the reference query and subsequent provider/terminal persistence.
-const agentStopWaitTimeout = provider.AntigravityRestoreTimeout + 15*time.Second
+const agentStopWaitTimeout = antigravity.RestoreTimeout + 15*time.Second
 
 // A stopping flag is an ownership claim, not proof that the restore snapshot
 // has reached disk. Window shutdown must await an in-flight update's owner.

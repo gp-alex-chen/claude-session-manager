@@ -1,10 +1,11 @@
 //go:build windows
 
-package provider
+package antigravity
 
 import (
-	"golang.org/x/sys/windows"
 	"os"
+
+	"golang.org/x/sys/windows"
 )
 
 // The caller holds the separate snapshot lock until this reader is closed.

@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
@@ -213,7 +214,7 @@ func (s *sharedAntigravityACP) getConnection(ctx context.Context, bin string, ep
 	return nil, errAntigravityACPStopped
 }
 
-func (s *sharedAntigravityACP) ListSessions(parent context.Context, bin string) (list []Session, err error) {
+func (s *sharedAntigravityACP) ListSessions(parent context.Context, bin string) (list []provider.Session, err error) {
 	if parent == nil {
 		parent = context.Background()
 	}

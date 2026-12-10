@@ -73,7 +73,7 @@ PTY 运行时保持 unbound。正常退出或更新前，停止接收新启动�
 
 ```powershell
 $env:THEONE_ANTIGRAVITY_TEST_HOST = (Resolve-Path .codex-build/TheOne-antigravity-dev.exe).Path
-go test -tags integration ./internal/provider -run 'TestAntigravity(ShellArguments|HostHelper)' -v
+go test -tags integration ./internal/provider/antigravity -run 'TestAntigravity(ShellArguments|HostHelper)' -v
 ```
 
 该测试只启动合成 CLI 和构建产物的状态助手，验证 cmd/pwsh 新建及恢复参数、特殊字符路径、工作目录同名 shim 隔离、跨进程锁以及白名单快照。它不调用真实模型，不能代替登录后 TUI 状态、真实审批与 GUI 人工验收。

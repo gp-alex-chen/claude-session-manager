@@ -74,7 +74,7 @@ func codexRelayFactoryWithStderr(lookPath func(string) (string, error), env []st
 			return LaunchSpec{}, err
 		}
 		// Keep the capability out of argv, logs and persistent files.
-		return LaunchSpec{Command: "codex", Executable: bin, Args: []string{"--remote", relay.url, "--remote-auth-token-env", codexTokenEnv}, Env: append([]string{codexTokenEnv + "=" + relay.token}, codexExecutableEnvironment(bin, cmd.Env)...), Close: func() { cancel(); relay.Close() }, rpc: relay}, nil
+		return LaunchSpec{Command: "codex", Executable: bin, Args: []string{"--remote", relay.url, "--remote-auth-token-env", codexTokenEnv}, Env: append([]string{codexTokenEnv + "=" + relay.token}, ExecutableEnvironment(bin, cmd.Env)...), Close: func() { cancel(); relay.Close() }, rpc: relay}, nil
 	}
 }
 

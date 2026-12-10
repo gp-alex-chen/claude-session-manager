@@ -16,6 +16,7 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/notify"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
@@ -477,7 +478,7 @@ func (a *App) renderAgentCommand(agentID provider.ID, spec provider.LaunchSpec) 
 		if shell == "pwsh" && !a.shellAvailable("pwsh") {
 			shell = "cmd"
 		}
-		return provider.AntigravityShellCommand(shell, spec)
+		return antigravity.ShellCommand(shell, spec)
 	}
 	command := spec.Command
 	if len(spec.Args) > 0 {

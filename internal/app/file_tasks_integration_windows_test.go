@@ -19,6 +19,7 @@ import (
 
 	"github.com/UserExistsError/conpty"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
@@ -68,7 +69,7 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 	a := NewAppWithStore(store)
 	a.lifecycle.ctx = context.Background()
 	a.debugLog = func(string) {}
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return cli, nil }, HelperExecutable: host, TempRoot: filepath.Join(root, "runtimes")})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return cli, nil }, HelperExecutable: host, TempRoot: filepath.Join(root, "runtimes")})
 	a.providers = provider.NewRegistry()
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)

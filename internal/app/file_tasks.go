@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -36,11 +37,11 @@ type FileInstructionRequest struct {
 type fileTaskTarget struct {
 	token  string
 	ticket *terminal.FileInputTicket
-	ag     *provider.FileTerminalTarget
+	ag     *antigravity.FileTerminalTarget
 }
 type fileTerminalProvider interface {
-	PrepareFileTerminal(string, string) (*provider.FileTerminalTarget, error)
-	GuardFileTerminal(*provider.FileTerminalTarget, int) (func() error, func(), error)
+	PrepareFileTerminal(string, string) (*antigravity.FileTerminalTarget, error)
+	GuardFileTerminal(*antigravity.FileTerminalTarget, int) (func() error, func(), error)
 	FileInstructionReceipt(string, string) string
 }
 

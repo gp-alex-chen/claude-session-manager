@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"context"
@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
-func agReviewTextFixture(t *testing.T, body []byte) (*AntigravityAdapter, string) {
+func agReviewTextFixture(t *testing.T, body []byte) (*Adapter, string) {
 	t.Helper()
 	home := t.TempDir()
 	id := "01900000-0000-7000-8000-000000000001"
@@ -21,7 +23,7 @@ func agReviewTextFixture(t *testing.T, body []byte) (*AntigravityAdapter, string
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	p := NewAntigravity(AntigravityConfig{Getenv: func(key string) string {
+	p := New(Config{Getenv: func(key string) string {
 		if key == "USERPROFILE" {
 			return home
 		}
@@ -44,7 +46,7 @@ func TestAntigravityReviewTextReadsLatestCompletedReply(t *testing.T) {
 		agReviewStep(12, "PLANNER_RESPONSE", "MODEL", "ACTIVE", "unfinished") +
 		agReviewStep(2, "PLANNER_RESPONSE", "MODEL", "DONE", "late old snapshot") + `{"step_index":13,"type":"PLANNER_RESPONSE"`
 	p, id := agReviewTextFixture(t, []byte(body))
-	var source ReviewTextSource = p
+	var source provider.ReviewTextSource = p
 	result, err := source.ReadReviewText(context.Background(), id, "")
 	if err != nil || result.Text != "最新审核结果\n依据与结论" || result.Truncated || result.SourceID != id+":step:8" {
 		t.Fatal(result, err)

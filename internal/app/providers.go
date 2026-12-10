@@ -8,6 +8,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -50,7 +51,7 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 			userSettings = filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
 			runtimeRoot = filepath.Join(home, ".cache", "TheOne", "antigravity-runtime")
 		}
-		_ = r.Register(provider.NewAntigravity(provider.AntigravityConfig{
+		_ = r.Register(antigravity.New(antigravity.Config{
 			Lookup: lookup, OnChange: a.signalProviderUpdate,
 			OnHistoryChanged: func() { a.signalHistoryChanged(provider.Antigravity) },
 			UserSettingsPath: userSettings,

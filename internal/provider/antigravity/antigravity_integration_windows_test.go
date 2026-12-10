@@ -1,6 +1,6 @@
 //go:build windows && integration
 
-package provider
+package antigravity
 
 import (
 	"bytes"
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/UserExistsError/conpty"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 	"golang.org/x/sys/windows"
@@ -60,7 +61,7 @@ func main(){data,_:=json.Marshal(os.Args[1:]);if err:=os.WriteFile(os.Getenv("TH
 				if resume {
 					args = []string{"--conversation", id, "--settings", settings}
 				}
-				command, err := AntigravityShellCommand(shell, LaunchSpec{Command: "agy", Executable: bin, Args: args})
+				command, err := ShellCommand(shell, provider.LaunchSpec{Command: "agy", Executable: bin, Args: args})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -111,7 +112,7 @@ func TestAntigravityHostHelperCommitLockIntegration(t *testing.T) {
 	}
 	root := t.TempDir()
 	path := filepath.Join(root, "snapshot.json")
-	if err := WriteAntigravitySnapshot(strings.NewReader(`{"agent_state":"working"}`), path); err != nil {
+	if err := WriteSnapshot(strings.NewReader(`{"agent_state":"working"}`), path); err != nil {
 		t.Fatal(err)
 	}
 	unlock, err := lockAntigravitySnapshot(path, true)
@@ -131,7 +132,7 @@ func TestAntigravityHostHelperCommitLockIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	shimName := "theone-antigravity-status.cmd"
-	if err := os.WriteFile(filepath.Join(root, shimName), []byte("@echo off\r\n@\"%THEONE_AGY_HOST%\" "+AntigravityHelperFlag+"\r\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, shimName), []byte("@echo off\r\n@\"%THEONE_AGY_HOST%\" "+HelperFlag+"\r\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
@@ -176,7 +177,7 @@ func TestAntigravityHostHelperCommitLockIntegration(t *testing.T) {
 // for unrelated sessions is neither printed nor persisted by this test.
 func TestAntigravityNativeCatalogIntegration(t *testing.T) {
 	bin, dir, id := os.Getenv("THEONE_AGY_LIVE_CLI"), os.Getenv("THEONE_AGY_LIVE_CWD"), os.Getenv("THEONE_AGY_LIVE_SESSION")
-	if bin == "" || dir == "" || !uuidPattern.MatchString(id) {
+	if bin == "" || dir == "" || !provider.ValidUUID(id) {
 		t.Skip("set dedicated THEONE_AGY_LIVE_CLI/CWD/SESSION")
 	}
 	list, err := antigravityACPForExecutable(bin).ListSessions(context.Background())
@@ -204,8 +205,8 @@ func TestAntigravityStorePowerShellSettingsVisibilityIntegration(t *testing.T) {
 	if pwsh == "" || bin == "" || host == "" || root == "" {
 		t.Skip("set explicit Store PowerShell and shared runtime fixture paths")
 	}
-	p := NewAntigravity(AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: host, TempRoot: root})
-	spec, err := p.PrepareLaunch(context.Background(), OpenRequest{RuntimeToken: "new-antigravity-visibility", Dir: t.TempDir()})
+	p := New(Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: host, TempRoot: root})
+	spec, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "new-antigravity-visibility", Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,10 +262,10 @@ func main(){
 		}
 	})
 	id := "01900000-0000-7000-8000-000000000001"
-	adapter := NewAntigravity(AntigravityConfig{
+	adapter := New(Config{
 		Lookup: func(string) (string, error) { return bin, nil }, TempRoot: root, HelperExecutable: bin,
-		History: antigravityHistoryFunc(func(context.Context) ([]Session, error) {
-			return []Session{{Ref: SessionRef{Antigravity, id}, Dir: root}}, nil
+		History: antigravityHistoryFunc(func(context.Context) ([]provider.Session, error) {
+			return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}, nil
 		}),
 	})
 	for _, shell := range []string{"cmd", "pwsh"} {
@@ -277,16 +278,16 @@ func main(){
 				if _, err := exec.LookPath(shell); err != nil {
 					t.Skip(shell + " unavailable")
 				}
-				req := OpenRequest{Dir: root, RuntimeToken: "new-antigravity-" + label}
+				req := provider.OpenRequest{Dir: root, RuntimeToken: "new-antigravity-" + label}
 				if resume {
-					req.Ref = &SessionRef{Antigravity, id}
+					req.Ref = &provider.SessionRef{Provider: provider.Antigravity, ID: id}
 				}
 				spec, err := adapter.PrepareLaunch(context.Background(), req)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer spec.Close()
-				command, err := AntigravityShellCommand(shell, spec)
+				command, err := ShellCommand(shell, spec)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -350,10 +351,10 @@ func main(){
 // catalogs use one actual process, then verifies shutdown reaps it.
 func TestAntigravitySharedMetadataProcessIntegration(t *testing.T) {
 	bin, id := os.Getenv("THEONE_AGY_LIVE_CLI"), os.Getenv("THEONE_AGY_LIVE_SESSION")
-	if bin == "" || !uuidPattern.MatchString(id) {
+	if bin == "" || !provider.ValidUUID(id) {
 		t.Skip("set explicit dedicated CLI/SESSION fixtures")
 	}
-	p := NewAntigravity(AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }})
+	p := New(Config{Lookup: func(string) (string, error) { return bin, nil }})
 	defer p.CloseService()
 	var initial *antigravityACPConnection
 	for i := 0; i < 3; i++ {
@@ -423,7 +424,7 @@ func (c *antigravityCancelAfterListWrite) Write(data []byte) (int, error) {
 
 func TestAntigravitySharedMetadataAbortProcessIntegration(t *testing.T) {
 	bin, id := os.Getenv("THEONE_AGY_LIVE_CLI"), os.Getenv("THEONE_AGY_LIVE_SESSION")
-	if bin == "" || !uuidPattern.MatchString(id) {
+	if bin == "" || !provider.ValidUUID(id) {
 		t.Skip("set dedicated CLI/SESSION fixtures")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

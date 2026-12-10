@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 func TestAntigravityStartupProofPinsBinaryDirectoryAndExpiry(t *testing.T) {
@@ -14,9 +16,9 @@ func TestAntigravityStartupProofPinsBinaryDirectoryAndExpiry(t *testing.T) {
 	os.WriteFile(bin, []byte("fixture"), 0600)
 	id := "01900000-0000-7000-8000-000000000001"
 	reads := 0
-	p := NewAntigravity(AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, TempRoot: root, HelperExecutable: bin, History: antigravityHistoryFunc(func(context.Context) ([]Session, error) {
+	p := New(Config{Lookup: func(string) (string, error) { return bin, nil }, TempRoot: root, HelperExecutable: bin, History: antigravityHistoryFunc(func(context.Context) ([]provider.Session, error) {
 		reads++
-		return []Session{{Ref: SessionRef{Antigravity, id}, Dir: root}}, nil
+		return []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}, nil
 	})})
 	now := time.Now()
 	p.now = func() time.Time { return now }
@@ -24,7 +26,7 @@ func TestAntigravityStartupProofPinsBinaryDirectoryAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := OpenRequest{Ref: &SessionRef{Antigravity, id}, Dir: root, RuntimeToken: "new-antigravity-proof"}
+	req := provider.OpenRequest{Ref: &provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root, RuntimeToken: "new-antigravity-proof"}
 	wrong := req
 	wrong.Dir = t.TempDir()
 	if spec, e := proof.PrepareLaunch(context.Background(), wrong); e == nil {

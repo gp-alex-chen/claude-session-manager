@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"encoding/json"
@@ -17,7 +17,7 @@ type FileTerminalTarget struct {
 	started        uint64
 }
 
-func (p *AntigravityAdapter) PrepareFileTerminal(token, id string) (*FileTerminalTarget, error) {
+func (p *Adapter) PrepareFileTerminal(token, id string) (*FileTerminalTarget, error) {
 	p.mu.Lock()
 	r := p.runtimes[token]
 	p.mu.Unlock()
@@ -33,7 +33,7 @@ func (p *AntigravityAdapter) PrepareFileTerminal(token, id string) (*FileTermina
 	return target, nil
 }
 
-func (p *AntigravityAdapter) fileTerminalSnapshot(target *FileTerminalTarget) (antigravitySnapshot, error) {
+func (p *Adapter) fileTerminalSnapshot(target *FileTerminalTarget) (antigravitySnapshot, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r := p.runtimes[target.Token]
@@ -61,7 +61,7 @@ func (p *AntigravityAdapter) fileTerminalSnapshot(target *FileTerminalTarget) (a
 	return snapshot, nil
 }
 
-func (p *AntigravityAdapter) GuardFileTerminal(target *FileTerminalTarget, rootPID int) (func() error, func(), error) {
+func (p *Adapter) GuardFileTerminal(target *FileTerminalTarget, rootPID int) (func() error, func(), error) {
 	snapshot, err := p.fileTerminalSnapshot(target)
 	if err != nil {
 		return nil, nil, err

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package provider
+package antigravity
 
 import (
 	"os"

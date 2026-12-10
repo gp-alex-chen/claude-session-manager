@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
@@ -81,7 +82,7 @@ func TestReviewAntigravityIdentitySurvivesCloseBeforeAnyFrontendPoll(t *testing.
 		t.Fatal(err)
 	}
 	nativeID := "01900000-0000-7000-8000-000000000001"
-	p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, OnIdentity: a.noteAntigravityReviewIdentity, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: nativeID}, Dir: root}}}})
+	p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, OnIdentity: a.noteAntigravityReviewIdentity, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: nativeID}, Dir: root}}}})
 	if err := a.providers.Register(p); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +99,7 @@ func TestReviewAntigravityIdentitySurvivesCloseBeforeAnyFrontendPoll(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = provider.WriteAntigravitySnapshot(strings.NewReader(`{"conversation_id":"`+nativeID+`","agent_state":"idle"}`), snapshot); err != nil {
+	if err = antigravity.WriteSnapshot(strings.NewReader(`{"conversation_id":"`+nativeID+`","agent_state":"idle"}`), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	a.TermKill(rec.RuntimeToken)

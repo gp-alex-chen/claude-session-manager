@@ -6,13 +6,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"github.com/UserExistsError/conpty"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/UserExistsError/conpty"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
@@ -37,7 +38,7 @@ func TestAntigravityNormalExitReopensNativeConversationIntegration(t *testing.T)
 		a.debugLog = func(message string) { t.Log(message) }
 		a.providers = a.newProviderRegistry(false)
 		changed := make(chan struct{}, 1)
-		p := provider.NewAntigravity(provider.AntigravityConfig{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: host, TempRoot: t.TempDir(), OnChange: func() {
+		p := antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: host, TempRoot: t.TempDir(), OnChange: func() {
 			select {
 			case changed <- struct{}{}:
 			default:

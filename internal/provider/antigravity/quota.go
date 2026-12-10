@@ -1,4 +1,4 @@
-package provider
+package antigravity
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 type antigravityQuotaBucket struct {
@@ -55,8 +57,8 @@ func sanitizeAntigravityQuota(raw json.RawMessage) json.RawMessage {
 	return data
 }
 
-func antigravityQuota(s antigravitySnapshot) QuotaSnapshot {
-	q := QuotaSnapshot{Provider: Antigravity, Status: "unavailable", Windows: []QuotaWindow{}, Message: "尚未收到可用的终端额度回调。请打开 Antigravity 并在终端运行 /usage。"}
+func antigravityQuota(s antigravitySnapshot) provider.QuotaSnapshot {
+	q := provider.QuotaSnapshot{Provider: provider.Antigravity, Status: "unavailable", Windows: []provider.QuotaWindow{}, Message: "尚未收到可用的终端额度回调。请打开 Antigravity 并在终端运行 /usage。"}
 	if s.QuotaObservedAt <= 0 {
 		return q
 	}
@@ -80,7 +82,7 @@ func antigravityQuota(s antigravitySnapshot) QuotaSnapshot {
 			resetsAt = q.ReadAt.Unix() + int64(*b.ResetInSeconds)
 		}
 		scope, label, minutes := antigravityQuotaWindowIdentity(id)
-		q.Windows = append(q.Windows, QuotaWindow{ID: id, Label: label, Scope: scope, WindowMinutes: minutes, UsedPercent: (1 - *b.RemainingFraction) * 100, ResetsAt: resetsAt})
+		q.Windows = append(q.Windows, provider.QuotaWindow{ID: id, Label: label, Scope: scope, WindowMinutes: minutes, UsedPercent: (1 - *b.RemainingFraction) * 100, ResetsAt: resetsAt})
 	}
 	if len(q.Windows) > 0 {
 		q.Status, q.Plan = "available", s.PlanTier
@@ -107,7 +109,7 @@ func antigravityQuotaWindowIdentity(id string) (scope, label string, minutes int
 	}
 }
 
-func antigravityQuotaChanged(previous, next QuotaSnapshot) bool {
+func antigravityQuotaChanged(previous, next provider.QuotaSnapshot) bool {
 	if previous.Status != "available" && next.Status != "available" {
 		return false
 	}
@@ -117,15 +119,15 @@ func antigravityQuotaChanged(previous, next QuotaSnapshot) bool {
 
 // QuotaRevision lets the UI reread local quota when an observation changes
 // without putting quota data into the agent status event.
-func (p *AntigravityAdapter) QuotaRevision() uint64 {
+func (p *Adapter) QuotaRevision() uint64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.quotaVersion
 }
 
-func (p *AntigravityAdapter) AccountQuota(ctx context.Context) (QuotaSnapshot, error) {
+func (p *Adapter) AccountQuota(ctx context.Context) (provider.QuotaSnapshot, error) {
 	if err := ctx.Err(); err != nil {
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	_, _ = p.Status(ctx) // Local snapshots only; never starts a process or turn.
 	p.mu.Lock()
@@ -141,7 +143,7 @@ func (p *AntigravityAdapter) AccountQuota(ctx context.Context) (QuotaSnapshot, e
 			selected, selectedToken = q, token
 		}
 	}
-	selected.Windows = append([]QuotaWindow{}, selected.Windows...)
+	selected.Windows = append([]provider.QuotaWindow{}, selected.Windows...)
 	if selected.Status == "available" && p.now().Sub(selected.ReadAt) >= 15*time.Minute {
 		selected.Stale = true
 		selected.Message = "终端额度回调已超过 15 分钟。请在 Antigravity 运行 /usage。"
