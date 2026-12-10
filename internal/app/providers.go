@@ -140,8 +140,15 @@ func (a *App) codexStatusLocked(ctx context.Context, force bool) []agent.AgentIn
 		if info.Provider != string(provider.Codex) || info.RuntimeToken == "" || a.terms == nil || !a.terms.IsRunning(info.RuntimeToken) {
 			continue
 		}
+		// Both binding and suppression require a genuine Codex runtime and
+		// canonical target. A misclassified status must not suppress another
+		// provider's saved identity or write a review association.
+		if !isCodexRuntimeToken(info.RuntimeToken) || !isCodexSessionKey(info.SessionID) {
+			info.Restorable = false
+			continue
+		}
 		if !confirmed[info.SessionID] {
-			if err := a.terms.UnbindCodexSession(info.RuntimeToken); err != nil {
+			if err := a.terms.UnbindIdentity(info.RuntimeToken); err != nil {
 				a.log("保存 Codex 待确认状态失败: " + err.Error())
 			}
 			continue
@@ -153,9 +160,9 @@ func (a *App) codexStatusLocked(ctx context.Context, force bool) []agent.AgentIn
 			}
 		}
 		wasBound := a.terms.IsSession(info.RuntimeToken, info.SessionID)
-		if err := a.terms.BindCodexSession(info.RuntimeToken, info.SessionID); err != nil {
+		if err := a.terms.BindIdentity(info.RuntimeToken, info.SessionID, true); err != nil {
 			if !a.terms.IsSession(info.RuntimeToken, info.SessionID) {
-				_ = a.terms.UnbindCodexSession(info.RuntimeToken)
+				_ = a.terms.UnbindIdentity(info.RuntimeToken)
 			}
 			a.log("绑定 Codex 原生会话失败: " + err.Error())
 			continue
@@ -166,6 +173,15 @@ func (a *App) codexStatusLocked(ctx context.Context, force bool) []agent.AgentIn
 		}
 	}
 	return list
+}
+
+func isCodexSessionKey(key string) bool {
+	ref, err := provider.DecodeKey(key)
+	return err == nil && ref.Provider == provider.Codex
+}
+
+func isCodexRuntimeToken(token string) bool {
+	return strings.HasPrefix(token, "new-codex-") || isCodexSessionKey(token)
 }
 
 func (a *App) sealProviderRestoration() {

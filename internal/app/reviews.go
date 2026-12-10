@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
+	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
@@ -192,10 +193,22 @@ func (a *App) confirmClaudeReviewsLocked() {
 		for _, item := range list {
 			key, _ := provider.EncodeKey(item.Ref)
 			if key == rec.ChildID && strings.EqualFold(filepath.Clean(item.Dir), filepath.Clean(rec.Dir)) {
-				if err = a.terms.ConfirmClaudeSession(rec.RuntimeToken); err != nil {
+				if err = a.bindConfirmedClaudeReview(rec.RuntimeToken); err != nil {
 					a.log("保存 Claude 审核恢复引用失败: " + err.Error())
 				}
 			}
 		}
 	}
+}
+
+// Only the exact native-history/working-directory check above may call
+// this binding. A preallocated review token alone is not restore authority.
+func (a *App) bindConfirmedClaudeReview(token string) error {
+	if strings.Contains(token, ":") || strings.HasPrefix(token, "new-") {
+		return errors.New("invalid Claude review token")
+	}
+	if err := session.ValidateID(token); err != nil {
+		return err
+	}
+	return a.terms.BindIdentity(token, token, false)
 }

@@ -9,11 +9,13 @@ package app
 import (
 	"context"
 	"fmt"
-	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 	"github.com/gp-alex-chen/claude-session-manager/internal/updater"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -146,6 +148,36 @@ type codexUpdateReferencesSource interface {
 	CaptureUpdateReferences(context.Context) (map[string]string, func(bool), error)
 }
 
+// AG's observed runtime must match the exact restored key (or be temporary).
+// Its provider-specific fresh-history filter runs before this format check.
+func filterAntigravityExitBindings(refs map[string]string) map[string]string {
+	bindings := make(map[string]string, len(refs))
+	for token, key := range refs {
+		ref, err := provider.DecodeKey(key)
+		if err == nil && ref.Provider == provider.Antigravity &&
+			(strings.HasPrefix(token, "new-antigravity-") || token == key) {
+			bindings[token] = key
+		}
+	}
+	return bindings
+}
+
+// Exit capture uses the existing native-runtime token convention; unlike a
+// live binding it can deliberately suppress the saved key with an empty value.
+// This pure filter must not reenter Manager or reacquire provider locks.
+func filterCodexExitBindings(refs map[string]string) map[string]string {
+	bindings := make(map[string]string, len(refs))
+	for token, key := range refs {
+		if !strings.HasPrefix(token, "new-codex-") && !strings.HasPrefix(token, "codex:") {
+			continue
+		}
+		if key == "" || isCodexSessionKey(key) {
+			bindings[token] = key
+		}
+	}
+	return bindings
+}
+
 func (a *App) finishTerminals(refs map[string]string, generation uint64, updating bool) error {
 	if a.terms == nil {
 		return nil
@@ -160,13 +192,17 @@ func (a *App) finishTerminals(refs map[string]string, generation uint64, updatin
 	}
 	a.adoptions.mu.Lock()
 	defer a.adoptions.mu.Unlock()
-	pending := append(carry, a.pendingAdoptionIDsLocked()...)
-	forget := a.cancelledAdoptionTokensLocked()
+	options := terminal.CloseAllOptions{
+		Pending:       append(carry, a.pendingAdoptionIDsLocked()...),
+		Forget:        a.cancelledAdoptionTokensLocked(),
+		ExtraBindings: filterAntigravityExitBindings(refs),
+		SaveFirst:     updating,
+	}
 	if !updating {
-		return a.terms.CloseAllWithNativeReferences(pending, forget, refs)
+		return a.terms.CloseAllWithOptions(options)
 	}
 	ctx := a.runtimeContext()
-	return a.terms.SaveAndCloseForUpdate(pending, forget, refs, func() (map[string]string, func(bool)) {
+	options.CaptureExtra = func() (map[string]string, func(bool)) {
 		p, _ := a.providers.Lookup(provider.Codex)
 		source, ok := p.(codexUpdateReferencesSource)
 		if !ok {
@@ -176,6 +212,7 @@ func (a *App) finishTerminals(refs map[string]string, generation uint64, updatin
 		if err != nil {
 			a.log("更新前确认 Codex 原生会话失败: " + err.Error())
 		}
-		return bindings, finish
-	})
+		return filterCodexExitBindings(bindings), finish
+	}
+	return a.terms.CloseAllWithOptions(options)
 }

@@ -102,11 +102,11 @@ func TestFileInputNativeGuardDoesNotWaitForUpdateLifecycle(t *testing.T) {
 	lifecycleHeld := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- m.SaveAndCloseForUpdate(nil, nil, nil, func() (map[string]string, func(bool)) {
+		done <- m.CloseAllWithOptions(CloseAllOptions{SaveFirst: true, CaptureExtra: func() (map[string]string, func(bool)) {
 			close(lifecycleHeld)
 			nativeGate.Lock()
 			return map[string]string{}, func(bool) { nativeGate.Unlock() }
-		})
+		}})
 	}()
 	<-lifecycleHeld
 	// This is the provider before-send context: native gate already held,

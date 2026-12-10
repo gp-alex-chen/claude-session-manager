@@ -11,8 +11,6 @@ import (
 	"sync"
 
 	"github.com/UserExistsError/conpty"
-	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
-	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 )
 
 // Pty is the small process surface needed by Manager. Tests inject a fake;
@@ -115,7 +113,7 @@ type Callbacks struct {
 }
 
 type Manager struct {
-	lifecycleMu      sync.Mutex // Start/Kill/CloseAll/Adopt are serialized by this lock.
+	lifecycleMu      sync.Mutex // Start/Kill/CloseAll/identity binding are serialized by this lock.
 	mu               sync.Mutex // protects terms, dimensions, callbacks, and hooks.
 	terms            map[string]*ptyRef
 	persistIDByToken map[string]string
@@ -314,52 +312,9 @@ func (m *Manager) openIDsWithBindingsLocked(bindings map[string]string) []string
 	return ids
 }
 
-// Adopt associates a temporary runtime token with the real session ID that
-// Claude created. The runtime token remains the identity used by the PTY and
-// all terminal events; only persistence uses the adopted ID.
-func (m *Manager) Adopt(token, sessionID string) error {
-	token = strings.TrimSpace(token)
-	sessionID = strings.TrimSpace(sessionID)
-	if !strings.HasPrefix(token, "new-") {
-		return errors.New("only temporary sessions can be adopted")
-	}
-	if err := session.ValidateID(sessionID); err != nil {
-		return err
-	}
-	return m.bindIdentity(token, sessionID, false)
-}
-
-// BindCodexSession is fed only by the native TUI's correlated thread reply.
-// A TUI can change threads with /new or /resume without replacing its PTY.
-func (m *Manager) BindCodexSession(token, key string) error {
-	ref, err := provider.DecodeKey(key)
-	if err != nil || ref.Provider != provider.Codex {
-		return errors.New("invalid native Codex session key")
-	}
-	if !strings.HasPrefix(token, "new-codex-") {
-		runtimeRef, err := provider.DecodeKey(token)
-		if err != nil || runtimeRef.Provider != provider.Codex {
-			return errors.New("not a Codex runtime token")
-		}
-	}
-	return m.bindIdentity(token, key, true)
-}
-
-// Only the app's exact native-history check may confirm a preallocated Claude
-// review ID. An allocated UUID alone must not enter the restore manifest.
-func (m *Manager) ConfirmClaudeSession(token string) error {
-	if strings.Contains(token, ":") || strings.HasPrefix(token, "new-") {
-		return errors.New("invalid Claude review token")
-	}
-	if err := session.ValidateID(token); err != nil {
-		return err
-	}
-	return m.bindIdentity(token, token, false)
-}
-
-// An explicit empty binding suppresses even a restored codex:<old-id> token
-// while /new has selected a thread that is not saved by Codex yet.
-func (m *Manager) UnbindCodexSession(token string) error {
+// UnbindIdentity explicitly suppresses persistence, even if the runtime token
+// itself was a saved identity. Only the lifecycle owner interprets that token.
+func (m *Manager) UnbindIdentity(token string) error {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 	m.mu.Lock()
@@ -389,8 +344,14 @@ func (m *Manager) IsSession(token, key string) bool {
 	return id == key
 }
 
-func (m *Manager) bindIdentity(token, sessionID string, replace bool) error {
-
+// BindIdentity associates a live runtime with an opaque, caller-validated
+// canonical identity. It never changes the PTY or runtime event token.
+// replace permits switching an existing binding; an empty identity is
+// reserved for UnbindIdentity.
+func (m *Manager) BindIdentity(token, sessionID string, replace bool) error {
+	if token == "" || sessionID == "" {
+		return errors.New("runtime token and canonical identity are required")
+	}
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 
@@ -493,41 +454,35 @@ func (m *Manager) Kill(token string) {
 }
 
 func (m *Manager) CloseAll() {
-	m.CloseAllWithPendingAndForget(nil, nil)
+	_ = m.CloseAllWithOptions(CloseAllOptions{})
 }
 
-// CloseAllWithPending closes all PTYs and persists the union of currently
-// running sessions and adoption requests that are already in flight.
-func (m *Manager) CloseAllWithPending(pending []string) {
-	m.CloseAllWithPendingAndForget(pending, nil)
+// CloseAllOptions describes the final restore snapshot. The application
+// validates identities before supplying them. ExtraBindings override live
+// bindings only for the snapshot; an empty value suppresses persistence.
+type CloseAllOptions struct {
+	Pending       []string          // independent restore intentions
+	Forget        []string          // cancelled temporary tokens (remove binding)
+	ExtraBindings map[string]string // token -> opaque identity
+	SaveFirst     bool
+	// CaptureExtra requires SaveFirst. It runs under lifecycleMu, outside
+	// mu; it must not reenter Manager. Captured bindings override static
+	// extras. finish receives the save outcome exactly once, before PTY
+	// cleanup, and releases the caller's identity lock.
+	CaptureExtra func() (map[string]string, func(bool))
 }
 
-// CloseAllWithPendingAndForget is the coordinated shutdown primitive. It
-// removes user-cancelled adoption identities and captures the final snapshot
-// under the same lifecycle lock, so an in-flight Adopt cannot recreate an ID
-// between those two operations.
-func (m *Manager) CloseAllWithPendingAndForget(pending, forget []string) {
-	m.CloseAllWithNativeReferences(pending, forget, nil)
-}
-
-// Native references are applied only to this atomic exit snapshot, and only
-// when their original terminal is still alive. They never recreate a PTY.
-func (m *Manager) CloseAllWithNativeReferences(pending, forget []string, refs map[string]string) error {
-	return m.closeAllWithNativeReferences(pending, forget, refs, false, nil)
-}
-
-// SaveAndCloseForUpdate commits the entire restore list before closing a PTY.
-// captureCodex runs under lifecycleMu, must not call back into the manager,
-// and returns a function to release its identity lock before any PTY closes.
-func (m *Manager) SaveAndCloseForUpdate(pending, forget []string, refs map[string]string, captureCodex func() (map[string]string, func(bool))) error {
-	return m.closeAllWithNativeReferences(pending, forget, refs, true, captureCodex)
-}
-
-func (m *Manager) closeAllWithNativeReferences(pending, forget []string, refs map[string]string, saveFirst bool, captureCodex func() (map[string]string, func(bool))) error {
+// CloseAllWithOptions atomically merges restore identities, closes all PTYs
+// and persists the snapshot. SaveFirst keeps live terminals and bindings
+// intact when the final save fails.
+func (m *Manager) CloseAllWithOptions(options CloseAllOptions) error {
+	if options.CaptureExtra != nil && !options.SaveFirst {
+		return errors.New("exit identity capture requires save before close")
+	}
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 	hasPending := false
-	for _, id := range pending {
+	for _, id := range options.Pending {
 		if id != "" {
 			hasPending = true
 			break
@@ -535,20 +490,20 @@ func (m *Manager) closeAllWithNativeReferences(pending, forget []string, refs ma
 	}
 	m.mu.Lock()
 	terms := m.terms
-	hasSnapshotWork := len(terms) > 0 || (!m.exitSnapshot && (hasPending || len(forget) > 0))
+	hasSnapshotWork := len(terms) > 0 || (!m.exitSnapshot && (hasPending || len(options.Forget) > 0))
 	m.mu.Unlock()
 	if !hasSnapshotWork {
 		return m.retryPersistenceLocked()
 	}
-	var codexRefs map[string]string
+	var captured map[string]string
 	var finishCapture func(bool)
-	if captureCodex != nil {
-		codexRefs, finishCapture = captureCodex()
+	if options.CaptureExtra != nil {
+		captured, finishCapture = options.CaptureExtra()
 	}
 	m.mu.Lock()
-	ids := m.exitIDsLocked(pending, forget, refs, codexRefs)
+	ids := m.exitIDsLocked(options.Pending, options.Forget, options.ExtraBindings, captured)
 	m.mu.Unlock()
-	if saveFirst {
+	if options.SaveFirst {
 		err := m.saveBeforeClose(ids)
 		if finishCapture != nil {
 			finishCapture(err == nil)
@@ -567,7 +522,7 @@ func (m *Manager) closeAllWithNativeReferences(pending, forget []string, refs ma
 			r.Close()
 		}
 	}
-	if saveFirst {
+	if options.SaveFirst {
 		return nil
 	}
 	if err := m.persistAndReport(ids); err == nil {
@@ -576,23 +531,13 @@ func (m *Manager) closeAllWithNativeReferences(pending, forget []string, refs ma
 	return m.retryPersistenceLocked()
 }
 
-func (m *Manager) exitIDsLocked(pending, forget []string, agyRefs, codexRefs map[string]string) []string {
+func (m *Manager) exitIDsLocked(pending, forget []string, extra, captured map[string]string) []string {
 	bindings := maps.Clone(m.persistIDByToken)
-	for token, key := range agyRefs {
-		ref, err := provider.DecodeKey(key)
-		if err == nil && ref.Provider == provider.Antigravity && (strings.HasPrefix(token, "new-antigravity-") || token == key) {
-			bindings[token] = key
-		}
+	if bindings == nil {
+		bindings = make(map[string]string)
 	}
-	for token, key := range codexRefs {
-		if !strings.HasPrefix(token, "new-codex-") && !strings.HasPrefix(token, "codex:") {
-			continue
-		}
-		ref, err := provider.DecodeKey(key)
-		if key == "" || (err == nil && ref.Provider == provider.Codex) {
-			bindings[token] = key
-		}
-	}
+	maps.Copy(bindings, extra)
+	maps.Copy(bindings, captured)
 	for _, token := range forget {
 		delete(bindings, token)
 	}

@@ -313,7 +313,7 @@ func TestAdoptedTemporarySessionPersistsRealIDWithoutChangingRuntimeToken(t *tes
 	}
 	persisted = nil
 
-	if err := m.Adopt("new-1", "real-1"); err != nil {
+	if err := m.BindIdentity("new-1", "real-1", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := m.OpenIDs(); !reflect.DeepEqual(got, []string{"real-1"}) {
@@ -342,23 +342,23 @@ func TestCodexSwitchSuppressesOldIdentityUntilNewThreadIsSaved(t *testing.T) {
 			if err := m.Start(token, "codex", "."); err != nil {
 				t.Fatal(err)
 			}
-			if err := m.BindCodexSession(token, oldKey); err != nil {
+			if err := m.BindIdentity(token, oldKey, true); err != nil {
 				t.Fatal(err)
 			}
-			if err := m.UnbindCodexSession(token); err != nil {
+			if err := m.UnbindIdentity(token); err != nil {
 				t.Fatal(err)
 			}
 			if len(saved) != 0 || len(m.OpenIDs()) != 0 {
 				t.Fatal("old thread leaked into restore snapshot", saved, m.OpenIDs())
 			}
-			if err := m.BindCodexSession(token, newKey); err != nil {
+			if err := m.BindIdentity(token, newKey, true); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(saved, []string{newKey}) || !m.IsSession(token, newKey) {
 				t.Fatal("wrong switched identity", saved)
 			}
 			m.Kill(token)
-			if err := m.BindCodexSession(token, oldKey); err == nil || len(m.OpenIDs()) != 0 {
+			if err := m.BindIdentity(token, oldKey, true); err == nil || len(m.OpenIDs()) != 0 {
 				t.Fatal("late identity resurrected closed terminal")
 			}
 		})
@@ -383,7 +383,7 @@ func TestAdoptionPersistenceErrorIsReturnedAndRetriedIdempotently(t *testing.T) 
 		t.Fatal(err)
 	}
 	shouldFail.Store(true)
-	if err := m.Adopt("new-retry", "real-retry"); !errors.Is(err, sentinel) {
+	if err := m.BindIdentity("new-retry", "real-retry", false); !errors.Is(err, sentinel) {
 		t.Fatalf("first adoption error = %v, want %v", err, sentinel)
 	}
 	if got := m.OpenIDs(); !reflect.DeepEqual(got, []string{"real-retry"}) {
@@ -391,7 +391,7 @@ func TestAdoptionPersistenceErrorIsReturnedAndRetriedIdempotently(t *testing.T) 
 	}
 
 	shouldFail.Store(false)
-	if err := m.Adopt("new-retry", "real-retry"); err != nil {
+	if err := m.BindIdentity("new-retry", "real-retry", false); err != nil {
 		t.Fatalf("idempotent adoption retry failed: %v", err)
 	}
 	if got := persistCalls.Load(); got != 3 {
@@ -414,7 +414,7 @@ func TestAdoptedTemporarySessionKeepsIdentityAcrossReplacement(t *testing.T) {
 	if err := m.Start("new-replacement", "cmd", "."); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Adopt("new-replacement", "real-replacement"); err != nil {
+	if err := m.BindIdentity("new-replacement", "real-replacement", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Start("new-replacement", "cmd", "."); err != nil {
@@ -522,7 +522,7 @@ func TestCloseAllWithPendingAndForgetExcludesCancelledAdoption(t *testing.T) {
 	m.terms["new-cancelled"] = &ptyRef{pty: &fakePty{}}
 	m.persistIDByToken["new-cancelled"] = "real-cancelled"
 
-	m.CloseAllWithPendingAndForget(nil, []string{"new-cancelled"})
+	m.CloseAllWithOptions(CloseAllOptions{Forget: []string{"new-cancelled"}})
 	if len(persisted) != 1 || len(persisted[0]) != 0 {
 		t.Fatalf("cancelled adoption snapshot = %v, want empty", persisted)
 	}
@@ -537,7 +537,7 @@ func TestCancelledAdoptionOverridesStaleFailedSnapshotWhenAlreadyClosed(t *testi
 	m.persistDirty = true
 	m.persistRetryIDs = []string{"stale-real"}
 
-	m.CloseAllWithPendingAndForget(nil, []string{"new-cancelled"})
+	m.CloseAllWithOptions(CloseAllOptions{Forget: []string{"new-cancelled"}})
 	if len(persisted) != 1 || len(persisted[0]) != 0 {
 		t.Fatalf("cancelled stale snapshot = %v, want empty", persisted)
 	}
@@ -581,15 +581,15 @@ func TestCloseAllNativeReferencesOnlyPersistSurvivingOriginalTerminals(t *testin
 	m.persistIDByToken["new-antigravity-live"] = ""
 	m.persistIDByToken["new-antigravity-killed"] = ""
 	m.Kill("new-antigravity-killed")
-	m.CloseAllWithNativeReferences(nil, nil, map[string]string{
+	m.CloseAllWithOptions(CloseAllOptions{ExtraBindings: map[string]string{
 		"new-antigravity-live": key, "new-antigravity-exited": key, "new-antigravity-killed": key,
 		"new-antigravity-never-started": key,
-	})
+	}})
 	if !reflect.DeepEqual(snapshots[len(snapshots)-1], []string{key}) {
 		t.Fatal("closed or missing terminal revived", snapshots)
 	}
 	count := len(snapshots)
-	m.CloseAllWithNativeReferences(nil, nil, nil)
+	m.CloseAllWithOptions(CloseAllOptions{})
 	if len(snapshots) != count {
 		t.Fatal("repeated shutdown overwrote the restore snapshot", snapshots)
 	}

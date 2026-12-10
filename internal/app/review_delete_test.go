@@ -167,7 +167,7 @@ func TestReviewNativeDeleteDoesNotKillReviewRuntimeAfterNativeNew(t *testing.T) 
 	}
 	defer a.terms.CloseAll()
 	another := "codex:01900000-0000-7000-8000-000000000002"
-	if err := a.terms.BindCodexSession(rec.RuntimeToken, another); err != nil {
+	if err := a.terms.BindIdentity(rec.RuntimeToken, another, true); err != nil {
 		t.Fatal(err)
 	}
 	if result, err := a.DeleteNativeReview(rec.ID); err != nil || result.Stage != "close_retry" || p.calls != 0 || !a.terms.IsRunning(rec.RuntimeToken) {

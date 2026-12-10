@@ -137,6 +137,9 @@ func (a *App) AdoptSession(runtimeToken, sessionID string) error {
 	if err := session.ValidateID(sessionID); err != nil {
 		return err
 	}
+	if !strings.HasPrefix(runtimeToken, "new-") {
+		return errors.New("only temporary sessions can be adopted")
+	}
 	if a.terms == nil {
 		return errors.New("terminal manager is unavailable")
 	}
@@ -145,7 +148,7 @@ func (a *App) AdoptSession(runtimeToken, sessionID string) error {
 		return err
 	}
 	defer a.unregisterPendingAdoption(runtimeToken, sessionID)
-	if err := a.terms.Adopt(runtimeToken, sessionID); err != nil {
+	if err := a.terms.BindIdentity(runtimeToken, sessionID, false); err != nil {
 		return err
 	}
 	if pending.cancelled.Load() {

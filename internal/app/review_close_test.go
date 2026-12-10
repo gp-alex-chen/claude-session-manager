@@ -33,7 +33,7 @@ func TestReviewAutoCloseBusyClaimCanRetryWithoutManualClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.terms.CloseAll()
-	if err := a.terms.BindCodexSession(rec.RuntimeToken, rec.ChildID); err != nil {
+	if err := a.terms.BindIdentity(rec.RuntimeToken, rec.ChildID, true); err != nil {
 		t.Fatal(err)
 	}
 	result, err := a.DeleteNativeReview(rec.ID)

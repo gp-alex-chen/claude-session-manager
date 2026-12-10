@@ -98,17 +98,24 @@ v1.7.0 支持交付说明、文件引用和审核报告快照。新审核将报�
 ```
 main.go                         Wails composition root：embed、启动、绑定
 internal/app/                   Wails App 绑定与业务编排
-internal/terminal/              ConPTY 生命周期、输入输出、token 管理
+internal/terminal/              ConPTY 生命周期、输入输出、通用身份与退出快照
 internal/state/                 favorites/open-sessions/settings 原子状态存储
 internal/session/               ~/.claude/projects 会话解析
 internal/agent/                 claude agents watcher 与调试日志
-internal/provider/              agent 注册、统一身份与 Claude/Codex 适配器
+internal/provider/              agent 注册、统一身份、公共契约及缓存
+internal/provider/rpc/          共享流式 JSON-RPC 传输
+internal/provider/claude/       Claude 适配与 SDK helper
+internal/provider/antigravity/  Antigravity ACP、状态、恢复与文件投递
+internal/provider/codex/        Codex 原生 RPC、relay、共享服务与引用
+internal/winproc/               Windows 隐藏进程与 Job Object
+internal/reviewfs/              审核材料安全目录及文件句柄
 internal/notify/                Windows 提示音
 internal/updater/               GitHub 更新检查、下载、自替换
 frontend/src/app/                应用 bootstrap 与统一生命周期
 frontend/src/terminal/           终端 controller
 frontend/src/agents/             agent 状态 controller
-frontend/src/sessions/           会话 controller、配对 helper、列表 view
+frontend/src/sessions/           会话门面、项目/归档/身份/历史/恢复模块
+frontend/src/ui/                 公共弹窗与投递历史呈现
 frontend/src/settings/           设置 controller
 frontend/src/updates/            更新 controller
 frontend/src/state/              前端共享 state

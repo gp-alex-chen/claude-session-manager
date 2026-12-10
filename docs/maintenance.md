@@ -37,7 +37,7 @@ main.go
 - `internal/provider/antigravity`：AG 适配、ACP 共享 metadata 服务、历史和 startup proof、审核、恢复授权、状态快照及文件投递进程/回执校验；`main.go` 直接使用 `HelperFlag` / `WriteSnapshot`，在 GUI 启动前处理内部状态回调。
 - `internal/provider/claude`：Claude 适配、原生重命名/删除/最近回复、审核模型及账户额度；两个 SDK bundle 随实现包内嵌，构建脚本与合成测试路径同步，仍分别生成。
 - `internal/provider/rpc`：独立的 stdio/流式 JSON-RPC 原语，`ProcessConn` 共用唯一 Close/Abort 与 Wait；`Session` 保留普通通知流与 metadata 丢通知模式，调用者串行请求并拥有 transport 生命周期，Codex/ACP 各自保留握手及协议设置。
-- `internal/terminal`：ConPTY 启停、读写、resize、close、token 和命令外的进程边界；不依赖 Wails runtime，通过 callbacks 发事件。
+- `internal/terminal`：ConPTY 启停、读写、resize、close、opaque token/绑定与原子退出快照；只依赖标准库和 ConPTY，不反向依赖 provider/session 或 Wails。App 校验各 Agent 的 runtime 与 canonical key，再调用通用 `BindIdentity`/`UnbindIdentity`。`CloseAllOptions` 依次合并 live、静态 ExtraBindings、SaveFirst 捕获绑定，移除已取消临时绑定；仅枚举活跃 PTY，然后与独立 Pending 合并。空绑定明确抑制恢复，保留通用 new- 临时 token 约定。CaptureExtra 仅用于 SaveFirst，保存结果的 finish 在 PTY 清理前恰好执行一次；失败保留活跃绑定和既有重试状态。
 - `internal/state`：管理固定 LocalAppData 目录中的 `favorites.json`、`open-sessions.json`、`settings.json`、`projects.json` 和 `preferences.json`。所有读写共用进程内互斥锁；`state/document.go` 统一收藏、项目、偏好、通知、审核、文件任务和 Codex 能力缓存的跨进程文档锁、锁内 fresh load/变更/原子替换事务，并保留既有独立 dispatch lease。缺目录先创建，释放锁错误不覆盖原业务错误；标记未变更的事务不写盘。打开清单与 Shell 仍保留原快照写入语义。
 - `internal/agent`：可启动/取消的 Watcher。后端通常约 1~2 秒拉取 `claude agents --json` 并推送 `agents:update`；前端每 30 秒调用 GetAgents 作为 watcher 缓存兜底，不是每 10 秒直接轮询。
 - `internal/session`：扫描和解析 `~/.claude/projects/**/*.jsonl`。
@@ -129,7 +129,7 @@ update state/progress -> update controller -> settings menu
 
 新建 Codex 使用 `new-codex-*` runtime token，不进入 Claude 目录配对或公开 AdoptSession。观察器关联 `thread/start` / `thread/resume` 的请求与成功响应，取得权威主线程 ID；请求 ID 保留 string/integer 区别，resume 校验预期线程，递增序号拒绝乱序旧响应，子线程和 ephemeral 标题辅助线程不覆盖主线程。ID 分配与原生可恢复分开判断：`RestorableSource` 批量通过官方历史确认保存，成功 resume 也可直接确认。已确认 ID 不反复查历史；首次 turn 的开始/完成使负缓存失效，关闭前以 3 秒上限强制刷新未确认身份。历史查询显式包含 cli/vscode/appServer，并用空 modelProviders 数组包含自定义模型来源。
 
-App 在启动完成、状态更新和关闭前调用 Manager 的原生身份绑定；只有原生保存确认与本地快照保存均成功才发送 `restorable=true`。Manager 保留 PTY token，恢复清单写 canonical `codex:<UUID>`。`/new` 切到未保存线程时，以空绑定显式禁止旧 token 回退进入恢复清单；新的历史确认后再绑定。前端同步正式行和标题，历史尚未返回时使用正式 fallback 行，失败/未保存时保留等待行；状态使用 canonical 行身份，Token 仍按 runtime token 查询。恢复 token 被原生切换后，旧历史的显示、打开、关闭和重命名都检查终端归属，避免作用到新会话。
+App 在启动完成、状态更新和关闭前校验 Codex runtime/目标 key，再调用 Manager 的通用身份绑定；误标的其他 Agent runtime 不可被绑定或取消绑定，只有原生保存确认与本地快照保存均成功才发送 `restorable=true`。Manager 保留 PTY token，恢复清单写 canonical `codex:<UUID>`。`/new` 切到未保存线程时，以空绑定显式禁止旧 token 回退进入恢复清单；新的历史确认后再绑定。前端同步正式行和标题，历史尚未返回时使用正式 fallback 行，失败/未保存时保留等待行；状态使用 canonical 行身份，Token 仍按 runtime token 查询。恢复 token 被原生切换后，旧历史的显示、打开、关闭和重命名都检查终端归属，避免作用到新会话。
 
 Claude watcher 与 Codex observer 只向容量为 1 的合并队列发信号，更新循环取得 App launch 锁后重新检查生命周期再推送，避免 watcher.Stop 的锁等待环。Shutdown 在 launch 锁下通过 `RestorationSealer` 固定最后的权威身份快照，然后确认保存、持久化并关闭 PTY；此边界后的协议事件不再改变恢复身份。原生重命名仍使用 `RenameProvider`：Claude 调用内嵌 SDK 的离线 `renameSession`，Codex 调用 `thread/name/set`，成功后刷新缓存。原生名称不被本地 alias 覆盖，普通归档仍保留 hidden 语义；审核原生删除使用独立流程。依赖、打包和独立集成测试见 [原生重命名](native-rename.md)。
 
@@ -147,7 +147,7 @@ Codex 的一次性元数据请求统一经 `CodexRPC.withSession` 建立连接�
 
 Codex 历史读端有 10 秒缓存，失败时保留最后成功快照并记录诊断。单次完整分页有 15 秒时限、重复 cursor 防护和有界 JSON 消息。共享 app-server 每代复用一条独立的目录监听连接，连接建立和重连后校准目录，会话变化使缓存失效。在途读取按请求时的缓存代次保存，后续读取能看到期间到达的失效信号。另一个 app-server 写入的变化由回焦或定时对账读取。只启动/关闭本应用自己的原生 app-server，不调用全局 daemon stop，不解析 Codex 私有 SQLite/JSONL。App 生命周期 context 在重启初始化/Shutdown 时取消，停止在途读请求。缺失 CLI、异常响应和启动失败不创建新终端记录。
 
-`ptyRef.Close` 是幂等的；Write 和 Resize 在底层调用期间与 Close 互斥，唯一读协程允许 Close 并发中断阻塞 Read。Manager 用独立 lifecycle mutex 串行 Start/Kill/CloseAll，map/dimension/callback 由自身锁保护。
+`ptyRef.Close` 是幂等的；Write 和 Resize 在底层调用期间与 Close 互斥，唯一读协程允许 Close 并发中断阻塞 Read。Manager 用独立 lifecycle mutex 串行 Start/Kill/CloseAll 与通用身份绑定，map/dimension/callback 由自身锁保护。App 保留 AG/Codex 退出引用各自的合法性谓词；更新 capture 在 Manager.lifecycleMu 内、mu 外进行，不重入 Manager。
 
 Start 采用“新 PTY 成功后再替换旧 PTY”；同 token 并发启动不会泄漏。旧 reader 退出时必须做 identity check，不能删除替换后的新实例或误发旧 Exit。`OpenIDs` 排序并过滤 `new-*`、nil 和 closed 实例。
 
