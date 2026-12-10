@@ -289,6 +289,11 @@ export function createUsageController(deps) {
     if (!event || typeof event !== 'object' || Array.isArray(event) || event.provider !== identity.provider) return false;
     if (event.runtimeToken != null && typeof event.runtimeToken !== 'string'
       || event.sessionId != null && typeof event.sessionId !== 'string') return false;
+    if (!event.runtimeToken && !event.sessionId) {
+      // A Claude project-log change can invalidate both session and project
+      // usage without identifying one particular running session.
+      return state.agentProviders?.get(identity.provider)?.hasProjectUsage ?? (identity.provider === 'claude');
+    }
     if (event.runtimeToken) {
       if (event.runtimeToken !== identity.token) return false;
       return !event.sessionId || !identity.canonicalID || event.sessionId === identity.canonicalID;

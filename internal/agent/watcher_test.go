@@ -156,3 +156,23 @@ func TestGetCachesSuccessfulEmptyResult(t *testing.T) {
 		t.Fatalf("snapshot=%v, want empty", got)
 	}
 }
+
+func TestWatcherSignatureTracksWaitingNameAndBackgroundTasks(t *testing.T) {
+	row := AgentInfo{SessionID: "fixture", State: "blocked", Status: "waiting", Kind: "interactive"}
+	var pushed []AgentInfo
+	w := NewWatcherWithFetcher(func(context.Context) ([]AgentInfo, string) { return []AgentInfo{row}, "fixture" }, func(list []AgentInfo) {
+		pushed = append(pushed, list[0])
+	})
+	fail := 0
+	w.pollOnce(context.Background(), &fail)
+	row.WaitingFor = "approval"
+	w.pollOnce(context.Background(), &fail)
+	row.Name = "renamed | ; fixture"
+	w.pollOnce(context.Background(), &fail)
+	row.BackgroundTasks = 2
+	w.pollOnce(context.Background(), &fail)
+	w.pollOnce(context.Background(), &fail)
+	if len(pushed) != 4 || pushed[1].WaitingFor != "approval" || pushed[2].Name != row.Name || pushed[3].BackgroundTasks != 2 {
+		t.Fatalf("status field changes were missed or repeated: %+v", pushed)
+	}
+}

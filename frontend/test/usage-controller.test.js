@@ -594,3 +594,16 @@ test('an already-hidden pushed usage update invalidates a fresh cache without qu
   assert.equal(f.state.usageByToken.get('new-codex-one').summary.session_total.input_tokens, 9);
   f.controller.stop();
 });
+
+test('Claude project directory events refresh only visible Claude usage and keep fallback polling', async () => {
+  const f = makeFixture([{session_total: {input_tokens: 3}}], {getVisibleAssignments: () => ['claude-one', 'new-codex-one']});
+  realTerminal(f.state, 'claude-one', 'dir-claude');
+  codexTerminal(f.state, 'new-codex-one', 'codex:one');
+  f.controller.start();
+  await f.controller.observeUsageChanged([{provider: 'claude'}]);
+  assert.deepEqual(f.calls, [{sessionID: 'claude-one', projectDir: 'dir-claude'}]);
+  assert.equal(f.state.usageByToken.get('claude-one').summary.session_total.input_tokens, 3);
+  f.intervals[0].callback();await settle();
+  assert.deepEqual(f.calls.slice(1), [{sessionID: 'claude-one', projectDir: 'dir-claude'}]);
+  f.controller.stop();
+});

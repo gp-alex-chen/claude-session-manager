@@ -53,6 +53,10 @@ func NewCatalog(root string) *Catalog {
 	}
 }
 
+// Root is the immutable projects directory used by this catalog. Directory
+// observers use the same root, including isolated catalogs in tests.
+func (c *Catalog) Root() string { return c.root }
+
 // Invalidate discards the short snapshot TTL after a native metadata mutation.
 func (c *Catalog) Invalidate() {
 	c.scanMu.Lock()

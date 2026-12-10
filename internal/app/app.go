@@ -208,6 +208,7 @@ func (a *App) startup(ctx context.Context) {
 	a.lifecycle.mu.Unlock()
 	a.notificationMu.Unlock()
 	if current {
+		a.startClaudeProjectsWatch(ctx, dispatcher)
 		a.initializeReviewIdentities(identityState)
 		go a.runIdentityReconciler(ctx, identityState)
 		a.identities.signal()

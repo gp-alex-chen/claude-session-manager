@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -92,7 +93,11 @@ func FetchFull(parent context.Context) ([]AgentInfo, string) {
 func Signature(list []AgentInfo) string {
 	parts := make([]string, 0, len(list))
 	for _, a := range list {
-		parts = append(parts, a.SessionID+"|"+a.State+"|"+a.Status+"|"+a.Kind)
+		parts = append(parts, strings.Join([]string{
+			strconv.Quote(a.SessionID), strconv.Quote(a.State), strconv.Quote(a.Status),
+			strconv.Quote(a.Kind), strconv.Quote(a.WaitingFor), strconv.Quote(a.Name),
+			strconv.Itoa(a.BackgroundTasks),
+		}, "|"))
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ";")
