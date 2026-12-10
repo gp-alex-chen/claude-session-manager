@@ -8,12 +8,13 @@ import (
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
 
 type reviewDeleteFixture struct {
-	provider.ClaudeAdapter
+	claudeprovider.Adapter
 	exists     bool
 	calls      int
 	dir        string

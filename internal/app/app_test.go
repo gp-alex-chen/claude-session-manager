@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
@@ -37,7 +38,7 @@ func TestSessionMutationsTrimAndUseTransactions(t *testing.T) {
 	a, store, _, _ := testApp(t)
 	id := "01900000-0000-7000-8000-000000000001"
 	p, _ := a.providers.Lookup(provider.Claude)
-	claude := p.(*provider.ClaudeAdapter)
+	claude := p.(*claudeprovider.Adapter)
 	claude.History = func() ([]*session.Session, error) { return []*session.Session{{ID: id, Dir: "fixture"}}, nil }
 	called := 0
 	claude.RenameNative = func(_ context.Context, gotID, name, dir string) error {

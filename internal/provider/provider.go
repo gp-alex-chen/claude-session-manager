@@ -63,6 +63,10 @@ func DecodeKey(key string) (SessionRef, error) {
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// ValidUUID reports whether id is a complete canonical-shape session UUID.
+func ValidUUID(id string) bool { return uuidPattern.MatchString(id) }
+
 var providerPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 func validateRef(ref SessionRef) error {

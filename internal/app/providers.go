@@ -3,17 +3,19 @@ package app
 import (
 	"context"
 	"errors"
-	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
-	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
-	"github.com/gp-alex-chen/claude-session-manager/internal/session"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"path/filepath"
 	"strings"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
+	"github.com/gp-alex-chen/claude-session-manager/internal/session"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 	r := provider.NewRegistry()
-	_ = r.Register(&provider.ClaudeAdapter{History: a.sessionSnapshotDetailed, GetStatus: a.claudeAgents, GetUsage: a.claudeUsage,
+	_ = r.Register(&claudeprovider.Adapter{History: a.sessionSnapshotDetailed, GetStatus: a.claudeAgents, GetUsage: a.claudeUsage,
 		FreshHistory: func() ([]*session.Session, error) {
 			if a.sessionCatalog != nil {
 				a.sessionCatalog.Invalidate()
@@ -21,16 +23,16 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 			return a.sessionSnapshotDetailed()
 		},
 		DeleteNative: func(ctx context.Context, id, dir string) error {
-			return provider.DeleteClaude(ctx, a.lookPath, id, dir)
+			return claudeprovider.Delete(ctx, a.lookPath, id, dir)
 		},
 		ReadText: func(ctx context.Context, id, dir string) (provider.ReviewText, error) {
-			return provider.ReadClaudeReviewText(ctx, a.lookPath, id, dir)
+			return claudeprovider.ReadReviewText(ctx, a.lookPath, id, dir)
 		},
 		GetQuota: func(ctx context.Context) (provider.QuotaSnapshot, error) {
-			return provider.ReadClaudeQuota(ctx, a.lookPath)
+			return claudeprovider.ReadQuota(ctx, a.lookPath)
 		},
 		RenameNative: func(ctx context.Context, id, name, dir string) error {
-			err := provider.RenameClaude(ctx, a.lookPath, id, name, dir)
+			err := claudeprovider.Rename(ctx, a.lookPath, id, name, dir)
 			if err == nil && a.sessionCatalog != nil {
 				a.sessionCatalog.Invalidate()
 			}

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 const options = {
   entryPoints: ['src/native/claude-quota.js'], bundle: true,
   platform: 'node', format: 'cjs', target: 'node18', minify: true,
-  outfile: '../internal/provider/claude_quota_helper.cjs',
+  outfile: '../internal/provider/claude/claude_quota_helper.cjs',
   define: { 'import.meta.url': '__helperModuleURL' },
   banner: { js: '// Generated from Claude Agent SDK 0.3.293. See docs/maintenance.md.\nconst __helperModuleURL = require("url").pathToFileURL(require("path").resolve("claude-quota-helper.cjs")).href;' },
 };

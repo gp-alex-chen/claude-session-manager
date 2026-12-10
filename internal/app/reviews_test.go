@@ -3,16 +3,17 @@ package app
 import (
 	"context"
 	"errors"
-	"github.com/gp-alex-chen/claude-session-manager/internal/session"
-	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
+	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
+	"golang.org/x/sys/windows"
 )
 
 func TestReviewLaunchPersistsSnapshotAndRestoresWithoutResending(t *testing.T) {
@@ -39,7 +40,7 @@ func TestReviewLaunchPersistsSnapshotAndRestoresWithoutResending(t *testing.T) {
 		t.Fatal("preallocated ID persisted before native history")
 	}
 	p, _ := a.providers.Lookup(provider.Claude)
-	p.(*provider.ClaudeAdapter).History = func() ([]*session.Session, error) { return []*session.Session{{ID: rec.ChildID, Dir: root}}, nil }
+	p.(*claudeprovider.Adapter).History = func() ([]*session.Session, error) { return []*session.Session{{ID: rec.ChildID, Dir: root}}, nil }
 	if launch.Executable != `C:\fixture\claude.exe` || !strings.Contains(launch.Args[len(launch.Args)-1], req.Requirement) {
 		t.Fatal(launch)
 	}

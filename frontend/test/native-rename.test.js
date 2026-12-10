@@ -23,7 +23,7 @@ test('bundled official SDK rename only appends the title and survives a fresh pr
     ];
     const before = records.map(record => JSON.stringify(record) + '\n').join('');
     writeFileSync(file, before);
-    const helper = readFileSync(resolve('../internal/provider/claude_rename_helper.cjs'));
+    const helper = readFileSync(resolve('../internal/provider/claude/claude_rename_helper.cjs'));
     for (const title of ['中文 "引号" \\ 路径 & $(不会执行)', 'Second native title']) {
       const result = spawnSync(process.execPath, ['-', JSON.stringify({ sessionId, title, dir })], {
         input: helper, cwd: root, encoding: 'utf8', timeout: 15000,

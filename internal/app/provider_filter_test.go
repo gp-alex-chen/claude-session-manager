@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 )
 
@@ -32,7 +33,7 @@ func TestFilteredHistorySkipsUnselectedAdaptersAndFiltersArchive(t *testing.T) {
 	}
 	claudeCalls := 0
 	p, _ := a.providers.Lookup(provider.Claude)
-	p.(*provider.ClaudeAdapter).History = func() ([]*session.Session, error) {
+	p.(*claudeprovider.Adapter).History = func() ([]*session.Session, error) {
 		claudeCalls++
 		return []*session.Session{{ID: id, Dir: "fixture", Name: "Claude"}}, nil
 	}
@@ -74,7 +75,7 @@ func TestRefreshHistoryBypassesOnlyTheRequestedCache(t *testing.T) {
 	}
 	claude, _ := a.providers.Lookup(provider.Claude)
 	claudeReads := 0
-	claude.(*provider.ClaudeAdapter).FreshHistory = func() ([]*session.Session, error) {
+	claude.(*claudeprovider.Adapter).FreshHistory = func() ([]*session.Session, error) {
 		claudeReads++
 		return nil, nil
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/notify"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
@@ -29,7 +30,7 @@ func TestNotificationShutdownPersistStartupRestoreAndGetterDoesNotDeliver(t *tes
 		t.Fatal(err)
 	}
 	claude, _ := a.providers.Lookup(provider.Claude)
-	claude.(*provider.ClaudeAdapter).GetStatus = func(context.Context) []agent.AgentInfo {
+	claude.(*claudeprovider.Adapter).GetStatus = func(context.Context) []agent.AgentInfo {
 		return []agent.AgentInfo{{SessionID: "01900000-0000-7000-8000-000000000001", State: "blocked", Status: "waiting", WaitingFor: "approval"}}
 	}
 	_ = a.GetAgents()

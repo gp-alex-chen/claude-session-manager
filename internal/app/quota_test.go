@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"errors"
-	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
-	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"sync"
 	"testing"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
+	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
 func TestAccountQuotaBindingValidatesCachesAndStopsAfterShutdown(t *testing.T) {
@@ -37,7 +39,7 @@ func TestAccountQuotaBindingValidatesCachesAndStopsAfterShutdown(t *testing.T) {
 func TestShutdownCancelsInFlightAccountQuota(t *testing.T) {
 	a := NewAppWithStore(state.NewStore(t.TempDir()))
 	a.providers = provider.NewRegistry()
-	a.providers.Register(&provider.ClaudeAdapter{})
+	a.providers.Register(&claudeprovider.Adapter{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	a.lifecycle.ctx = ctx

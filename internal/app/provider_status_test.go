@@ -7,10 +7,11 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 )
 
 type countedStatusProvider struct {
-	provider.ClaudeAdapter
+	claudeprovider.Adapter
 	id    provider.ID
 	reads int
 	err   error

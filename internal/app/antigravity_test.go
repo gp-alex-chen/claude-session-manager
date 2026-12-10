@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
@@ -396,7 +397,7 @@ func TestAntigravityShutdownDoesNotWaitForHistoryAndRejectsLatePreparation(t *te
 }
 
 type cleanupBlockedAntigravity struct {
-	provider.ClaudeAdapter
+	claudeprovider.Adapter
 	bin                                        string
 	entered, release, cleaning, releaseCleanup chan struct{}
 	reads                                      atomic.Int32

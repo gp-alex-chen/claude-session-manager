@@ -15,7 +15,7 @@ test('official SDK native deletion removes only the selected synthetic session a
     writeFileSync(join(project,child+'.jsonl'),record(child));writeFileSync(join(project,parent+'.jsonl'),record(parent));
     const own=join(project,child,'subagents');mkdirSync(own,{recursive:true});writeFileSync(join(own,'agent-fixture.jsonl'),'synthetic');
     writeFileSync(join(dir,'document.md'),'Project document preserved');
-    const helper=readFileSync(resolve('../internal/provider/claude_rename_helper.cjs'));
+    const helper=readFileSync(resolve('../internal/provider/claude/claude_rename_helper.cjs'));
     const result=spawnSync(process.execPath,['-',JSON.stringify({operation:'delete',sessionId:child,dir})],{input:helper,cwd:root,encoding:'utf8',timeout:15000,windowsHide:true,env:{...process.env,CLAUDE_CONFIG_DIR:home}});
     assert.equal(result.status,0,result.stderr);assert.deepEqual(JSON.parse(result.stdout),{sessionId:child,deleted:true});
     assert.equal(existsSync(join(project,child+'.jsonl')),false);assert.equal(existsSync(join(project,child)),false);

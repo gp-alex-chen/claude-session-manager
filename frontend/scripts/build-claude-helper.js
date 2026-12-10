@@ -8,7 +8,7 @@ const options = {
   // Escape SDK template strings without changing their values, keeping the
   // generated embedded helper free of incidental trailing whitespace.
   supported: { 'template-literal': false },
-  outfile: '../internal/provider/claude_rename_helper.cjs',
+  outfile: '../internal/provider/claude/claude_rename_helper.cjs',
   define: { 'import.meta.url': '__helperModuleURL' },
   // The SDK initializes createRequire even for its offline mutation API.
   // stdin has no module URL, so provide an absolute synthetic module location.

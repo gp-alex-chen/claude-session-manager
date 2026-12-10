@@ -1,11 +1,10 @@
 //go:build windows && integration
 
-package provider
+package claude
 
 import (
 	"context"
 	"encoding/json"
-	"golang.org/x/sys/windows"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // Real bundled SDK/Node/process-job pipeline, fake CLI only. No user account,
@@ -117,7 +118,7 @@ func TestClaudeNativeQuotaControlIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli, err := ResolveClaudeExecutable(exec.LookPath)
+	cli, err := ResolveExecutable(exec.LookPath)
 	if err != nil {
 		t.Fatal(err)
 	}

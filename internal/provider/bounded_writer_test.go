@@ -8,7 +8,7 @@ import (
 
 func TestBoundedBufferWritesAndRejectsOverflow(t *testing.T) {
 	const message = "custom output limit"
-	b := newBoundedBuffer(4, message)
+	b := NewBoundedBuffer(4, message)
 	if _, ok := any(b).(io.ReaderFrom); ok {
 		t.Fatal("bounded writer must not expose ReaderFrom")
 	}
@@ -32,7 +32,7 @@ func TestBoundedBufferIOCopyCannotBypassLimit(t *testing.T) {
 		strings.NewReader("oversized"),
 		struct{ io.Reader }{strings.NewReader("oversized")},
 	} {
-		b := newBoundedBuffer(4, message)
+		b := NewBoundedBuffer(4, message)
 		n, err := io.Copy(b, src)
 		if err == nil || err.Error() != message || n > 4 || len(b.Bytes()) > 4 {
 			t.Fatalf("copy escaped limit: n=%d err=%v buffered=%d", n, err, len(b.Bytes()))

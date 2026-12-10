@@ -25,53 +25,6 @@ type NativeDeletionProvider interface {
 	FindNativeSessionForDelete(context.Context, string) (Session, bool, error)
 }
 
-func (p *ClaudeAdapter) NativeDeleteCapability(context.Context) (NativeDeleteCapability, error) {
-	return NativeDeleteCapability{Supported: p.DeleteNative != nil}, nil
-}
-func (p *ClaudeAdapter) DeleteNativeSession(ctx context.Context, id, dir string) error {
-	if !uuidPattern.MatchString(id) || p.DeleteNative == nil {
-		return errors.New("Claude 原生删除不可用或会话 ID 无效")
-	}
-	return p.DeleteNative(ctx, id, dir)
-}
-func (p *ClaudeAdapter) FindNativeSessionForDelete(ctx context.Context, id string) (Session, bool, error) {
-	if p.FreshHistory == nil {
-		return Session{}, false, errors.New("Claude 完整原生历史核验不可用")
-	}
-	list, err := p.FreshHistory()
-	if err != nil {
-		return Session{}, false, err
-	}
-	for _, v := range list {
-		if v != nil && v.ID == id {
-			return Session{Ref: SessionRef{Claude, id}, Dir: v.Dir, Name: v.Name}, true, nil
-		}
-	}
-	return Session{}, false, nil
-}
-func DeleteClaude(parent context.Context, lookup func(string) (string, error), id, dir string) error {
-	if !uuidPattern.MatchString(id) || strings.TrimSpace(dir) == "" {
-		return errors.New("Claude 删除目标无效")
-	}
-	var result struct {
-		SessionID string `json:"sessionId"`
-		Deleted   bool   `json:"deleted"`
-	}
-	payload := map[string]string{"operation": "delete", "sessionId": id, "dir": dir}
-	_, failure := runClaudeHelper(parent, lookup, 15*time.Second, payload, claudeHelperOutputLimit, claudeHelperOutputLimit, "Claude SDK 删除输出超过限制", &result)
-	if failure != nil {
-		switch failure.stage {
-		case claudeHelperLookup:
-			return fmt.Errorf("Claude 原生删除需要 Node.js: %w", failure.err)
-		case claudeHelperEncode, claudeHelperRun:
-			return fmt.Errorf("Claude SDK 删除未确认: %w", failure.err)
-		}
-	}
-	if failure != nil || !result.Deleted || result.SessionID != id {
-		return errors.New("Claude SDK 未确认目标会话的删除")
-	}
-	return nil
-}
 func (p *CodexAdapter) deletionSource() (NativeDeletionProvider, error) {
 	source, ok := p.History.(NativeDeletionProvider)
 	if !ok {
@@ -151,7 +104,7 @@ func (p *AntigravityAdapter) NativeDeleteCapability(parent context.Context) (Nat
 }
 
 func probeAGNativeDelete(ctx context.Context, cmd *exec.Cmd) (NativeDeleteCapability, error) {
-	out := newBoundedBuffer(1<<20, "Antigravity 删除能力探测输出超过限制")
+	out := NewBoundedBuffer(1<<20, "Antigravity 删除能力探测输出超过限制")
 	cmd.Stdout = out
 	// agy 1.5.22 writes successful --help output to stderr. Use the same
 	// bounded writer for both streams; os/exec serializes writes to it.
@@ -187,7 +140,7 @@ func (p *AntigravityAdapter) DeleteNativeSession(parent context.Context, id, dir
 	cmd.Env = append(os.Environ(), antigravityDisableAutoUpdateEnv)
 	cmd.Dir = os.TempDir()
 	cmd.Stderr = io.Discard
-	cmd.Stdout = newBoundedBuffer(1<<20, "Antigravity 原生删除输出超过限制")
+	cmd.Stdout = NewBoundedBuffer(1<<20, "Antigravity 原生删除输出超过限制")
 	if err = cmd.Run(); err != nil {
 		return fmt.Errorf("Antigravity 原生删除未确认: %w", err)
 	}

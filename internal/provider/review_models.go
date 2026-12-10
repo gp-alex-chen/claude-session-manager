@@ -26,15 +26,6 @@ type ReviewModelSource interface {
 	ListReviewModels(context.Context) ([]ReviewModel, error)
 }
 
-func (*ClaudeAdapter) ListReviewModels(context.Context) ([]ReviewModel, error) {
-	// Stable CLI aliases avoid pinning a version that may not exist on the user's
-	// provider. Keep effort choices conservative across alias resolutions.
-	return []ReviewModel{
-		{ID: "opus", Name: "Claude Opus", Efforts: []string{"low", "medium", "high"}},
-		{ID: "sonnet", Name: "Claude Sonnet", Efforts: []string{"low", "medium", "high"}},
-		{ID: "haiku", Name: "Claude Haiku", Efforts: []string{}},
-	}, nil
-}
 func (p *CodexAdapter) ListReviewModels(ctx context.Context) ([]ReviewModel, error) {
 	source, ok := p.History.(ReviewModelSource)
 	if !ok {
@@ -133,7 +124,7 @@ func (p *AntigravityAdapter) ListReviewModels(parent context.Context) ([]ReviewM
 	winproc.ConfigureHidden(cmd)
 	cmd.Dir = os.TempDir()
 	cmd.Env = append(os.Environ(), "NO_COLOR=1", antigravityDisableAutoUpdateEnv)
-	output := newBoundedBuffer(1<<20, "模型列表输出超过限制")
+	output := NewBoundedBuffer(1<<20, "模型列表输出超过限制")
 	cmd.Stdout = output
 	cmd.Stderr = io.Discard
 	if err = cmd.Run(); err != nil {

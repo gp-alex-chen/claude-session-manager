@@ -1,4 +1,4 @@
-package provider
+package claude
 
 import (
 	"bytes"
@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
@@ -53,9 +54,9 @@ func runClaudeHelper(parent context.Context, lookPath func(string) (string, erro
 	cmd := exec.CommandContext(ctx, node, "-", string(data))
 	winproc.ConfigureHidden(cmd)
 	cmd.Stdin = bytes.NewReader(claudeRenameHelper)
-	stdout := newBoundedBuffer(stdoutLimit, overflowMsg)
+	stdout := provider.NewBoundedBuffer(stdoutLimit, overflowMsg)
 	cmd.Stdout = stdout
-	stderr := newBoundedBuffer(stderrLimit, overflowMsg)
+	stderr := provider.NewBoundedBuffer(stderrLimit, overflowMsg)
 	if stderrLimit > 0 {
 		cmd.Stderr = stderr
 	} else {
@@ -72,9 +73,9 @@ func runClaudeHelper(parent context.Context, lookPath func(string) (string, erro
 	return message, nil
 }
 
-// RenameClaude calls the bundled official SDK's offline session mutation API.
+// Rename calls the bundled official SDK's offline session mutation API.
 // Script and arguments travel separately; no shell or model query is started.
-func RenameClaude(parent context.Context, lookPath func(string) (string, error), id, name, dir string) error {
+func Rename(parent context.Context, lookPath func(string) (string, error), id, name, dir string) error {
 	var result struct {
 		SessionID string `json:"sessionId"`
 		Title     string `json:"title"`

@@ -1,4 +1,4 @@
-package provider
+package claude
 
 import (
 	"bytes"
@@ -15,13 +15,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
 //go:embed claude_quota_helper.cjs
 var claudeQuotaHelper []byte
 
-func ResolveClaudeExecutable(lookPath func(string) (string, error)) (string, error) {
+func ResolveExecutable(lookPath func(string) (string, error)) (string, error) {
 	path, err := lookPath("claude")
 	if err != nil {
 		return "", errors.New("未检测到 Claude CLI")
@@ -49,29 +50,29 @@ func ResolveClaudeExecutable(lookPath func(string) (string, error)) (string, err
 
 // Only the SDK's get_usage control is called. No prompt, tools, project hooks,
 // transcript persistence, private OAuth file reads, or model requests.
-func ReadClaudeQuota(parent context.Context, lookPath func(string) (string, error)) (QuotaSnapshot, error) {
+func ReadQuota(parent context.Context, lookPath func(string) (string, error)) (provider.QuotaSnapshot, error) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
-	cli, err := ResolveClaudeExecutable(lookPath)
+	cli, err := ResolveExecutable(lookPath)
 	if err != nil {
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	node, err := lookPath("node")
 	if err != nil {
-		return QuotaSnapshot{}, errors.New("Claude 额度查询需要 Node.js 18 或更新版本")
+		return provider.QuotaSnapshot{}, errors.New("Claude 额度查询需要 Node.js 18 或更新版本")
 	}
 	return runClaudeQuotaHelper(ctx, node, cli, nil)
 }
 
-func runClaudeQuotaHelper(ctx context.Context, node, cli string, env []string) (QuotaSnapshot, error) {
+func runClaudeQuotaHelper(ctx context.Context, node, cli string, env []string) (provider.QuotaSnapshot, error) {
 	dir, err := os.MkdirTemp("", "claude-quota-")
 	if err != nil {
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	defer os.RemoveAll(dir) // Only this invocation's newly created temporary directory.
 	helper := filepath.Join(dir, "quota.cjs")
 	if err = os.WriteFile(helper, claudeQuotaHelper, 0600); err != nil {
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	payload, _ := json.Marshal(map[string]string{"executable": cli, "cwd": dir})
 	cmd := exec.CommandContext(ctx, node, helper, string(payload))
@@ -79,7 +80,7 @@ func runClaudeQuotaHelper(ctx context.Context, node, cli string, env []string) (
 	winproc.ConfigureHidden(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	defer stdin.Close()
 	// EOF lets the helper abort and close its SDK child before Go's hard deadline.
@@ -89,33 +90,33 @@ func runClaudeQuotaHelper(ctx context.Context, node, cli string, env []string) (
 	cmd.Stdout = &stdout
 	job, err := winproc.NewJob()
 	if err != nil {
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	defer job.Close()
 	if err = cmd.Start(); err != nil {
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	// The helper cannot spawn Claude until assigned to the cleanup job.
 	if err = job.AttachPID(cmd.Process.Pid); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	if _, err = stdin.Write([]byte("start\n")); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return QuotaSnapshot{}, err
+		return provider.QuotaSnapshot{}, err
 	}
 	if err = cmd.Wait(); err != nil {
 		if ctx.Err() != nil {
-			return QuotaSnapshot{}, ctx.Err()
+			return provider.QuotaSnapshot{}, ctx.Err()
 		}
-		return QuotaSnapshot{}, errors.New("Claude 原生额度接口不可用，请检查 CLI 版本和登录状态")
+		return provider.QuotaSnapshot{}, errors.New("Claude 原生额度接口不可用，请检查 CLI 版本和登录状态")
 	}
 	return parseClaudeQuota(stdout.Bytes())
 }
 
-func parseClaudeQuota(data []byte) (QuotaSnapshot, error) {
+func parseClaudeQuota(data []byte) (provider.QuotaSnapshot, error) {
 	var raw struct {
 		AuthMode  string                     `json:"auth_mode"`
 		Plan      string                     `json:"subscription_type"`
@@ -123,9 +124,9 @@ func parseClaudeQuota(data []byte) (QuotaSnapshot, error) {
 		Limits    map[string]json.RawMessage `json:"rate_limits"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil || raw.Available == nil {
-		return QuotaSnapshot{}, errors.New("无效的 Claude 额度响应")
+		return provider.QuotaSnapshot{}, errors.New("无效的 Claude 额度响应")
 	}
-	q := QuotaSnapshot{Plan: raw.Plan, Status: "available", Windows: []QuotaWindow{}}
+	q := provider.QuotaSnapshot{Plan: raw.Plan, Status: "available", Windows: []provider.QuotaWindow{}}
 	if !*raw.Available {
 		q.Status = "unsupported"
 		q.Message = "当前登录方式不提供订阅额度"
@@ -164,9 +165,9 @@ func parseClaudeQuota(data []byte) (QuotaSnapshot, error) {
 			continue
 		}
 		if math.IsNaN(*w.Used) || math.IsInf(*w.Used, 0) || *w.Used < 0 || *w.Used > 100 {
-			return QuotaSnapshot{}, errors.New("无效的 Claude 额度百分比")
+			return provider.QuotaSnapshot{}, errors.New("无效的 Claude 额度百分比")
 		}
-		row := QuotaWindow{ID: spec.id, Label: spec.label, UsedPercent: *w.Used, WindowMinutes: spec.minutes, Scope: spec.scope}
+		row := provider.QuotaWindow{ID: spec.id, Label: spec.label, UsedPercent: *w.Used, WindowMinutes: spec.minutes, Scope: spec.scope}
 		if reset, err := time.Parse(time.RFC3339, w.Reset); err == nil {
 			row.ResetsAt = reset.Unix()
 		}
@@ -182,7 +183,7 @@ func parseClaudeQuota(data []byte) (QuotaSnapshot, error) {
 			if w.Used == nil || *w.Used < 0 || *w.Used > 100 {
 				continue
 			}
-			row := QuotaWindow{ID: fmt.Sprintf("model:%d", i), Label: w.Name + " 周", Scope: w.Name, UsedPercent: *w.Used, WindowMinutes: 10080}
+			row := provider.QuotaWindow{ID: fmt.Sprintf("model:%d", i), Label: w.Name + " 周", Scope: w.Name, UsedPercent: *w.Used, WindowMinutes: 10080}
 			if reset, err := time.Parse(time.RFC3339, w.Reset); err == nil {
 				row.ResetsAt = reset.Unix()
 			}

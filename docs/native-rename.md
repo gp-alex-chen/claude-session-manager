@@ -15,7 +15,7 @@ UUID 和实际项目目录定位会话。该函数只追加 `custom-title`，不
 之后追加的标题。成功后立即失效 catalog 的短期快照缓存。
 
 helper 源码是 `frontend/src/native/claude-rename.js`，通过 esbuild 的 Node
-bundle 生成 `internal/provider/claude_rename_helper.cjs`，再由 Go embed 放入
+bundle 生成 `internal/provider/claude/claude_rename_helper.cjs`，再由 Go embed 放入
 exe。该 helper 也通过明确的 `operation: "delete"` 调用同一官方 SDK 的 `deleteSession`，不会把删除降级为改名或本地隐藏；`operation: "read"` 使用官方 `getSessionMessages` 离线读取主会话最近文本回复，供审核交付说明使用，不创建 query 或向会话发消息。用户无需安装 SDK；运行这些 Claude 原生操作需要 PATH 中的 **Node.js 18+**。
 缺少 Node 时返回明确错误。程序通过 `node - <JSON 参数>` 运行，脚本经 stdin
 传递，不生成落地脚本、不使用 Shell。参数不拼入脚本，支持引号、中文和路径。
@@ -56,7 +56,7 @@ npm run build
 cd ..
 go test ./...
 go vet ./...
-go test -tags integration ./internal/provider -run TestCodexNativeRename -v
+go test -tags integration ./internal/provider/... -run TestCodexNativeRename -v
 go test -tags integration ./internal/app -run TestClaudeNativeRename -v
 ```
 

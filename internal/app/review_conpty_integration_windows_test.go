@@ -20,6 +20,7 @@ import (
 
 	"github.com/UserExistsError/conpty"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 	"golang.org/x/sys/windows"
 )
@@ -43,7 +44,7 @@ func main(){
 }`
 
 type reviewPTYProvider struct {
-	provider.ClaudeAdapter
+	claudeprovider.Adapter
 	executable   string
 	closed       atomic.Int32
 	nativeID     string
