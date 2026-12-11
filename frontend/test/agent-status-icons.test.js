@@ -65,7 +65,7 @@ test('Codex unknown task status keeps its open icon and explicit unknown status'
   assert.match(f.badge.title, /任务状态未知/);
 });
 
-test('busy states rotate the matching provider icon without replacing it on refresh', () => {
+test('working states preserve the matching provider icon without replacing it on refresh', () => {
   const icons = new Map();
   for (const provider of ['claude', 'codex']) {
     const f = fixture(provider);
@@ -78,7 +78,7 @@ test('busy states rotate the matching provider icon without replacing it on refr
       assert.ok(f.badge.classList.contains('provider-status-icon'));
       assert.match(f.badge.attributes.get('aria-label'), /正在执行任务/);
     }
-    assert.equal(f.badge.iconWrites, 1, 'status refresh must preserve the rotating SVG');
+    assert.equal(f.badge.iconWrites, 1, 'status refresh must preserve the provider SVG');
     icons.set(provider, f.badge.innerHTML);
     for (const agent of [{ state: 'idle', kind: 'interactive' }, null]) {
       if (agent) f.state.runningAgents.set('session', agent);
@@ -91,7 +91,7 @@ test('busy states rotate the matching provider icon without replacing it on refr
   assert.notEqual(icons.get('claude'), icons.get('codex'));
 });
 
-test('status transitions stop rotation and restore the icon after task glyphs', () => {
+test('status transitions remove the working marker and restore the icon after task glyphs', () => {
   const f = fixture('codex');
   f.state.runningAgents.set('session', { kind: 'interactive', state: 'idle' });
   f.controller.repaintBadge(f.badge);
@@ -138,7 +138,7 @@ test('completion and unread animations keep their existing glyphs without an ico
   assert.ok(f.badge.classList.contains('open'));
 });
 
-test('unread marks stop a rotating icon and clearing unread restores the current status', () => {
+test('unread marks replace the working icon and clearing unread restores the current status', () => {
   const f = fixture('codex');
   f.state.runningAgents.set('session', { state: 'working' });
   f.controller.repaintBadge(f.badge);

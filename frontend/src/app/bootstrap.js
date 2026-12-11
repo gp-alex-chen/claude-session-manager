@@ -3,6 +3,7 @@ import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { createAppState } from '../state/app-state.js';
 import { createTermOptions, THEMES } from '../themes/catalog.js';
 import { createAgentController } from '../agents/controller.js';
+import { playReviewReturn, disposeReviewConnections } from '../reviews/flow.js';
 import { createTerminalController } from '../terminal/controller.js';
 import { createSessionController } from '../sessions/controller.js';
 import { createSettingsController } from '../settings/controller.js';
@@ -370,6 +371,9 @@ export function createApplication(deps) {
     bus.on('quota:changed', event => quotaController.observeQuotaEvent(event));
     bus.on('delivery:changed', event => reviewFeedbackController.observeDeliveryChanged(event));
     bus.on('delivery:changed', event => fileInstructionController.observeDeliveryChanged(event));
+    bus.on('delivery:changed', event => {
+      if (playReviewReturn(nodes['session-list'], event)) return reviewController.load();
+    });
   }
 
   function reportError(error) {
@@ -480,6 +484,7 @@ export function createApplication(deps) {
     paneController.stop();
     usageController.stop();
     agentController.stop();
+    disposeReviewConnections(nodes['session-list']);
     readyPromise = null;
   }
 

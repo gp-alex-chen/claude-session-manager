@@ -3,6 +3,7 @@ import { formatProjectUsage, formatProjectUsageTitle } from '../usage/format.js'
 import { paintProviderStatusIcon, renderProviderBadge } from './provider-icons.js';
 import { beginReferenceDrag, endReferenceDrag } from './reference-drag.js';
 import { sessionPresentation, projectNavigationStats } from './presentation.js';
+import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
 
 export function dirIdentity(dir) {
   if (typeof dir !== 'string') return '';
@@ -220,6 +221,7 @@ export function renderSessionList({
     });
     listRoot.appendChild(group);
   }
+  mountReviewConnections({ listRoot, state, agentController });
   updateNavigationPresentation({ listRoot, state, agentController, projectStats });
 }
 
@@ -261,6 +263,7 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
       attention.textContent = [info.attention ? info.attention + ' 待处理' : '', info.unread ? info.unread + ' 未读' : ''].filter(Boolean).join(' · ');
       attention.hidden = !collapsed || (!info.attention && !info.unread);
     }
+  updateReviewConnections(listRoot);
   }
 }
 
@@ -293,6 +296,7 @@ function renderSessionRow({
   if (session.reviewParentId) {
     item.classList.add('review-session');
     item.dataset.reviewParentId = session.reviewParentId;
+    if (session.reviewId) item.dataset.reviewId = session.reviewId;
   }
   if (session.reviewContext) item.classList.add('review-context');
   item.tabIndex = 0;

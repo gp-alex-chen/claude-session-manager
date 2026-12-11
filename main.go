@@ -22,6 +22,12 @@ var assets embed.FS
 
 func main() {
 	// CLI callbacks must exit before any GUI, updater or user-state startup.
+	if len(os.Args) == 2 && os.Args[1] == "--internal-antigravity-completion" {
+		// A prerelease observer, if previously installed by a preview build,
+		// must not launch the GUI. Report delivery no longer uses this hook.
+		fmt.Println("{}")
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == antigravity.HelperFlag {
 		if err := antigravity.WriteSnapshot(os.Stdin, os.Getenv("THEONE_AGY_SNAPSHOT")); err != nil {
 			fmt.Fprintln(os.Stderr, "TheOne Antigravity status:", err)

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"os"
 	"testing"
 )
@@ -46,6 +47,39 @@ func TestReviewReportVersionsAndFeedbackAreImmutableAcrossRestart(t *testing.T) 
 	doc, _ = restarted.Reviews()
 	if doc.Sessions[0].ReportID != r.ID || len(doc.Reports) != 2 {
 		t.Fatalf("V1/V2/V1 selected wrong version: %+v", doc)
+	}
+}
+
+func TestReviewPublicationConcurrentStoresCommitOneVersion(t *testing.T) {
+	s := workflowStore(t)
+	doc, err := s.Reviews()
+	if err != nil || len(doc.Sessions) != 1 {
+		t.Fatal(doc, err)
+	}
+	rec := doc.Sessions[0]
+	type result struct {
+		report ReviewReport
+		added  bool
+		err    error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for i := range 2 {
+		other := NewStore(s.dir)
+		go func() {
+			<-start
+			report, added, err := other.PublishReviewReport(rec, ReviewReport{ID: fmt.Sprintf("result-%d", i), ReviewID: rec.ID, Body: "same confirmed content", SourceID: fmt.Sprintf("source-%d", i)})
+			results <- result{report, added, err}
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a.err != nil || b.err != nil || a.added == b.added || a.report.ID != b.report.ID {
+		t.Fatalf("publication not atomically deduplicated: %+v %+v", a, b)
+	}
+	doc, err = NewStore(s.dir).Reviews()
+	if err != nil || len(doc.Reports) != 1 || doc.Sessions[0].ReportID != a.report.ID {
+		t.Fatal(doc, err)
 	}
 }
 

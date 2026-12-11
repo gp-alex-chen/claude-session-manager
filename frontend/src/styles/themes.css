@@ -85,3 +85,10 @@ html[data-theme="light"] {
   --scroll-thumb-hover: rgba(0,0,0,.28);
   --shadow-lg: rgba(60,50,40,.3);
 }
+
+/* Product identity is independent of the selected UI theme. An unknown
+   provider must not inherit a different agent's color from an outer node. */
+[data-provider] { --provider-color: initial; }
+[data-provider="claude"] { --provider-color: #d97757; }
+[data-provider="codex"] { --provider-color: #3b82f6; }
+[data-provider="antigravity"] { --provider-color: #4285f4; }

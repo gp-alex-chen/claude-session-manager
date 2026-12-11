@@ -50,6 +50,9 @@ func TestReviewLaunchPersistsSnapshotAndRestoresWithoutResending(t *testing.T) {
 	if !strings.Contains(launch.Args[len(launch.Args)-1], expectedReport) {
 		t.Fatal("review report must be in the project work directory", launch.Args[len(launch.Args)-1])
 	}
+	if prompt := launch.Args[len(launch.Args)-1]; !strings.Contains(prompt, filepath.Join(filepath.Dir(expectedReport), "report.ready.json")) || !strings.Contains(prompt, rec.ID) || !strings.Contains(prompt, "sha256") {
+		t.Fatal("review launch does not define the provider-neutral publication contract", prompt)
+	}
 	if err := a.store.PutReviewRule(state.ReviewRule{ID: "one", Name: "规则", Text: "不同内容"}); err != nil {
 		t.Fatal(err)
 	}

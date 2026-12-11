@@ -151,12 +151,12 @@ Claude watcher、Codex 和 Antigravity 通过 `provider.EventSink` 向各生命�
 
 Codex `thread/status/changed` 映射 active/idle/systemError/notLoaded 与审批/输入标记，`turn/completed` 保留 completed/failed/interrupted。断线显示 unknown，只有显式 completed 才产生成功提示；Claude 原有状态推断不变。Claude/Codex/AG 状态统一推送 `agents:update(list)`，只有状态列表一个参数；Codex 通过 runtimeToken 更新临时行，外部终端不猜测。
 
-领域事件契约（所有事件仅表示快照/历史失效，不授权恢复、投递或审批）：
+领域事件契约（状态投影、快照失效与已确认的业务事实均不授权恢复、投递或审批）：
 - `agents:update(list)`：纯状态投影；统一通知桥保留 Claude 每次成功采样的顺序与初始基线，其他具备完成信号且声明有效完成模式的 provider 接收各自成功的状态投影；AG 不推断任务成功。
 - `sessions:history-changed(providerIds)`：按来源合并的历史失效。
 - `usage:changed([{provider,runtimeToken?,sessionId?}])`：按来源和具体身份合并的用量失效（canonical sessionId）。
 - `quota:changed({provider,revision})`：独立账户额度事件；每个来源只发送最新版本。AG 快照额度改变及终端移除均独立发射，未改变状态不需要状态事件。
-- `delivery:changed({kind,targetId?,reviewId?})`：按投递类型与目标合并的持久化流程失效。
+- `delivery:changed({kind,targetId?,reviewId?,reportId?})`：`review_feedback` / `file_instruction` 是按类型和目标合并的持久化流程失效；`review_report` 是报告校验后新版本持久化成功的独立交付事实，按审核 ID 和报告 ID 去重，不由 `agents:update` 推断。启动补存历史回执不播放交付动画。报告目录观察随审核日志 worker 的生命周期取消，常规运行依赖文件变更通知，只有注册或 I/O 失败才低频重试，详见 [自动确认报告交付](session-review.md#自动确认报告交付)。
 - `identity` 为内部领域事件；AG 的首次审核原生身份观察仍在回调边界同步持久化，即使终端立即关闭或 WebView 已停止也不会丢失；其余身份确认唤醒独立对账器。
 
 Codex 的 `thread/tokenUsage/updated` 只使对应 runtime/session 用量失效，不再触发全量状态更新或恢复对账；早于身份回复的可用数据按确切线程回放，切换身份清除旧用量，断线标记 stale。前端只刷新匹配的可见窗格，在途事件合并为一次后续读取，拒绝旧身份响应；隐藏窗格在再次可见时按需补读。5 秒定时器仅处理非推送型用量，Codex 保留激活、窗格变化和显式刷新入口，不再做 5 秒盲读。Claude 目录失效事件按来源刷新可见用量与项目汇总，仍保留 5 秒兜底以适应目录监听不可用和未观察到的变更。

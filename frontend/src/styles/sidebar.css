@@ -347,12 +347,10 @@
   line-height: 1;
   font-family: Consolas, monospace;
   text-align: center;
-  transition: color .3s;
+  transition: color .2s ease, background-color .2s ease;
 }
 .badge.provider-status-icon svg { display: block; width: 18px; height: 18px; }
-.badge.provider-status-icon.open[data-provider="claude"] { color: #d97757; text-shadow: none; }
-.badge.provider-status-icon.open[data-provider="codex"] { color: #3b82f6; text-shadow: none; }
-.badge.provider-status-icon.open[data-provider="antigravity"] { color: #4285f4; text-shadow: none; }
+.badge.provider-status-icon.open { color: var(--provider-color, var(--live-green)); text-shadow: none; }
 .badge.idle { color: var(--idle); font-family: inherit; font-size: 9px; }
 .badge.open { color: var(--live-green); text-shadow: 0 0 6px var(--glow-green); }
 .badge.running { color: var(--live-orange); text-shadow: 0 0 5px var(--glow-orange); }
@@ -363,14 +361,10 @@
 }
 @keyframes blocked-blink { 0%, 100% { opacity: .4; } 50% { opacity: 1; } }
 .badge.working {
-  color: var(--live-green);
+  color: var(--provider-color, var(--live-green));
+  background-color: color-mix(in srgb, var(--provider-color, var(--live-green)) 11%, var(--panel-2));
+  text-shadow: none;
 }
-.badge.working.provider-status-icon svg {
-  transform-origin: 50% 50%;
-  transform-box: view-box;
-  animation: provider-spin 6s linear infinite;
-}
-@keyframes provider-spin { to { transform: rotate(360deg); } }
 .badge.ended-anim {
   color: var(--idle);
   text-shadow: none;
@@ -392,7 +386,17 @@
 .s-provider-name { color: var(--text-dim); }
 .s-status, .s-unread { font-size: 11px; border-radius: 4px; }
 .s-status::before { content: ''; display: inline-block; width: 5px; height: 5px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: middle; }
-.s-status[data-status="working"] { color: var(--ok); }
+.s-status[data-status="working"] { color: var(--text); }
+.s-status[data-status="working"]::before {
+  background: var(--provider-color, var(--ok));
+  animation: working-status-pulse 4s ease-in-out infinite;
+}
+/* Keep the dot and logo still. Only a small halo breathes for one second,
+   followed by three seconds with no visible motion. */
+@keyframes working-status-pulse {
+  0%, 25%, 100% { box-shadow: 0 0 0 0 transparent; }
+  12.5% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--provider-color, var(--ok)) 35%, transparent); }
+}
 .s-status[data-status="blocked"], .s-status[data-status="failed"], .s-status[data-status="interrupted"] { padding: 0 4px; color: var(--warn); background: var(--accent-soft); }
 .s-unread { padding: 0 4px; color: var(--accent); background: var(--accent-soft); }
 .s-unread[hidden], .s-time-value[hidden] { display: none; }
@@ -467,7 +471,66 @@
   white-space: nowrap;
 }
 .session-item.review-session { margin-left: 18px; position: relative; }
-.session-item.review-session::before { content: ''; position: absolute; left: -11px; top: 0; bottom: 50%; width: 6px; border-left: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); border-bottom-left-radius: 4px; }
+.group-body { position: relative; }
+.review-connections {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+.review-connection[data-visible="false"], .review-connection-line[data-visible="false"] { display: none; }
+.review-connection path, .review-connection-line { fill: none; stroke-linecap: round; }
+.review-connection-line { stroke: var(--border-strong); stroke-width: 1.4; }
+.review-connection-trail, .review-connection-middle, .review-connection-head {
+  stroke: var(--provider-color, var(--accent));
+  opacity: 0;
+}
+/* The three nested dashes share a leading edge, forming a soft directional tail. */
+.review-connection-trail { stroke-width: 2.6; stroke-opacity: .24; stroke-dasharray: 24 150; }
+.review-connection-middle { stroke-width: 2.1; stroke-opacity: .55; stroke-dasharray: 15 150; }
+.review-connection-head { stroke-width: 2.1; stroke-dasharray: 7 150; }
+.review-connection[data-flow="forward"] :is(.review-connection-trail, .review-connection-middle, .review-connection-head) {
+  animation-duration: 4.5s;
+  animation-timing-function: cubic-bezier(.4, 0, .6, 1);
+  animation-iteration-count: infinite;
+}
+.review-connection[data-flow="forward"] .review-connection-trail { animation-name: review-flow-forward-trail; }
+.review-connection[data-flow="forward"] .review-connection-middle { animation-name: review-flow-forward-middle; }
+.review-connection[data-flow="forward"] .review-connection-head { animation-name: review-flow-forward-head; }
+@keyframes review-flow-forward-trail {
+  0% { stroke-dashoffset: 24; opacity: 0; }
+  3.333%, 30% { opacity: 1; }
+  33.333%, 100% { stroke-dashoffset: -100; opacity: 0; }
+}
+@keyframes review-flow-forward-middle {
+  0% { stroke-dashoffset: 15; opacity: 0; }
+  3.333%, 30% { opacity: 1; }
+  33.333%, 100% { stroke-dashoffset: -109; opacity: 0; }
+}
+@keyframes review-flow-forward-head {
+  0% { stroke-dashoffset: 7; opacity: 0; }
+  3.333%, 30% { opacity: 1; }
+  33.333%, 100% { stroke-dashoffset: -117; opacity: 0; }
+}
+.review-connection[data-flow="return"] :is(.review-connection-trail, .review-connection-middle, .review-connection-head) {
+  animation: review-flow-return .8s cubic-bezier(.4, 0, .3, 1) both;
+}
+@keyframes review-flow-return {
+  0% { stroke-dashoffset: -100; opacity: 0; }
+  10%, 86% { opacity: 1; }
+  100% { stroke-dashoffset: 24; opacity: 0; }
+}
+.review-connection-arrival { fill: var(--provider-color, var(--accent)); opacity: 0; transform-box: fill-box; transform-origin: center; }
+.review-connection[data-flow="return"] .review-connection-arrival { animation: review-flow-arrival .8s ease-out both; }
+@keyframes review-flow-arrival {
+  0%, 70% { opacity: 0; transform: scale(.7); }
+  86% { opacity: .85; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.25); }
+}
 .s-review-tag { color: var(--accent); font-size: 10px; }
 .s-status[data-status="pending"] { color: var(--warn); }
 .session-item.review-context { opacity: .65; cursor: default; }

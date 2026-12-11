@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -183,5 +184,54 @@ func TestReviewFSRejectsMaterialSymlink(t *testing.T) {
 	body, err := os.ReadFile(outside)
 	if err != nil || string(body) != "outside" {
 		t.Fatal("outside file changed", err)
+	}
+}
+
+func TestLegacyPublicationRejectsRedirectedDirectory(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	makeReviewJunction(t, filepath.Join(root, "review-materials"), outside)
+	if dir, err := OpenLegacy(root, "legacy", true); err == nil {
+		dir.Close()
+		t.Fatal("legacy publication followed a reparse point")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatal("automatic publication created redirected material", err)
+	}
+}
+
+func TestReportPublicationDoesNotReadRedirectedReceiptOrReport(t *testing.T) {
+	const id, body = "fixture", "outside report"
+	hash := sha256.Sum256([]byte(body))
+	receipt, _ := json.Marshal(map[string]string{"reviewId": id, "sha256": hex.EncodeToString(hash[:])})
+	for _, linked := range []string{"report.md", ReportReceiptName} {
+		t.Run(linked, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			if err := Ensure(root, id, true); err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range map[string][]byte{"report.md": []byte(body), ReportReceiptName: receipt} {
+				path, _ := Path(root, id, name)
+				if name == linked {
+					target := filepath.Join(outside, name)
+					if err := os.WriteFile(target, data, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(target, path); err != nil {
+						t.Skipf("Windows file symlink unavailable: %v", err)
+					}
+				} else if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir, err := Open(root, id, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dir.Close()
+			publication, err := ReadReportPublication(dir, id)
+			if err == nil || publication.Body != "" {
+				t.Fatal("redirected material accepted as an automatic delivery", publication, err)
+			}
+		})
 	}
 }

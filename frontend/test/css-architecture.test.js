@@ -98,12 +98,36 @@ test('controller-driven classes and states remain represented in split styles', 
   }
 });
 
-test('working provider icons rotate slowly under the app animation setting', () => {
+test('working status retains the shared provider color, with a quiet pulse on the small status dot instead of a spinning logo', () => {
+  const themes = read('themes.css');
+  for (const [provider, color] of [['claude', '#d97757'], ['codex', '#3b82f6'], ['antigravity', '#4285f4']]) {
+    const definition = splitBlock(themes, `\\[data-provider="${provider}"\\]`);
+    assert.match(definition, new RegExp(`--provider-color:\\s*${color}\\b`, 'i'));
+  }
   const sidebar = read('sidebar.css');
-  const rotation = splitBlock(sidebar, '\\.badge\\.working\\.provider-status-icon svg');
-  assert.match(rotation, /animation:\s*provider-spin 6s linear infinite/);
-  assert.match(rotation, /transform-origin:\s*50% 50%/);
-  assert.match(sidebar, /@keyframes provider-spin\s*\{\s*to\s*\{\s*transform:\s*rotate\(360deg\)/);
+  const working = splitBlock(sidebar, '\\.badge\\.working');
+  assert.match(working, /color:\s*var\(--provider-color/);
+  assert.match(working, /background-color:\s*color-mix\([^;]+--provider-color/);
+  assert.doesNotMatch(working, /(?:animation|transform)\s*:/);
+  assert.doesNotMatch(splitBlock(sidebar, '\\.badge\\.working\\.provider-status-icon svg'), /(?:animation|transform)\s*:/);
+  assert.doesNotMatch(sidebar, /provider-spin/);
+  const dot = splitBlock(sidebar, '\\.s-status\\[data-status="working"\\]::before');
+  assert.match(dot, /background:\s*var\(--provider-color/);
+  assert.match(dot, /animation:\s*working-status-pulse\s+4s\s+[^;]*\binfinite\b/);
+  assert.match(sidebar, /@keyframes working-status-pulse\s*\{\s*0%,\s*25%,\s*100%\s*\{[^}]*transparent/,
+    'the final three quarters of the cycle must be quiet');
+  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="working"\\]'), /color:\s*var\(--text\)/,
+    'small status text must use a readable foreground rather than the logo color');
+});
+
+test('review flow uses the sender brand color and includes a quiet interval in the forward cycle', () => {
+  const sidebar = read('sidebar.css');
+  assert.match(sidebar, /\.review-connection-head\s*\{\s*stroke:\s*var\(--provider-color/);
+  assert.match(splitBlock(sidebar, '\\.review-connection-arrival'), /fill:\s*var\(--provider-color/);
+  assert.match(sidebar, /data-flow="forward"[^\n]*\{\s*animation-duration:\s*4\.5s/);
+  for (const layer of ['trail', 'middle', 'head']) {
+    assert.match(sidebar, new RegExp(`@keyframes review-flow-forward-${layer}[\\s\\S]*?33\\.33\\w*%,\\s*100%\\s*\\{[^}]*opacity:\\s*0`));
+  }
 });
 
 test('the app animation switch is authoritative over system reduced-motion preferences', () => {

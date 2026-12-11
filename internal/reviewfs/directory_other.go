@@ -14,6 +14,7 @@ var errUnsupported = errors.New("审核安全目录操作仅支持 Windows")
 type Dir struct{}
 
 func Open(string, string, bool) (*Dir, error)        { return nil, errUnsupported }
+func OpenLegacy(string, string, bool) (*Dir, error)  { return nil, errUnsupported }
 func (*Dir) Close()                                  {}
 func (*Dir) OpenFile(string, bool) (*os.File, error) { return nil, errUnsupported }
 func (*Dir) CheckLocation() error                    { return errUnsupported }

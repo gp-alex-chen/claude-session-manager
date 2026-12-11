@@ -107,6 +107,7 @@ func (a *App) StartReviewSession(req ReviewRequest) (state.ReviewSession, error)
 	}
 	rec.ReportPath = reportPath
 	prompt += "\n\n请独立核对实际成果，不必读取原会话的完整历史。交付说明若含文件摘要，请先核对版本，变化时明确说明。\n完成后在对话里给出结论，并将完整审核报告保存为 UTF-8 Markdown 文件：\n" + reportPath + "\n报告应包含审核范围、发现及依据、建议、验证和未验证事项。该文件只用于本次审核报告，不代表用户已授权回传或执行修复。若写入权限不足，请明确说明，不要声称已保存。"
+	prompt += reviewPublicationInstruction(rec, reportPath)
 	if _, err = provider.ReviewArguments(id, nil, rec.Model, rec.Effort, prompt, child); err != nil {
 		return empty, err
 	}

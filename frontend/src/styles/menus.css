@@ -634,9 +634,9 @@ textarea.notification-input { min-height: 76px; resize: vertical; font-family: m
   transition: border-color 100ms ease, background 100ms ease;
   animation: agent-ring-item-enter 150ms ease both;
 }
-.agent-ring-item[data-provider="claude"] { color: #d97757; }
-.agent-ring-item[data-provider="codex"] { color: #3b82f6; }
-.agent-ring-item[data-provider="antigravity"] { color: #4285f4; }
+.agent-ring-item[data-provider="claude"],
+.agent-ring-item[data-provider="codex"],
+.agent-ring-item[data-provider="antigravity"] { color: var(--provider-color); }
 .agent-ring-item:hover, .agent-ring-item:focus-visible {
   border-color: currentColor;
   background: var(--panel-2);

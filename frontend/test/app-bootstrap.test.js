@@ -368,6 +368,22 @@ test('delivery object events route to both panels and reject stopped lifecycle h
   await f.runtimeListeners.get('delivery:changed')(event);assert.equal(seen.length, 4);f.app.stop();
 });
 
+test('new report receipts refresh review state through the delivery bus, not agents:update', async () => {
+  const f = makeFixture();await f.app.start();let reloads = 0;
+  f.app.controllers.review.load = async () => {reloads++;};
+  const emit = f.runtimeListeners.get('delivery:changed');
+  const receipt = {kind: 'review_report', reviewId: 'review', reportId: 'report-one'};
+  await emit({kind: 'review_feedback', reviewId: 'review'});
+  await emit({kind: 'review_report', reviewId: 'review'});
+  assert.equal(reloads, 0);
+  await emit(receipt);await emit(receipt);
+  assert.equal(reloads, 1);
+  await emit({...receipt, reportId: 'report-two'});
+  assert.equal(reloads, 2);
+  f.app.stop();await emit({...receipt, reportId: 'retired'});
+  assert.equal(reloads, 2);
+});
+
 test('stop is idempotent and uses returned event cancellation functions', async () => {
   const fixture = makeFixture({ cancelEvents: true });
   fixture.app.start();

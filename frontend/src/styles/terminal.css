@@ -264,7 +264,7 @@
   background: var(--accent-soft);
 }
 #terminal .terminal-pane-provider[hidden] { display: none; }
-#terminal .terminal-pane-provider[data-provider="codex"] .s-provider-icon { color: #3b82f6; }
+#terminal .terminal-pane-provider[data-provider="codex"] .s-provider-icon { color: var(--provider-color); }
 #terminal .terminal-pane-identity { position: relative; flex: 1 1 auto; min-width: 0; display: grid; gap: 3px; padding: 0 4px; border-radius: var(--radius-sm); }
 #terminal .terminal-pane-identity:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .terminal-pane-title, .terminal-pane-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

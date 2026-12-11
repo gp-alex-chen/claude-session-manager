@@ -22,6 +22,7 @@ type Event struct {
 	SessionID    string
 	Revision     uint64
 	ReviewID     string
+	ReportID     string
 	DeliveryKind string
 }
 

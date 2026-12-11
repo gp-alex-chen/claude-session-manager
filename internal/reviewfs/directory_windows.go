@@ -5,6 +5,7 @@ package reviewfs
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -12,6 +13,7 @@ import (
 
 type Dir struct {
 	root, id string
+	legacy   bool
 	handles  []windows.Handle
 }
 
@@ -29,6 +31,16 @@ func (d *Dir) Close() {
 // replacing its pathname with a junction cannot redirect subsequent file I/O.
 // Only the explicitly selected workspace root may resolve a directory mapping.
 func Open(rootPath, id string, create bool) (*Dir, error) {
+	return open(rootPath, id, create, false)
+}
+
+// The legacy state directory has the same checked-handle contract as project
+// material directories. Only the application-owned layout differs.
+func OpenLegacy(rootPath, id string, create bool) (*Dir, error) {
+	return open(rootPath, id, create, true)
+}
+
+func open(rootPath, id string, create, legacy bool) (*Dir, error) {
 	if _, err := Path(rootPath, id, "report.md"); err != nil {
 		return nil, err
 	}
@@ -44,8 +56,12 @@ func Open(rootPath, id string, create bool) (*Dir, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := &Dir{root: rootPath, id: id, handles: []windows.Handle{root}}
-	for _, part := range []string{".theone", "reviews", id} {
+	dir := &Dir{root: rootPath, id: id, legacy: legacy, handles: []windows.Handle{root}}
+	parts := []string{".theone", "reviews", id}
+	if legacy {
+		parts = []string{"review-materials", id}
+	}
+	for _, part := range parts {
 		handle, err := openReviewRelative(dir.handles[len(dir.handles)-1], part, create, true)
 		if err != nil {
 			dir.Close()
@@ -107,6 +123,9 @@ func (d *Dir) OpenFile(name string, create bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	if d.legacy {
+		path = filepath.Join(d.root, "review-materials", d.id, name)
+	}
 	handle, err := openReviewRelative(d.handles[len(d.handles)-1], name, create, false)
 	if err != nil {
 		return nil, err
@@ -118,7 +137,7 @@ func (d *Dir) CheckLocation() error {
 	if d == nil || len(d.handles) == 0 {
 		return os.ErrClosed
 	}
-	current, err := Open(d.root, d.id, false)
+	current, err := open(d.root, d.id, false, d.legacy)
 	if err != nil {
 		return err
 	}

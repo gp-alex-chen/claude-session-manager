@@ -423,14 +423,22 @@ func (a *App) reviewDeliveryObserver(dispatcher *eventDispatcher) func(state.Rev
 }
 
 func (a *App) runReviewFeedback(ctx context.Context) {
-	observe := a.reviewDeliveryObserver(a.currentEvents())
+	dispatcher := a.currentEvents()
+	observe := a.reviewDeliveryObserver(dispatcher)
+	publications := newReviewReportWatches(a, ctx, dispatcher)
+	defer publications.close()
 	runReviewFeedbackLoop(ctx, a.review.feedbackWake, func() <-chan struct{} {
 		changes, err := a.store.WatchReviewChanges(ctx)
 		if err != nil && ctx.Err() == nil {
 			a.log("监听审核状态变化失败，暂时定时检查: " + err.Error())
 		}
 		return changes
-	}, func() bool { return a.processReviewFeedbackObserved(ctx, observe) }, func() (<-chan time.Time, func()) {
+	}, func() bool {
+		return a.processReviewFeedbackObserved(ctx, func(doc state.ReviewState) {
+			publications.observe(doc)
+			observe(doc)
+		})
+	}, func() (<-chan time.Time, func()) {
 		timer := time.NewTimer(time.Second)
 		return timer.C, func() { timer.Stop() }
 	})

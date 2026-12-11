@@ -56,7 +56,7 @@ func TestSaveReviewContinuationKeepsTheOriginalReviewAndReport(t *testing.T) {
 				string(content) != prepared.Body || prepared.File.Hash != state.ReviewTextHash(string(content)) {
 				t.Fatalf("unexpected continuation: %+v", prepared)
 			}
-			for _, value := range []string{req.Requirement, req.Handoff, rec.ParentID, reportPath} {
+			for _, value := range []string{req.Requirement, req.Handoff, rec.ParentID, reportPath, filepath.Join(filepath.Dir(reportPath), "report.ready.json"), rec.ID, "sha256"} {
 				if !strings.Contains(prepared.Body, value) {
 					t.Fatalf("material is missing %q: %s", value, prepared.Body)
 				}

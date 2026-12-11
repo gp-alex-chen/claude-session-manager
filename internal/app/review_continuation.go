@@ -72,11 +72,20 @@ func (a *App) SaveReviewContinuationFile(req ReviewContinuationRequest) (ReviewC
 		body += "\n## 本轮交付说明与文件\n\n" + req.Handoff + "\n"
 	}
 	body += "\n## 审核报告\n\n如交付说明包含文件摘要，请核对版本并说明差异。完成后给出本轮结论，并将完整的 UTF-8 Markdown 报告保存到已有的报告位置：\n" + reportPath + "\n"
+	body += reviewPublicationInstruction(rec, reportPath) + "\n"
 	hash := state.ReviewTextHash(body)
 	path, err := reviewfs.Write(rec.Dir, rec.ID, "continue-"+hash+".md", body)
 	if err != nil {
 		return ReviewContinuation{}, err
 	}
+	if rec.ReportPath == "" {
+		// Older reports live under the application's state root. Prepare the
+		// previously absent owned directory without replacing any materials.
+		if dir, dirErr := a.openReviewReportDirectory(rec, true); dirErr == nil {
+			dir.Close()
+		}
+	}
+	a.signalReviewFeedback()
 	return ReviewContinuation{
 		TargetID: rec.ChildID, Provider: rec.Provider, Dir: rec.Dir,
 		File: InstructionFile{Path: path, Hash: hash, Size: int64(len(body))}, Body: body,

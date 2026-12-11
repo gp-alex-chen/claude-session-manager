@@ -16,9 +16,12 @@ func TestEventDispatcherCoalescesEachDomainIndependently(t *testing.T) {
 	history := provider.Event{Kind: provider.EventHistoryChanged, Provider: provider.Claude}
 	usage := provider.Event{Kind: provider.EventUsageChanged, Provider: provider.Codex, RuntimeToken: "new-codex-fixture", SessionID: raw}
 	review := provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_feedback", ReviewID: "review-fixture"}
+	publication := provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_report", ReviewID: "review-fixture", ReportID: "report-one"}
+	secondPublication := publication
+	secondPublication.ReportID = "report-two"
 	file := provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "file_instruction", SessionID: "codex:" + raw}
 	for range 3 {
-		for _, e := range []provider.Event{status, history, usage, review, file} {
+		for _, e := range []provider.Event{status, history, usage, review, file, publication, secondPublication} {
 			d.enqueue(e)
 		}
 	}
@@ -33,7 +36,10 @@ func TestEventDispatcherCoalescesEachDomainIndependently(t *testing.T) {
 	if !batch.status || !reflect.DeepEqual(batch.history, []string{"claude"}) ||
 		!reflect.DeepEqual(batch.usage, []usageChange{{Provider: provider.Codex, RuntimeToken: "new-codex-fixture", SessionID: "codex:" + raw}}) ||
 		!reflect.DeepEqual(batch.quota, []quotaChange{{Provider: provider.Antigravity, Revision: 5}}) ||
-		len(batch.delivery) != 2 {
+		!reflect.DeepEqual(batch.delivery, []deliveryChange{
+			{Kind: "file_instruction", TargetID: "codex:" + raw}, {Kind: "review_feedback", ReviewID: "review-fixture"},
+			{Kind: "review_report", ReviewID: "review-fixture", ReportID: "report-one"}, {Kind: "review_report", ReviewID: "review-fixture", ReportID: "report-two"},
+		}) {
 		t.Fatalf("incorrect independent dirty sets: %+v", batch)
 	}
 	d.enqueue(provider.Event{Kind: provider.EventQuotaChanged, Provider: provider.Antigravity, Revision: 4})

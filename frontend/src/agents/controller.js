@@ -90,7 +90,7 @@ export function createAgentController(deps) {
     const provider = badge.dataset.provider || state.sessionProviders.get(id) || 'claude';
     badge.dataset.provider = provider;
     badge.classList.remove('open', 'running', 'blocked', 'idle', 'ended-anim', 'unread');
-    // Keep a busy badge's class and SVG in place so polling cannot restart its spin.
+    // Keep a working badge's class and identity SVG stable across status samples.
     if (kind !== 'working') badge.classList.remove('working');
     if (!['working', 'open', 'unknown-open', 'idle'].includes(kind)) badge.classList.remove('provider-status-icon');
     if (kind === 'working') {

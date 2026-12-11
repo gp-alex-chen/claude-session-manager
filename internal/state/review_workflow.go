@@ -72,36 +72,72 @@ func cancelQueuedReviewFeedback(doc *ReviewState, reviewID string) {
 // Reports are immutable snapshots. Re-reading identical native output reuses
 // the existing version; an edited feedback body never rewrites this report.
 func (s *Store) PutReviewReport(report ReviewReport) (ReviewReport, error) {
+	report, _, err := s.putReviewReport(report, nil)
+	return report, err
+}
+
+// PublishReviewReport is the automatic, version-confirmed delivery boundary.
+// Unlike deliberate manual selection it never reselects a historical report.
+// Recheck the relationship and deletion state inside the same document lease
+// that deduplicates the report and commits the new version.
+func (s *Store) PublishReviewReport(expected ReviewSession, report ReviewReport) (ReviewReport, bool, error) {
+	return s.putReviewReport(report, &expected)
+}
+
+func (s *Store) putReviewReport(report ReviewReport, expected *ReviewSession) (ReviewReport, bool, error) {
 	if !reviewID.MatchString(report.ID) || !validReviewText(report.Body, 64<<10) || len(report.SourceID) > 512 || len(report.Source) > 80 {
-		return ReviewReport{}, errors.New("审核报告为空、过长或格式无效（最多64 KiB）")
+		return ReviewReport{}, false, errors.New("审核报告为空、过长或格式无效（最多64 KiB）")
 	}
 	report.Hash = ReviewTextHash(report.Body)
-	err := s.mutateReviews(func(doc *ReviewState) error {
+	added := false
+	err := mutateJSONDocument(s, ".reviews.lock", "reviews.json", s.reviewsLocked, func(doc *ReviewState) (bool, error) {
+		if expected != nil {
+			matched := false
+			for _, rec := range doc.Sessions {
+				// Publication belongs to the durable review, not its changing
+				// native runtime/status projection (ChildID can bind later).
+				matched = matched || rec.ID == report.ReviewID && rec.ID == expected.ID && rec.ParentID == expected.ParentID &&
+					rec.RuntimeToken == expected.RuntimeToken && rec.Provider == expected.Provider && rec.Dir == expected.Dir &&
+					rec.ReportPath == expected.ReportPath
+			}
+			for _, op := range doc.Deletions {
+				if op.ReviewID == report.ReviewID {
+					return false, nil
+				}
+			}
+			if !matched {
+				return false, nil
+			}
+		}
 		if !reviewExists(doc, report.ReviewID) {
-			return errors.New("审核会话不存在")
+			return false, errors.New("审核会话不存在")
 		}
 		versions := 0
 		for _, old := range doc.Reports {
 			if old.ReviewID == report.ReviewID {
 				versions++
-				if old.Hash == report.Hash && old.SourceID == report.SourceID {
+				if old.Hash == report.Hash && (expected != nil || old.SourceID == report.SourceID) {
 					report = old
+					if expected != nil {
+						return false, nil
+					}
 					selectReviewReport(doc, report.ReviewID, report.ID)
-					return nil
+					return true, nil
 				}
 			}
 			if old.ID == report.ID {
-				return errors.New("报告标识已存在，不能覆盖历史版本")
+				return false, errors.New("报告标识已存在，不能覆盖历史版本")
 			}
 		}
 		if versions >= 50 {
-			return errors.New("每个审核最多保存50版报告")
+			return false, errors.New("每个审核最多保存50版报告")
 		}
 		doc.Reports = append(doc.Reports, report)
 		selectReviewReport(doc, report.ReviewID, report.ID)
-		return nil
+		added = true
+		return true, nil
 	})
-	return report, err
+	return report, added && err == nil, err
 }
 
 // Queueing is an explicit user action. Identical confirmation requests are
