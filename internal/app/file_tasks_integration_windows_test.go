@@ -23,6 +23,7 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
+	"golang.org/x/sys/windows"
 )
 
 // Explicit opt-in only: real AG, isolated profile, fake credentials and a
@@ -113,6 +114,14 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 			}
 			select {
 			case <-timer.C:
+				rows, _ := p.Status(context.Background())
+				t.Logf("isolated AG status at timeout: %+v; model requests=%d", rows, requests.Load())
+				entries, _ := os.ReadDir(filepath.Join(root, "runtimes"))
+				for _, entry := range entries {
+					if data, e := os.ReadFile(filepath.Join(root, "runtimes", entry.Name(), "snapshot.json")); e == nil {
+						t.Logf("isolated %s/snapshot.json: %s", entry.Name(), data)
+					}
+				}
 				outputMu.Lock()
 				tail := output
 				if len(tail) > 2500 {
@@ -213,5 +222,66 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 	if requests.Load() < 2 {
 		t.Fatal("missing loopback model requests")
 	}
-	t.Log("two file tasks received in the same native AG terminal; loopback model only")
+	// The review still launches the native TUI. Publishing the report is an
+	// application-level artifact contract, not an AG lifecycle hook.
+	reviewer, err := a.StartReviewSession(ReviewRequest{ParentID: key, ParentName: "A", Dir: project,
+		Provider: "antigravity", Requirement: "Give a short local review result."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait("initial native review identity", func() bool {
+		rows, _ := p.Status(context.Background())
+		for _, row := range rows {
+			if row.RuntimeToken == reviewer.RuntimeToken && row.IdentityConfirmed && row.State == "idle" && row.Cwd == project {
+				return true
+			}
+		}
+		return false
+	})
+	if starts.Load() != 2 {
+		t.Fatal("initial review did not use one independent native terminal", starts.Load())
+	}
+	if _, err := os.Stat(filepath.Join(profile, ".gemini", "config", "plugins", "theone-review-completion")); !os.IsNotExist(err) {
+		t.Fatal("review launch installed a completion hook", err)
+	}
+	// /exit closes AG itself; an ordinary launch can leave its host shell
+	// running. Wait on the exact isolated native process handles, not the
+	// shell's IsRunning flag, before cleaning up the temporary profile.
+	entries, err := os.ReadDir(filepath.Join(root, "runtimes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nativeHandles []windows.Handle
+	defer func() {
+		for _, h := range nativeHandles {
+			windows.CloseHandle(h)
+		}
+	}()
+	for _, entry := range entries {
+		data, e := os.ReadFile(filepath.Join(root, "runtimes", entry.Name(), "snapshot.json"))
+		var snapshot struct {
+			PID uint32 `json:"native_pid"`
+		}
+		if e != nil || json.Unmarshal(data, &snapshot) != nil || snapshot.PID == 0 {
+			t.Fatal("isolated native process proof unavailable", e)
+		}
+		h, e := windows.OpenProcess(windows.SYNCHRONIZE, false, snapshot.PID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		nativeHandles = append(nativeHandles, h)
+	}
+	if len(nativeHandles) != 2 {
+		t.Fatal("unexpected isolated native process count", len(nativeHandles))
+	}
+	for _, target := range []string{reviewer.RuntimeToken, token} {
+		a.terms.Write(target, []byte("/exit\r"))
+	}
+	for _, h := range nativeHandles {
+		if state, e := windows.WaitForSingleObject(h, 15000); e != nil || state != windows.WAIT_OBJECT_0 {
+			t.Fatal("isolated AG did not exit gracefully", state, e)
+		}
+	}
+	a.terms.CloseAll()
+	t.Log("two file tasks and independent native review identity; no observer plugin; loopback model only")
 }
