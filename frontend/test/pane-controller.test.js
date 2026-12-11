@@ -160,15 +160,17 @@ function paneDrag(fixture, source = 'pane-0') {
   return { icon, event, dataTransfer };
 }
 
-test('divider drag uses content size after the approved terminal card inset', () => {
-  const f = makeFixture();
-  f.documentRef.defaultView = { getComputedStyle: () => ({ paddingLeft: '14px', paddingRight: '14px', paddingTop: '14px', paddingBottom: '14px' }) };
-  f.controller.setLayout('split-cols-2');
-  const divider = f.controller.view.divider('vertical');
-  divider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 50, currentTarget: divider });
-  f.documentRef.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 62.8 });
-  assert.ok(Math.abs(parseFloat(f.terminalRoot.style.getPropertyValue('--terminal-split-columns-first')) - 0.7) < 1e-9);
-  f.documentRef.dispatchEvent({ type: 'pointerup', pointerId: 1 });
+test('divider drag uses actual CSS content size for both regular and compact card insets', () => {
+  for (const padding of [14, 4]) {
+    const f = makeFixture();
+    f.documentRef.defaultView = { getComputedStyle: () => ({ paddingLeft: `${padding}px`, paddingRight: `${padding}px`, paddingTop: `${padding}px`, paddingBottom: `${padding}px` }) };
+    f.controller.setLayout('split-cols-2');
+    const divider = f.controller.view.divider('vertical');
+    divider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 50, currentTarget: divider });
+    f.documentRef.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 50 + (100 - padding * 2 - 8) * 0.2 });
+    assert.ok(Math.abs(parseFloat(f.terminalRoot.style.getPropertyValue('--terminal-split-columns-first')) - 0.7) < 1e-9);
+    f.documentRef.dispatchEvent({ type: 'pointerup', pointerId: 1 });
+  }
 });
 
 test('dragging the provider icon swaps occupied panes and focuses the moved session', () => {
@@ -408,7 +410,7 @@ test('saved split ratios restore independently for each layout', () => {
   );
 });
 
-test('pane headers use provider, session, usage, and clear slots without a current marker', () => {
+test('pane headers combine identity, status, usage, and clear without a footer or current marker', () => {
   const fixture = makeFixture();
   const firstRoot = fixture.controller.view.paneRoot('pane-0');
   const firstHeader = firstRoot.children[0];
@@ -416,16 +418,17 @@ test('pane headers use provider, session, usage, and clear slots without a curre
   assert.deepEqual(firstHeader.children.map((child) => child.className), [
     'terminal-pane-provider',
     'terminal-pane-identity',
+    'terminal-pane-state',
     'terminal-pane-usage-summary',
     'terminal-pane-clear',
   ]);
-  assert.equal(firstRoot.children[1].className, 'terminal-pane-usage-details');
-  assert.equal(firstRoot.children[2].className, 'terminal-pane-body');
+  assert.deepEqual(firstRoot.children.map(child => child.className), ['terminal-pane-header', 'terminal-pane-usage-details', 'terminal-pane-body']);
   assert.equal(firstHeader.children[0].hidden, true);
   assert.match(firstRoot.getAttribute('aria-label'), /当前焦点/);
   assert.equal(fixture.controller.view.paneRoot('pane-1').children[0].children[0].getAttribute('aria-hidden'), 'true');
   assert.equal(firstHeader.children.some((child) => child.className === 'terminal-pane-title'), false);
-  assert.equal(firstHeader.children[2].disabled, true);
+  assert.equal(firstHeader.children[2].hidden, true, 'empty pane has no running status');
+  assert.equal(fixture.controller.view.paneUsageSummary('pane-0').disabled, true);
 });
 
 test('focused pane changes its border state without adding a label slot', () => {
@@ -453,29 +456,52 @@ test('pane product icon follows the assigned terminal and clearing preserves the
   assert.equal(surface.providerIcon.hidden,true);
 });
 
-test('pane footer follows actual waiting state and keeps CLI approval in the terminal', () => {
+test('header status follows actual waiting state and keeps CLI approval in the terminal', () => {
   const f = makeFixture();
   f.controller.showSession('a', { paneId: 'pane-0' });
   f.state.runningAgents.set('a', { waitingFor: 'approval' });
   f.controller.view.updateStatuses(f.state, () => 'blocked');
-  const footer = f.controller.view.paneRoot('pane-0').children[3];
-  assert.equal(footer.className, 'terminal-pane-footer');
-  assert.equal(footer.children[0].textContent, '待审批');
-  assert.equal(footer.children[1].textContent, '在 CLI 中处理审批');
+  const header = f.controller.view.paneRoot('pane-0').children[0];
+  const statusGroup = header.children.find(child => child.className === 'terminal-pane-state');
+  const [status, note] = statusGroup.children;
+  assert.equal(statusGroup.hidden, false);
+  assert.equal(status.textContent, '待审批');
+  assert.equal(note.textContent, '在 CLI 中处理审批');
+  assert.equal(note.hidden, false);
+  assert.match(status.title, /在 CLI 中处理审批/);
   f.controller.view.updateStatuses(f.state, () => 'working');
-  assert.equal(footer.children[0].textContent, '执行中');
+  assert.equal(status.textContent, '执行中');
+  assert.equal(note.hidden, true);
+  assert.equal(note.textContent, '', 'the project is already in the identity, not a second status');
   f.state.terminals.get('a').exited = true;
   f.controller.view.updateStatuses(f.state, () => 'blocked');
-  assert.equal(footer.children[0].textContent, '会话已退出');
-  assert.doesNotMatch(footer.children[1].textContent, /CLI/);
+  assert.equal(status.textContent, '会话已退出');
+  assert.doesNotMatch(status.title, /CLI/);
+  assert.equal(note.hidden, true);
   f.controller.clearPane('pane-0');
-  assert.equal(footer.hidden, true);
+  assert.equal(statusGroup.hidden, true);
+});
+
+test('switching a pane clears the old session approval guidance before the new status is applied', () => {
+  const f = makeFixture();
+  f.controller.showSession('a', {paneId: 'pane-0'});
+  f.state.runningAgents.set('a', {waitingFor: 'approval'});
+  f.controller.view.updateStatuses(f.state, () => 'blocked');
+  const group = f.controller.view.paneRoot('pane-0').children[0].children.find(child => child.className === 'terminal-pane-state');
+  const [status, note] = group.children;
+  assert.equal(note.textContent, '在 CLI 中处理审批');
+  f.controller.showSession('b', {paneId: 'pane-0'});
+  assert.equal(note.hidden, true);
+  assert.doesNotMatch(status.title, /待审批/);
+  f.controller.view.updateStatuses(f.state, () => 'working');
+  assert.equal(status.textContent, '执行中');
+  assert.equal(note.hidden, true);
 });
 
 test('pane shows Antigravity background tasks alongside input and approval waits', () => {
   const f = makeFixture();
   f.controller.showSession('a', { paneId: 'pane-0' });
-  const [status, note] = f.controller.view.paneRoot('pane-0').children[3].children;
+  const [status, note] = f.controller.view.paneRoot('pane-0').children[0].children.find(child => child.className === 'terminal-pane-state').children;
   f.state.runningAgents.set('a', { provider: 'antigravity', backgroundTasks: 1 });
   f.controller.view.updateStatuses(f.state, () => 'open');
   assert.equal(status.textContent, '等待输入 · 1 个后台任务运行中');

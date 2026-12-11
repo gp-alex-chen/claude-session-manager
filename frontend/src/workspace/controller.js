@@ -52,8 +52,9 @@ export function createWorkspaceController({ state, nodes, storage, documentRef,
     const summary = ['全部项目 · ' + opened + ' 已打开'];
     if (waiting.size) summary.push(waiting.size + ' 待处理');
     if (state.unreadSessions.size) summary.push(state.unreadSessions.size + ' 未读动态');
-    nodes['workspace-summary'].textContent = summary.join(' · ');
-    nodes['workspace-summary'].title = '全部项目中仍存活的终端，以及当前待处理和未读动态；不随导航筛选变化';
+    const summaryText = summary.join(' · ');
+    nodes['workspace-summary'].textContent = summaryText;
+    nodes['workspace-summary'].title = summaryText + '；全部项目中仍存活的终端，以及当前待处理和未读动态；不随导航筛选变化';
   }
 
   function setWidth(value, persist = true) {

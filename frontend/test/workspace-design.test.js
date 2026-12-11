@@ -17,12 +17,20 @@ test('workspace starts immediately and keeps theme switching in its existing too
   assert.doesNotMatch(source('styles/base.css'), /app-header|app-brand/);
 });
 
-test('approved workbench uses card spacing, neutral selection and two-line pane identity', () => {
+test('workbench retains inline context, neutral selection and pane identity', () => {
   const terminal = source('styles/terminal.css');
-  assert.match(terminal, /#workspace-toolbar\s*\{[^}]*min-height:\s*40px/);
   assert.match(terminal, /#workspace-context\s*\{[^}]*display:\s*flex/);
-  assert.match(terminal, /#terminal\.terminal-layout\s*\{[^}]*padding:\s*14px/);
-  assert.match(terminal, /#terminal \.terminal-pane-slot\s*\{[^}]*border-radius:\s*var\(--radius\)/);
   assert.match(source('styles/sidebar.css'), /\.session-item\.active\s*\{[^}]*background:\s*var\(--panel-2\)/);
   assert.match(source('panes/view.js'), /terminal-pane-identity/);
+});
+
+test('global notifications and the live workspace summary share the top toolbar without a bottom row', () => {
+  const html = source('index.html');
+  const terminal = html.indexOf('id="terminal"');
+  const toolbar = html.slice(html.indexOf('id="workspace-toolbar"'), terminal);
+  assert.match(toolbar, /<div id="status-bar"[^>]*role="status"[^>]*aria-live="polite"[^>]*>[\s\S]*?id="status-message"[\s\S]*?id="workspace-summary"/);
+  assert.doesNotMatch(html.slice(terminal), /id="status-bar"|id="status-message"|id="workspace-summary"/);
+  for (const id of ['status-bar', 'status-message', 'workspace-summary']) {
+    assert.equal([...html.matchAll(new RegExp(`id="${id}"`, 'g'))].length, 1);
+  }
 });

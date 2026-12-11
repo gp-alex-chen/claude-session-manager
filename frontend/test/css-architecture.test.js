@@ -66,9 +66,10 @@ test('themes define unique dark/light tokens without the old placeholder', () =>
 });
 
 test('all CSS variable references have a token declaration or dynamic ownership', () => {
-  const declared = new Set([
-    ...read('themes.css').matchAll(/--([\w-]+)\s*:/g),
-  ].map((match) => match[1]));
+  // Component-owned layout tokens (such as the shared header/popup height)
+  // are valid declarations as well as the global theme tokens.
+  const declared = new Set(fs.readdirSync(stylesDir).filter(name => name.endsWith('.css'))
+    .flatMap(name => [...read(name).matchAll(/--([\w-]+)\s*:/g)].map(match => match[1])));
   const dynamic = new Set([
     'dot', 'term-bg', 'theme-bg', 'theme-fg',
     'terminal-split-columns-first', 'terminal-split-columns-second',
@@ -139,16 +140,15 @@ test('the app animation switch is authoritative over system reduced-motion prefe
   assert.match(base, /html\[data-motion="off"\][\s\S]*?transition:\s*none\s*!important/);
 });
 
-test('terminal styles define adjustable pane geometries and divider tracks', () => {
+test('terminal styles preserve adjustable pane geometries, divider tracks and reachable input', () => {
   const terminal = read('terminal.css');
   const terminalPaneBlock = splitBlock(terminal, '#terminal-pane');
   const terminalBlock = splitBlock(terminal, '#terminal');
   assert.match(terminalPaneBlock, /min-height:\s*0/);
   assert.match(terminalBlock, /min-height:\s*0/);
   const terminalHostBlock = splitBlock(terminal, '\\.term-host');
-  assert.match(terminalHostBlock, /inset:\s*10px 2px 10px 10px/);
+  assert.match(terminalHostBlock, /position:\s*absolute/);
   assert.match(terminalHostBlock, /border:\s*0/);
-  assert.match(terminal, /#terminal \.terminal-pane-body \.term-host\s*\{\s*position:\s*absolute;\s*inset:\s*10px 2px 10px 10px;/);
   assert.match(terminal, /\.term-host \.xterm \.xterm-viewport\s*\{[\s\S]*?scrollbar-width:\s*none/);
   assert.match(terminal, /\.term-host \.xterm \.xterm-viewport::-webkit-scrollbar\s*\{[\s\S]*?width:\s*0/);
   for (const mode of ['single', 'split-rows-2', 'split-cols-2', 'split-main-left-3', 'grid-2x2']) {
@@ -177,9 +177,29 @@ test('terminal styles define adjustable pane geometries and divider tracks', () 
   assert.match(terminal, /terminal-pane-slot\.is-focused::after\s*\{\s*border-color:\s*var\(--accent\)/);
   assert.doesNotMatch(terminal, /terminal-pane-current/);
   assert.match(terminal, /terminal-pane-provider[\s\S]*flex:\s*0 0 18px/);
-  assert.match(terminal, /terminal-pane-usage-summary[\s\S]*flex:\s*0 0 auto/);
+  assert.match(splitBlock(terminal, '#terminal \\.terminal-pane-usage-summary'), /flex:\s*0 1 auto/);
   assert.match(terminal, /terminal-pane-usage-details[\s\S]*position:\s*absolute/);
   assert.doesNotMatch(terminal, /terminal-pane-title::after/);
+});
+
+test('compact CLI layout uses a single top row for status and keeps terminal insets small', () => {
+  const terminal = read('terminal.css');
+  const toolbar = splitBlock(terminal, '#workspace-toolbar');
+  assert.match(toolbar, /min-height:\s*32px/);
+  assert.doesNotMatch(splitBlock(terminal, '#status-bar'), /border-top:|min-height:|padding:/, 'inline notices must not create a separate vertical band');
+  const layout = splitBlock(terminal, '#terminal\\.terminal-layout');
+  assert.match(layout, /padding:\s*4px/);
+  assert.match(splitBlock(terminal, '#terminal\\[data-layout-mode="single"\\]'), /padding:\s*2px/);
+  assert.match(layout, /--terminal-pane-header-height:\s*34px/);
+  const header = splitBlock(terminal, '#terminal \\.terminal-pane-header');
+  assert.match(header, /flex:\s*0\s+0\s+var\(--terminal-pane-header-height\)/);
+  assert.match(splitBlock(terminal, '#terminal \\.terminal-pane-identity'), /display:\s*flex/);
+  assert.match(splitBlock(terminal, '#terminal \\.terminal-pane-usage-summary'), /flex-direction:\s*row/);
+  assert.match(splitBlock(terminal, '\\.term-host'), /inset:\s*3px\s+2px\s+3px\s+4px/);
+  assert.doesNotMatch(terminal, /\.terminal-pane-footer\b/);
+  const popover = splitBlock(terminal, '#terminal \\.terminal-pane-usage-details');
+  assert.match(popover, /top:\s*calc\(var\(--terminal-pane-header-height\)/);
+  assert.match(popover, /max-height:\s*calc\(100%\s*-\s*var\(--terminal-pane-header-height\)/);
 });
 
 test('complete selectors are owned by one CSS module', () => {
@@ -273,7 +293,7 @@ test('token usage surface owns accessible popover, compact groups, and responsiv
   const sidebar = read('sidebar.css');
   assert.match(terminal, /#status-message/);
   assert.match(terminal, /\.terminal-pane-usage-details[^{}]*\{[\s\S]*?transition:[^;]*180ms[^;]*cubic-bezier\(\.2,0,0,1\)/);
-  assert.match(terminal, /\.terminal-pane-usage-details[\s\S]*?max-height:\s*calc\(100% - 65px\)/);
+  assert.match(terminal, /\.terminal-pane-usage-details[\s\S]*?max-height:\s*calc\(100% - var\(--terminal-pane-header-height\) - 8px\)/);
   assert.match(terminal, /terminal-pane-usage-summary[\s\S]*?border-radius:\s*var\(--radius-sm\)[\s\S]*?background:/);
   assert.match(terminal, /\.usage-hero-grid[\s\S]*?display:\s*grid/);
   assert.match(terminal, /\.usage-compare-table/);
@@ -288,7 +308,13 @@ test('token usage is pane-local and no longer mounted in the top status bar', ()
   const terminal = read('terminal.css');
   const html = fs.readFileSync(path.join(sourceDir, 'index.html'), 'utf8');
   assert.match(terminal, /terminal-pane-usage-summary/);
-  assert.match(terminal, /terminal-pane-usage-details/);
+  const details = splitBlock(terminal, '#terminal \\.terminal-pane-usage-details');
+  assert.match(details, /position:\s*absolute/);
+  assert.match(details, /max-height:\s*[^;]+/);
+  assert.match(terminal, /\.terminal-pane-usage-details\[hidden\]\s*\{[^}]*display:\s*none/);
+  const shown = splitBlock(terminal, '#terminal \\.terminal-pane-usage-details:not\\(\\[hidden\\]\\)');
+  assert.match(shown, /opacity:\s*1/);
+  assert.match(shown, /transform:\s*translateY\(0\) scale\(1\)/, 'visible usage details must not rely on motion being enabled');
   assert.doesNotMatch(terminal, /#usage-summary/);
   assert.doesNotMatch(terminal, /#usage-details/);
   assert.doesNotMatch(html, /id="usage-summary"/);

@@ -84,6 +84,7 @@ test('toolbar follows focused session paths and counts only live terminals', () 
   assert.equal(f.nodes['workspace-project'].textContent,'beta');
   assert.equal(f.nodes['workspace-directory'].textContent,'C:/work/beta');
   assert.equal(f.nodes['workspace-summary'].textContent,'全部项目 · 2 已打开');
+  assert.match(f.nodes['workspace-summary'].title,/全部项目 · 2 已打开/, 'truncation must retain the real counts in the tooltip');
 });
 
 test('success timeout cannot clear a later warning and stop releases timers and drag listeners', () => {
