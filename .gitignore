@@ -4,6 +4,10 @@ frontend/dist/
 
 # Local Windows builds and test binaries
 .codex-build/
+
+# Temporary AI task artifacts
+.tmp/
+
 *.exe
 *.exe.old
 *.exe.update-*.old
