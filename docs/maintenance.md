@@ -264,7 +264,7 @@ Codex 的真实 Windows 检查独立执行，普通单测仅使用 fake 传输�
 go test -tags integration ./internal/provider/... -run 'TestCodex' -v
 ```
 
-这些测试在隔离 CODEX_HOME 中检查历史/恢复 RPC、ConPTY 启动、原生 remote TUI 新建/resume、身份与清理。实时用量测试使用 loopback Responses SSE 假模型，让真实 Codex 执行唯一合成提示，验证 completed、TUI 回复和 input/cache/output/reasoning 快照贯通；主请求恰好一次，已识别的独立标题 schema 请求由假服务返回合法 JSON，不能混入主线程统计。不使用真实凭据或会话，不调用外部模型。合成历史/模型夹具限定 `codex-cli 0.161.0`，其他版本明确 skip；普通 ConPTY 启动测试独立运行。这些检查不能代替真实模型任务、真实审批交互或 GUI 人工验收。
+这些测试在隔离 CODEX_HOME 中检查历史/恢复 RPC、ConPTY 启动、原生 remote TUI 新建/resume、身份与清理。实时用量测试使用 loopback Responses SSE 假模型，让真实 Codex 执行唯一合成提示，验证 completed、TUI 回复和 input/cache/output/reasoning 快照贯通；主请求恰好一次，已识别的独立标题 schema 请求由假服务返回合法 JSON，不能混入主线程统计。不使用真实凭据或会话，不调用外部模型。合成历史/模型夹具记录实际安装的 Codex CLI 版本，不再根据固定版本白名单跳过集成测试；仅 CLI 无法定位时明确 skip，实际协议、夹具或断言不兼容应报告失败。需要恢复并发送模拟模型请求的合成历史使用相同的本地 fake model provider，不在 resume 时更换原会话 provider；TUI 用显式 bracketed paste 注入提示，等可见回显再提交，不依赖粘贴节奏推断。普通 ConPTY 启动测试独立运行。CLI `0.175.0` 已通过全部隔离集成用例。这些检查不能代替真实模型任务、真实审批交互或 GUI 人工验收。
 
 普通测试重点覆盖：state TempDir/事务、terminal fake PTY 与锁边界、agent fake Fetcher 取消、App 命令/存储编排、前端 Node 内置测试和 fake DOM。修改前端后必须先 `npm run build`，因为 `frontend/dist` 会被 Go embed。
 

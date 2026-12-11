@@ -57,7 +57,7 @@ func TestCodexNativeToolsCatalogAndLegacyResumeIntegration(t *testing.T) {
 		emitSharedFixtureResponse(w, map[string]any{"type": "message", "id": "msg_native_fixture", "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": "native fixture done", "annotations": []any{}}}})
 	}))
 	defer model.Close()
-	bin, home, dir, oldID, env := codexIntegrationFixture(t)
+	bin, home, dir, oldID, env := codexIntegrationFixtureForProvider(t, "local_fixture")
 	config := fmt.Sprintf("model=\"test-model\"\nmodel_provider=\"local_fixture\"\n[model_providers.local_fixture]\nname=\"Local fixture\"\nbase_url=%q\nwire_api=\"responses\"\nrequires_openai_auth=false\nsupports_websockets=false\n[features]\nplugins=false\nremote_control=false\n", model.URL+"/v1")
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)

@@ -27,6 +27,7 @@ import (
 // fixture. Token counts come from the fixture, never a paid/external model.
 func TestCodexNativeTokenUsageLocalModelIntegration(t *testing.T) {
 	diagnostics := &integrationDiagnostics{}
+	terminalOutput := &integrationDiagnostics{}
 	var requests atomic.Int32
 	var titleRequests atomic.Int32
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +130,6 @@ func TestCodexNativeTokenUsageLocalModelIntegration(t *testing.T) {
 	}
 	var once sync.Once
 	defer once.Do(func() { p.Close() })
-	var ready, typed, reply atomic.Bool
 	go func() {
 		buf := make([]byte, 8192)
 		for {
@@ -138,15 +138,7 @@ func TestCodexNativeTokenUsageLocalModelIntegration(t *testing.T) {
 				return
 			}
 			text := string(buf[:n])
-			if strings.Contains(strings.ToLower(text), "test-model") {
-				ready.Store(true)
-			}
-			if strings.Contains(text, "SYNTHETIC_LOCAL_TEST") {
-				typed.Store(true)
-			}
-			if strings.Contains(text, "SYNTHETIC_REPLY") {
-				reply.Store(true)
-			}
+			terminalOutput.Write(buf[:n])
 			if strings.Contains(text, "\x1b[6n") {
 				p.Write([]byte("\x1b[1;1R"))
 			}
@@ -162,15 +154,21 @@ func TestCodexNativeTokenUsageLocalModelIntegration(t *testing.T) {
 	sent := false
 	submitted := false
 	for {
+		output := terminalOutput.String()
+		ready := strings.Contains(strings.ToLower(output), "test-model")
+		typed := strings.Contains(output, "SYNTHETIC_LOCAL_TEST")
+		reply := strings.Contains(output, "SYNTHETIC_REPLY")
 		statuses, _ := live.Status(ctx)
 		if len(statuses) == 1 {
-			if statuses[0].State == "idle" && ready.Load() && !sent {
+			if statuses[0].State == "idle" && ready && !sent {
 				sent = true
-				if _, err := p.Write([]byte("SYNTHETIC_LOCAL_TEST")); err != nil {
+				// A complete bracketed paste is one explicit input operation. Do
+				// not rely on the native TUI's unbracketed paste-burst heuristics.
+				if _, err := p.Write([]byte("\x1b[200~SYNTHETIC_LOCAL_TEST\x1b[201~")); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if sent && typed.Load() && !submitted {
+			if sent && typed && !submitted {
 				submitted = true
 				if _, err := p.Write([]byte("\r")); err != nil {
 					t.Fatal(err)
@@ -187,7 +185,7 @@ func TestCodexNativeTokenUsageLocalModelIntegration(t *testing.T) {
 				if titleRequests.Load() > 1 {
 					t.Fatal("unexpected title request retries", titleRequests.Load())
 				}
-				if reply.Load() {
+				if reply {
 					break
 				}
 			}
@@ -198,7 +196,7 @@ func TestCodexNativeTokenUsageLocalModelIntegration(t *testing.T) {
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			t.Fatalf("local model turn timed out; ready=%v sent=%v typed=%v submitted=%v requests=%d status=%#v", ready.Load(), sent, typed.Load(), submitted, requests.Load(), statuses)
+			t.Fatalf("local model turn timed out; ready=%v sent=%v typed=%v submitted=%v requests=%d status=%#v; TUI tail=%q; server tail=%q", ready, sent, typed, submitted, requests.Load(), statuses, terminalOutput.tail(4096), diagnostics.tail(4096))
 		}
 	}
 	ids, err := live.RestorableSessions(ctx, true)
@@ -241,4 +239,14 @@ func (d *integrationDiagnostics) String() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.Buffer.String()
+}
+
+func (d *integrationDiagnostics) tail(limit int) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	b := d.Buffer.Bytes()
+	if len(b) > limit {
+		b = b[len(b)-limit:]
+	}
+	return string(b)
 }

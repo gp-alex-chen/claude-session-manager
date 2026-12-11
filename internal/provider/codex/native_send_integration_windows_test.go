@@ -122,21 +122,9 @@ func TestNativeToolSendsToLegacyTerminalAndPreservesDraftIntegration(t *testing.
 		emitSharedFixtureResponse(w, map[string]any{"type": "message", "id": "msg_native_send", "role": "assistant", "phase": "final_answer", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}})
 	}))
 	defer model.Close()
-	bin, home, dir, _, env := codexIntegrationFixture(t)
 	// The legacy fixture must also point at the local fake provider. Real
 	// resumed sessions correctly retain their saved provider selection.
-	rollouts, err := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "*.jsonl"))
-	if err != nil || len(rollouts) != 1 {
-		t.Fatal(rollouts, err)
-	}
-	data, err := os.ReadFile(rollouts[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := strings.Replace(string(data), `"model_provider":"openai"`, `"model_provider":"local_fixture"`, 1)
-	if err := os.WriteFile(rollouts[0], []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
+	bin, home, dir, _, env := codexIntegrationFixtureForProvider(t, "local_fixture")
 	config := fmt.Sprintf("model=\"test-model\"\nmodel_provider=\"local_fixture\"\n[model_providers.local_fixture]\nname=\"Local fixture\"\nbase_url=%q\nwire_api=\"responses\"\nrequires_openai_auth=false\nsupports_websockets=false\n[features]\nplugins=false\nremote_control=false\n[projects.%q]\ntrust_level=\"trusted\"\n", model.URL+"/v1", dir)
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
