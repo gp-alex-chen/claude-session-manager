@@ -5,7 +5,7 @@ import { createSessionArchive } from './archive.js';
 import { createSessionIdentities } from './identities.js';
 import { isLiveTerminal, resolveLiveSessionToken } from './identity.js';
 import { leafOf } from '../utils.js';
-import { listSig, terminalForSession } from './pairing.js';
+import { terminalForSession } from './pairing.js';
 import { dirIdentity, renderSessionList, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
 import { projectNavigationStats } from './presentation.js';
 import { reviewHierarchy, retainReviewParents } from '../reviews/hierarchy.js';
@@ -106,7 +106,7 @@ export function createSessionController(deps) {
     },
     setIntervalFn, clearIntervalFn, nowFn,
   });
-  const {autoRefreshSessions, loadSessions, requestHistoryRefresh, renderSessions, toggleProvider} = history;
+  const {loadSessions, requestHistoryRefresh, renderSessions} = history;
 
   function renderEmptyNavigation() {
     const historyIncomplete = history.hasWarnings();
@@ -609,34 +609,22 @@ export function createSessionController(deps) {
   windowRef.addEventListener('blur', hideContextMenu);
 
   return {
-    autoRefreshSessions,
     closeRealSession,
-    deleteSession,
     initialize,
-    listSig,
     loadSessions,
-    loadProjects,
-    loadProjectFavorites,
     openFromList,
-    openFolder,
-    pairNewSessions,
     handleTerminalExit,
     handleAgentIdentities,
     refreshFoldState,
-    refreshHidden,
     requestHistoryRefresh,
-    renderSessions,
     refreshUsageLabels,
     renameSession,
     start,
     startNew,
     openReviewSession,
     forgetDeletedReview,
-    chooseNewAgent,
-    toggleProjectFavorite,
     stop,
     syncActiveHighlight,
-    toggleProvider,
     refreshSessionVisibility: renderNavigation,
   };
 }

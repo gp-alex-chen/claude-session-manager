@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createAppState} from '../src/state/app-state.js';
 import {createSessionHistory} from '../src/sessions/history.js';
 import {createSessionRestore} from '../src/sessions/restore.js';
+import {FakeNode, fixtureElement, clickProvider} from './fixtures/session-ui.js';
 
 const deferred = () => {
   let resolve;
@@ -18,15 +19,16 @@ const events = () => {
 function historyFixture(backend) {
   const state = createAppState(), documentRef = events(), windowRef = events(), timers = new Map(), rendered = [];
   let timerID = 0, now = 0, generation = 0;
-  const history = createSessionHistory({state, backend, documentRef, windowRef,
-    getProviders: () => [{id: 'claude'}, {id: 'codex'}], getGeneration: () => generation,
+  const filterRoot = new FakeNode();
+  const history = createSessionHistory({state, backend, documentRef, windowRef, filterRoot, el: fixtureElement,
+    getProviders: () => [{id: 'claude', name: 'Claude'}, {id: 'codex', name: 'Codex'}], getGeneration: () => generation,
     getRestoringIDs: () => [], isInitializing: () => false, isLaunching: () => false,
     prepareProviderRows: (id, rows) => rows.filter(row => (row.provider || 'claude') === id),
     withAntigravityAlias: row => row, isDeleted: () => false, pairNewSessions: async () => {}, hasPendingAdoptions: () => false,
     beginArchiveRequest: () => 1, isArchiveCurrent: () => true, replaceArchiveRows() {}, syncArchiveView() {}, refreshHidden() {},
     onRowsChanged: rows => rendered.push(rows.map(row => row.name)), onNoticeChanged() {}, setStatus() {},
     setIntervalFn: callback => {timers.set(++timerID, callback);return timerID;}, clearIntervalFn: id => timers.delete(id), nowFn: () => now});
-  return {history, state, timers, rendered, documentRef, windowRef, setNow: value => {now = value;}, advanceGeneration: () => generation++};
+  return {history, state, timers, rendered, documentRef, windowRef, filterRoot, setNow: value => {now = value;}, advanceGeneration: () => generation++};
 }
 
 test('history supersedes UI commits while retaining every startup partial callback', async () => {
@@ -39,7 +41,7 @@ test('history supersedes UI commits while retaining every startup partial callba
     partials.push(result.succeededProviders[0]);if (result.succeededProviders[0] === 'claude') claudeReady.resolve();
   }});
   await claudeReady.promise;assert.deepEqual(f.rendered.at(-1), ['First']);
-  await f.history.toggleProvider('codex');assert.deepEqual(f.rendered.at(-1), ['Latest']);
+  await clickProvider(f.filterRoot, 'codex');assert.deepEqual(f.rendered.at(-1), ['Latest']);
   codex.resolve({sessions: [{id: 'codex:old', provider: 'codex', name: 'Stale'}], succeededProviders: ['codex'], archivedSessions: []});
   assert.equal((await startup).status, null);assert.deepEqual(partials, ['claude', 'codex']);
   assert.deepEqual(f.history.getRows().map(row => row.name), ['Latest']);
@@ -55,7 +57,7 @@ test('history stop and restart own one timer and reject a late read from the old
   pending.resolve([]);assert.equal(await read, null);assert.deepEqual(f.rendered, []);
   f.history.start();f.history.initializeFilter();assert.equal(f.timers.size, 1);
   assert.equal(f.windowRef.handlers.has('focus'), true);
-  assert.equal(await f.history.autoRefreshSessions(), true, 'a late old load must not leave the restarted history busy');
+  assert.equal(await f.history.requestHistoryRefresh(['claude', 'codex']), true, 'a late old load must not leave the restarted history busy');
   f.history.pause();f.history.stop();f.advanceGeneration();f.history.invalidateRequests();
 });
 

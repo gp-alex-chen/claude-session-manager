@@ -4,6 +4,7 @@ import {createAppState} from '../src/state/app-state.js';
 import {createSessionProjects} from '../src/sessions/projects.js';
 import {createSessionArchive} from '../src/sessions/archive.js';
 import {createSessionIdentities} from '../src/sessions/identities.js';
+import {session} from './fixtures/session-ui.js';
 
 const deferred = () => {
   let resolve;
@@ -43,6 +44,8 @@ test('projects bind import once and reject chooser and load results from an olde
   const current = generation, loading = projects.loadProjects(() => current === generation);
   generation++;state.projects = ['synthetic/current'];load.resolve(['synthetic/old']);
   assert.equal(await loading, false);assert.deepEqual(state.projects, ['synthetic/current']);assert.equal(renders, 0);
+  await projects.loadProjects();await projects.loadProjects();
+  assert.equal(button.count('click'), 1, 'project refreshes must not rebind the import control');
 });
 
 test('project removal updates normalized import and favorite lists and retains live-session notice', async () => {
@@ -96,9 +99,49 @@ test('identity pairing keeps Claude FIFO and serializes backend adoption', async
   const f = identityFixture({AdoptSession: (token, id) => {calls.push([token, id]);return calls.length === 1 ? first.promise : Promise.resolve();}});
   f.state.pendingNew.push({token: 'new-1', dir: 'work'}, {token: 'new-2', dir: 'work'});
   f.state.terminals.set('new-1', {});f.state.terminals.set('new-2', {});
-  const pairing = f.identities.pairNewSessions([{id: 'one', dir: 'work', name: 'One'}, {id: 'two', dir: 'work', name: 'Two'}]);
+  const old = session('old', 'work', 'Old');
+  f.setHistory([old]);
+  const pairing = f.identities.pairNewSessions([old, session('one', 'work', 'One'), session('two', 'work', 'Two')]);
   assert.deepEqual(calls, [['new-1', 'one']]);assert.equal(f.state.realToNew.get('two'), 'new-2');
   first.resolve();await pairing;assert.deepEqual(calls, [['new-1', 'one'], ['new-2', 'two']]);
+  assert.equal(f.identities.hasPendingAdoptions(), false);
+});
+
+test('identity retries a failed durable adoption on the next history observation', async () => {
+  const calls = [];
+  const f = identityFixture({AdoptSession: async (token, id) => {
+    calls.push([token, id]);
+    if (calls.length === 1) throw new Error('disk full');
+  }});
+  const old = session('old', 'work', 'Old');
+  const rows = [old, session('real-retry', 'work', 'Retry')];
+  f.setHistory([old]);
+  f.state.pendingNew.push({token: 'new-retry', dir: 'work'});
+  f.state.terminals.set('new-retry', {});
+  await f.identities.pairNewSessions(rows);
+  assert.deepEqual(calls, [['new-retry', 'real-retry']]);
+  assert.equal(f.identities.hasPendingAdoptions(), true);
+  assert.match(f.events.at(-1), /disk full/);
+  f.setHistory(rows);
+  await f.identities.pairNewSessions(rows);
+  assert.deepEqual(calls, [['new-retry', 'real-retry'], ['new-retry', 'real-retry']]);
+  assert.equal(f.identities.hasPendingAdoptions(), false);
+});
+
+test('terminal exit drops a failed adoption rather than retrying a dead runtime', async () => {
+  let attempts = 0;
+  const f = identityFixture({AdoptSession: async () => { attempts++; throw new Error('token exited'); }});
+  const old = session('old', 'work', 'Old');
+  const rows = [old, session('real-dead', 'work', 'Dead')];
+  f.setHistory([old]);
+  f.state.pendingNew.push({token: 'new-dead', dir: 'work'});
+  f.state.terminals.set('new-dead', {});
+  await f.identities.pairNewSessions(rows);
+  assert.equal(f.identities.hasPendingAdoptions(), true);
+  f.identities.handleTerminalExit('new-dead');
+  f.setHistory(rows);
+  await f.identities.pairNewSessions(rows);
+  assert.equal(attempts, 1);
   assert.equal(f.identities.hasPendingAdoptions(), false);
 });
 

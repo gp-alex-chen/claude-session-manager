@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -500,7 +501,7 @@ func TestAdoptedSessionSurvivesShutdownAndRestoresByRealID(t *testing.T) {
 }
 
 func TestUpdatePersistenceFailureKeepsRunningSession(t *testing.T) {
-	a, _, _, dir := testApp(t)
+	a, store, _, dir := testApp(t)
 	blocker := filepath.Join(dir, "not-a-directory")
 	if err := os.WriteFile(blocker, []byte("block"), 0o644); err != nil {
 		t.Fatal(err)
@@ -514,7 +515,13 @@ func TestUpdatePersistenceFailureKeepsRunningSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.store = state.NewStore(blocker)
-	defer a.terms.CloseAll()
+	defer func() {
+		// Restore the writable fixture for teardown. Otherwise the exiting
+		// reader may retry the failed persistence after TempDir removes the
+		// blocking file, recreating the directory during cleanup.
+		a.store = store
+		a.terms.CloseAll()
+	}()
 	applied := false
 	ready := false
 	err := a.applyDownloadedUpdate("downloaded.exe", func(string, bool) error {
@@ -663,27 +670,40 @@ func TestSessionListLogsCatalogReadWarnings(t *testing.T) {
 }
 
 func TestFrontendBindingMethodsRemainPresent(t *testing.T) {
-	typ := reflect.TypeOf(&App{})
-	want := []string{
-		"LoadReviewState", "ListReviewModels", "SaveReviewRule", "DeleteReviewRule", "StartReviewSession", "SaveReviewContinuationFile",
-		"GetReviewHandoff", "ChooseReviewArtifact", "GetReviewFeedbackView", "CaptureReviewReport", "QueueReviewFeedback", "CancelReviewFeedback",
-		"ChooseInstructionFile", "PrepareFileInstruction", "SendFileInstruction", "ListFileInstructions",
-		"SaveReviewFeedbackFile",
-		"GetReviewDeleteInfo", "DeleteNativeReview", "CheckReviewDeletion",
-		"CheckForUpdate", "UpdateToLatest", "RenameSession", "DeleteSession", "UnhideSession",
-		"GetOpenSessions", "GetShell", "ShellInstalled", "SetShell", "ListSessions", "ListHiddenSessions",
-		"StartSession", "StartNew", "AdoptSession", "TermWrite", "TermResize", "TermKill", "NotifyBeep", "DebugLog",
-		"StartNewAgent", "ListAgentProviders",
-		"GetAgents", "GetVersion", "GetUsageSummary", "GetCodexResetCredits", "ConsumeCodexResetCredit",
-		"ListProjects", "ChooseProjectDir", "AddProject", "DeleteProject", "OpenFolder", "OpenTerminalPath",
-		"ListProjectFavorites", "SetProjectFavorite",
-		"LoadPreferences", "SetPreference",
-		"GetNotificationConfig", "SetNotificationConfig", "GetNotificationStatus", "TestNotification", "SetNotificationAttention",
-		"ListSessionsForProviders", "ListHiddenSessionsForProviders", "RefreshSessionsForProviders",
-		"GetOpenSessionRefs", "SetCompletionBadge", "SetTaskbarStatus", "ReferenceCodexSession",
+	data, err := os.ReadFile(filepath.Join("..", "..", "frontend", "test", "fixtures", "wails-contract.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range want {
-		if _, ok := typ.MethodByName(name); !ok {
+	var contract map[string][]json.RawMessage
+	if err := json.Unmarshal(data, &contract); err != nil || len(contract) == 0 {
+		t.Fatalf("invalid Wails binding contract: %v", err)
+	}
+	typ := reflect.TypeOf(&App{})
+	seen := make(map[string]bool, len(contract))
+	for i := 0; i < typ.NumMethod(); i++ {
+		method := typ.Method(i)
+		// These two exported methods are Wails lifecycle callbacks, not UI bindings.
+		if method.Name == "Startup" || method.Name == "Shutdown" {
+			continue
+		}
+		args, ok := contract[method.Name]
+		if !ok {
+			t.Errorf("unexpected Go binding %s", method.Name)
+			continue
+		}
+		seen[method.Name] = true
+		if args == nil || method.Type.IsVariadic() || method.Type.NumIn()-1 != len(args) {
+			t.Errorf("binding %s: Go accepts %d arguments, contract has %d", method.Name, method.Type.NumIn()-1, len(args))
+			continue
+		}
+		for j, arg := range args {
+			if err := json.Unmarshal(arg, reflect.New(method.Type.In(j+1)).Interface()); err != nil {
+				t.Errorf("binding %s argument %d disagrees with Go type %v: %v", method.Name, j, method.Type.In(j+1), err)
+			}
+		}
+	}
+	for name := range contract {
+		if !seen[name] {
 			t.Errorf("missing binding method %s", name)
 		}
 	}

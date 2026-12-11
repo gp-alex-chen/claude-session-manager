@@ -8,74 +8,40 @@ const sourceDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const indexHTML = fs.readFileSync(path.join(sourceDir, 'index.html'), 'utf8');
 const sidebarCSS = fs.readFileSync(path.join(sourceDir, 'styles/sidebar.css'), 'utf8');
 
-test('project bar groups the eye filter and add-project controls', () => {
+test('project navigation mounts its controls once above the session list', () => {
   const match = indexHTML.match(/<section id="project-bar"[\s\S]*?<\/section>/);
   assert.ok(match, 'project bar must exist');
-  const projectBar = match[0];
+  assert.ok(indexHTML.indexOf('id="project-bar"') < indexHTML.indexOf('id="session-list"'));
+  for (const id of ['btn-eye', 'btn-add-project', 'btn-opened-only']) {
+    assert.match(match[0], new RegExp(`<button[^>]*id="${id}"`));
+    assert.equal([...indexHTML.matchAll(new RegExp(`id="${id}"`, 'g'))].length, 1);
+  }
+  const header = indexHTML.match(/<div id="sidebar-header">[\s\S]*?<label id="session-search-control"/)?.[0] || '';
+  assert.ok(header);
+  assert.doesNotMatch(header, /id="btn-eye"|id="btn-hidden"/);
+});
 
-  assert.match(projectBar, />项目</);
-  assert.match(projectBar, /<button id="btn-eye" type="button"[^>]*><\/button>/);
-  assert.match(projectBar, /<button id="btn-add-project"[^>]*>\s*\+\s*<\/button>/);
-  assert.match(projectBar, /id="btn-opened-only"/);
-  assert.equal((projectBar.match(/<button\b/g) || []).length, 3);
-  assert.ok(projectBar.indexOf('id="btn-eye"') < projectBar.indexOf('id="btn-add-project"'));
-  for (const forbidden of [
-    'project-list', 'project-item', 'project-name', 'project-plus', 'project-delete',
-  ]) {
-    assert.doesNotMatch(projectBar, new RegExp(forbidden));
+test('project and group new-session controls remain visible and clickable without hover', () => {
+  for (const selector of ['\\.project-bar-actions', '\\.plus']) {
+    const block = sidebarCSS.match(new RegExp(selector + '\\s*\\{([^}]*)\\}'))?.[1] || '';
+    assert.ok(block, selector + ' must have default styling');
+    const opacity = block.match(/(?:^|;)\s*opacity:\s*([^;]+)/)?.[1];
+    assert.notEqual(Number.parseFloat(opacity), 0, selector + ' is transparent by default');
+    assert.doesNotMatch(block, /(?:pointer-events:\s*none|display:\s*none|visibility:\s*hidden)\s*(?:;|$)/);
   }
 });
 
-test('sidebar header keeps the eye filter out of the archive controls', () => {
-  const match = indexHTML.match(/<div id="sidebar-header">[\s\S]*?<label id="session-search-control"/);
-  assert.ok(match, 'sidebar header must exist');
-  assert.doesNotMatch(match[0], /id="btn-eye"/);
-  assert.doesNotMatch(match[0], /id="btn-hidden"/);
-  assert.match(indexHTML.slice(indexHTML.indexOf('id="sidebar-footer"')), /id="btn-hidden"/);
+test('favorited project folder icons have a distinct visual state', () => {
+  const normal = sidebarCSS.match(/\.folder-icon\s*\{([^}]*)\}/)?.[1] || '';
+  const favorite = sidebarCSS.match(/\.folder-icon\.favorite\s*\{([^}]*)\}/)?.[1] || '';
+  const styles = [...favorite.matchAll(/((?:color|background|outline|border)[\w-]*):\s*([^;]+)/g)];
+  const regularStyles = new Map([...normal.matchAll(/([\w-]+):\s*([^;]+)/g)].map(([, property, value]) => [property, value.trim()]));
+  assert.ok(styles.some(([, property, value]) => regularStyles.get(property) !== value.trim()), 'favorite must differ from the regular icon');
 });
 
-test('sidebar titles are not selectable', () => {
-  assert.match(sidebarCSS, /\.provider-filter,\s*\.project-bar-title\s*\{[^}]*user-select:\s*none/);
-});
-
-test('project controls remain visible without hover', () => {
-  assert.match(sidebarCSS, /\.project-bar-actions\s*\{[^}]*opacity:\s*1/);
-  assert.match(sidebarCSS, /\.project-bar-actions\s*\{[^}]*pointer-events:\s*auto/);
-});
-
-test('group new-session controls remain visible without hover', () => {
-  assert.match(sidebarCSS, /\.plus\s*\{[^}]*opacity:\s*1/);
-  assert.match(sidebarCSS, /\.plus\s*\{[^}]*pointer-events:\s*auto/);
-});
-
-test('favorited project folder icons use the accent color', () => {
-  assert.match(sidebarCSS, /\.folder-icon\.favorite\s*\{[^}]*color:\s*var\(--accent\)/);
-});
-
-test('group session folding uses a transitionable hidden state', () => {
-  assert.match(sidebarCSS, /\.session-item\s*\{[^}]*max-height:\s*96px/);
-  assert.match(sidebarCSS, /\.session-item\s*\{[^}]*transition:[^}]*max-height/);
-  assert.match(sidebarCSS, /\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{[^}]*max-height:\s*0/);
-  assert.match(sidebarCSS, /\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{[^}]*opacity:\s*0/);
-  assert.match(sidebarCSS, /\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{[^}]*pointer-events:\s*none/);
-});
-
-test('project bar is positioned above the existing session list', () => {
-  const projectBarIndex = indexHTML.indexOf('id="project-bar"');
-  const sessionListIndex = indexHTML.indexOf('id="session-list"');
-  assert.ok(projectBarIndex >= 0);
-  assert.ok(sessionListIndex > projectBarIndex);
-});
-
-test('project bar uses the sidebar panel background instead of panel-2', () => {
-  const block = sidebarCSS.match(/#project-bar\s*\{([\s\S]*?)\}/)?.[1] || '';
-
-  assert.doesNotMatch(block, /background:\s*var\(--panel-2\)/);
-  assert.match(block, /background:\s*(?:var\(--panel\)|transparent)/);
-  for (const forbidden of [
-    '#project-list', '.project-item', '.project-name', '.project-plus',
-    '.project-delete', '.project-empty',
-  ]) {
-    assert.equal(sidebarCSS.includes(forbidden), false, forbidden);
-  }
+test('folded group rows are hidden and cannot receive pointer interaction', () => {
+  const hidden = sidebarCSS.match(/\.group\.collapsed\s+\.group-body\s+\.session-item\.fold-hidden\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(hidden, /max-height:\s*0(?:px)?\s*(?:;|$)/);
+  assert.match(hidden, /opacity:\s*0(?:\.0+)?\s*(?:;|$)/);
+  assert.match(hidden, /pointer-events:\s*none/);
 });

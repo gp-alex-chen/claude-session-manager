@@ -292,10 +292,6 @@ export function createSessionHistory({
     if (pendingHistoryRefresh.size) void refreshScheduledHistory().catch(() => {});
   }
 
-  function autoRefreshSessions() {
-    return refreshScheduledHistory(historyProviders());
-  }
-
   function reconcileHistory() {
     const now = nowFn();
     // Claude needs a fresh directory to pair the first saved session with its
@@ -389,8 +385,8 @@ export function createSessionHistory({
     documentRef.removeEventListener?.('visibilitychange', refreshHistoryOnFocus);
     windowRef.removeEventListener?.('focus', refreshHistoryOnFocus);
   }
-  return {historyResponse, loadSessions, loadHistorySnapshot, autoRefreshSessions, requestHistoryRefresh,
+  return {historyResponse, loadSessions, loadHistorySnapshot, requestHistoryRefresh,
     flushPendingHistory, renderSessions, renderCurrent, getRows, getClaudeHistory, updateHistoryName, removeSession,
-    initializeFilter, toggleProvider, getFilterGeneration, hasLoadedSessions, hasWarnings, isLoading, isStarted,
+    initializeFilter, getFilterGeneration, hasLoadedSessions, hasWarnings, isLoading, isStarted,
     preflightClaude, invalidateHistory, invalidateRequests, start, pause, stop};
 }
