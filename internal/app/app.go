@@ -26,13 +26,14 @@ import (
 )
 
 type SessionInfo struct {
-	ID       string `json:"id"`
-	Dir      string `json:"dir"`
-	Name     string `json:"name"`
-	Alias    string `json:"alias,omitempty"`
-	Time     string `json:"time"`
-	Provider string `json:"provider"`
-	RawID    string `json:"rawId"`
+	ID          string `json:"id"`
+	Dir         string `json:"dir"`
+	Name        string `json:"name"`
+	Alias       string `json:"alias,omitempty"`
+	Time        string `json:"time"`
+	UpdatedAtMs int64  `json:"updatedAtMs,omitempty"`
+	Provider    string `json:"provider"`
+	RawID       string `json:"rawId"`
 }
 
 // App is the Wails facade and the composition root of the domain coordinators.
@@ -371,10 +372,14 @@ func (a *App) formatProviderSessions(list []provider.Session, succeeded []provid
 			name, alias = n, n
 		}
 		when := "时间未知"
+		var updatedAtMs int64
 		if !s.Time.IsZero() {
 			when = s.Time.Format("01-02 15:04")
+			if ms := s.Time.UnixMilli(); ms > 0 {
+				updatedAtMs = ms
+			}
 		}
-		row := SessionInfo{ID: key, Dir: s.Dir, Name: name, Alias: alias, Time: when, Provider: string(s.Ref.Provider), RawID: s.Ref.ID}
+		row := SessionInfo{ID: key, Dir: s.Dir, Name: name, Alias: alias, Time: when, UpdatedAtMs: updatedAtMs, Provider: string(s.Ref.Provider), RawID: s.Ref.ID}
 		if hidden[key] {
 			result.ArchivedSessions = append(result.ArchivedSessions, row)
 		} else {

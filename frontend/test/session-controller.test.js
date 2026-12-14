@@ -406,7 +406,7 @@ test('a restored Codex terminal switched to another thread cannot be opened or c
   assert.equal(f.state.terminals.get(filterCodex.id).labelText,label,'renaming old history must not rename the switched terminal');
   f.state.selectedProviders = new Set(['claude']);
   f.controller.refreshSessionVisibility();
-  assert.deepEqual(visibleIDs(f),[filterClaude.id,'codex:01900000-0000-7000-8000-000000000002']);
+  assert.deepEqual(visibleIDs(f),['codex:01900000-0000-7000-8000-000000000002',filterClaude.id]);
 });
 
 function makeFilterFixture(options = {}) {
@@ -529,7 +529,7 @@ test('saved imports and prior open sessions survive a fresh renderer without imp
   persisted.open = [...first.state.terminals.keys()];
   const restarted = make(); await restarted.controller.initialize();
   assert.deepEqual(restarted.state.projects, ['C:/chosen']);
-  assert.deepEqual(visibleIDs(restarted), ['selected', 'restored']);
+  assert.deepEqual(visibleIDs(restarted), ['restored', 'selected']);
   assert.equal(restarted.state.terminals.has('restored'), true);
   assert.deepEqual(restarted.projectAddCalls, []);
   restarted.controller.closeRealSession('restored');
@@ -2374,4 +2374,72 @@ test('a startup batch returned after stop is released without restoring or paint
  f.controller.stop();finish();await initializing;
  assert.equal(showedProgress,true);
  assert.deepEqual(opened,[]);assert.deepEqual(ended,['late']);assert.deepEqual(visibleIDs(f),[]);
+});
+
+test('opened Antigravity sessions and newer cross-provider history sort ahead of unopened Codex sessions', async () => {
+ const dir='C:\\synthetic';
+ const codexNewest={id:'codex:01900000-0000-7000-8000-000000000011',provider:'codex',dir,name:'Codex Newest',time:'12-14 11:00',updatedAtMs:4000};
+ const codexOlder={id:'codex:01900000-0000-7000-8000-000000000012',provider:'codex',dir,name:'Codex Older',time:'12-14 10:00',updatedAtMs:2000};
+ const agyOpen={id:'antigravity:01900000-0000-7000-8000-000000000021',provider:'antigravity',dir,name:'Agy Open',time:'12-14 09:00',updatedAtMs:1000};
+ const agyClosedNewest={id:'antigravity:01900000-0000-7000-8000-000000000022',provider:'antigravity',dir,name:'Agy Closed Newest',time:'12-14 11:10',updatedAtMs:5000};
+ const claudeArchived={id:'claude-archived',provider:'claude',dir,name:'Claude Archived',time:'12-14 08:00',updatedAtMs:1000};
+ const agyArchived={id:'antigravity:01900000-0000-7000-8000-000000000023',provider:'antigravity',dir,name:'Agy Archived Newer',time:'12-14 11:20',updatedAtMs:6000};
+ const byProvider={
+  claude:{sessions:[],archivedSessions:[claudeArchived]},
+  codex:{sessions:[codexNewest,codexOlder],archivedSessions:[]},
+  antigravity:{sessions:[agyClosedNewest,agyOpen],archivedSessions:[agyArchived]},
+ };
+ const f=makeFilterFixture({
+  ListProjects:async()=>[dir],
+  nowFn:()=>9000,
+  ListAgentProviders:async()=>[
+   {id:'claude',name:'Claude',hasHistory:true},
+   {id:'codex',name:'Codex',hasHistory:true},
+   {id:'antigravity',name:'Antigravity',hasHistory:true},
+  ],
+  GetOpenSessionRefs:async()=>[{id:agyOpen.id,provider:'antigravity'}],
+  BeginSessionRestore:async()=>({token:'restore-1',history:{sessions:byProvider.antigravity.sessions,archivedSessions:byProvider.antigravity.archivedSessions,succeededProviders:['antigravity'],warnings:[]}}),
+  RestoreSession:async()=>{},
+  EndSessionRestore:async()=>{},
+  StartNewAgent:async()=>'new-antigravity-1',
+  read:async ids=>({
+   sessions:ids.flatMap(id=>byProvider[id]?.sessions||[]),
+   archivedSessions:ids.flatMap(id=>byProvider[id]?.archivedSessions||[]),
+   succeededProviders:ids,warnings:[],
+  }),
+ });
+ await f.controller.initialize();
+ assert.deepEqual(visibleIDs(f),[agyOpen.id,agyClosedNewest.id,codexNewest.id,codexOlder.id]);
+ await f.controller.startNew(dir,'antigravity');
+ assert.deepEqual(visibleIDs(f),['new-antigravity-1',agyOpen.id,agyClosedNewest.id,codexNewest.id,codexOlder.id]);
+ f.hiddenButton.click();
+ const archivedNames=f.hiddenPanel.children.map(row=>row.children[0].textContent);
+ assert.deepEqual(archivedNames,['Agy Archived Newer','Claude Archived']);
+});
+
+test('non-favorited project with an opened Antigravity session ranks ahead of projects with only unopened Codex sessions while favorites stay pinned', async () => {
+ const dirFav='C:\\work\\fav';
+ const dirCodex='C:\\work\\codex-only';
+ const dirAgy='C:\\work\\agy-open';
+ const codexRow={id:'codex:01900000-0000-7000-8000-000000000031',provider:'codex',dir:dirCodex,name:'Codex Closed',updatedAtMs:9000};
+ const agyRow={id:'antigravity:01900000-0000-7000-8000-000000000032',provider:'antigravity',dir:dirAgy,name:'Agy Open',updatedAtMs:1000};
+ const favRow={id:'claude-fav',provider:'claude',dir:dirFav,name:'Fav Closed',updatedAtMs:500};
+ const byProvider={claude:[favRow],codex:[codexRow],antigravity:[agyRow]};
+ const f=makeFilterFixture({
+  ListProjects:async()=>[dirCodex,dirAgy,dirFav],
+  ListProjectFavorites:async()=>[dirFav],
+  ListAgentProviders:async()=>[
+   {id:'claude',name:'Claude',hasHistory:true},
+   {id:'codex',name:'Codex',hasHistory:true},
+   {id:'antigravity',name:'Antigravity',hasHistory:true},
+  ],
+  GetOpenSessionRefs:async()=>[{id:agyRow.id,provider:'antigravity'}],
+  BeginSessionRestore:async()=>({token:'restore-2',history:{sessions:[agyRow],succeededProviders:['antigravity'],warnings:[]}}),
+  RestoreSession:async()=>{},
+  EndSessionRestore:async()=>{},
+  read:async ids=>({sessions:ids.flatMap(id=>byProvider[id]||[]),succeededProviders:ids,warnings:[]}),
+ });
+ await f.controller.initialize();
+ const groupDirs=f.listRoot.children.filter(node=>node.className==='group').map(node=>node.children[0].dataset.dir);
+ assert.deepEqual(groupDirs,['c:/work/fav','c:/work/agy-open','c:/work/codex-only']);
 });

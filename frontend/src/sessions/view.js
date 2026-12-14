@@ -3,6 +3,7 @@ import { formatProjectUsage, formatProjectUsageTitle } from '../usage/format.js'
 import { paintProviderStatusIcon, renderProviderBadge } from './provider-icons.js';
 import { beginReferenceDrag, endReferenceDrag } from './reference-drag.js';
 import { sessionPresentation, projectNavigationStats } from './presentation.js';
+import { orderProjectGroups } from './order.js';
 import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
 
 export function dirIdentity(dir) {
@@ -114,30 +115,13 @@ export function renderSessionList({
     });
   }
 
-  const favoriteOrder = new Map();
-  for (const projectDir of Array.isArray(favoriteProjects) ? favoriteProjects : []) {
-    const identity = dirIdentity(projectDir);
-    if (identity && !favoriteOrder.has(identity)) favoriteOrder.set(identity, favoriteOrder.size);
-  }
-  const orderedGroups = [...groups.values()];
-  orderedGroups.forEach((group, index) => { group.order = index; });
-  orderedGroups.sort((left, right) => {
-    const leftRank = favoriteOrder.get(left.identity);
-    const rightRank = favoriteOrder.get(right.identity);
-    if (leftRank !== undefined || rightRank !== undefined) {
-      if (leftRank === undefined) return 1;
-      if (rightRank === undefined) return -1;
-      return leftRank - rightRank;
-    }
-    return left.order - right.order;
-  });
+  const orderedGroups = orderProjectGroups(groups.values(), favoriteProjects, { identify: dirIdentity });
 
   const labels = projectLabels(orderedGroups);
   listRoot.innerHTML = '';
-  for (const { identity, dir, projectDir, items } of orderedGroups) {
+  for (const { identity, dir, projectDir, items, favorite: isFavorite } of orderedGroups) {
     const startDir = projectDir || dir;
     const isProject = Boolean(projectDir);
-    const isFavorite = favoriteOrder.has(identity);
     const group = el('div', 'group');
     if (!forceExpanded && state.collapsedDirs.has(identity)) group.classList.add('collapsed');
     const head = el('div', 'group-head');

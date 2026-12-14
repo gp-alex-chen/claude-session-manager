@@ -1,4 +1,5 @@
 import {attachModalBehavior} from '../ui/modal.js';
+import {mergeProviderRows} from './order.js';
 import {listSig} from './pairing.js';
 import {dirIdentity, renderHiddenSessions} from './view.js';
 
@@ -50,7 +51,7 @@ export function createSessionArchive({
 
   function visibleArchivedSessions() {
     const imported = importedDirectories();
-    return getProviders().flatMap(({id}) => archiveByProvider.get(id) || []).map(withAntigravityAlias).filter(item => imported.has(dirIdentity(item.dir))
+    return mergeProviderRows(getProviders(), archiveByProvider, withAntigravityAlias).filter(item => imported.has(dirIdentity(item.dir))
       && state.selectedProviders.has(item.provider || 'claude'));
   }
 

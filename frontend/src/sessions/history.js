@@ -1,5 +1,6 @@
 import {listSig} from './pairing.js';
 import {providerForSession} from './identity.js';
+import {mergeProviderRows} from './order.js';
 import {renderProviderBadge} from './provider-icons.js';
 
 const HISTORY_CHECK_MS = 5000;
@@ -183,7 +184,7 @@ export function createSessionHistory({
   }
 
   function cachedProviderRows(cache) {
-    return getProviders().flatMap(({ id }) => cache.get(id) || []).map(withAntigravityAlias);
+    return mergeProviderRows(getProviders(), cache, withAntigravityAlias);
   }
 
   async function commitHistory(result, request, selection, isCurrent = () => true) {

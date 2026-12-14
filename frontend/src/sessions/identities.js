@@ -3,7 +3,7 @@ import {pairPendingSessions, terminalForSession} from './pairing.js';
 import {dirIdentity} from './view.js';
 
 export function createSessionIdentities({
-  state, backend, terminalController, paneController, setStatus, onPair,
+  state, backend, terminalController, paneController, setStatus, onPair, nowFn = Date.now,
   getLastLoaded, getClaudeHistory, updateHistoryName,
   renderHistory, renderNavigation, navigationSessions, syncActiveHighlight,
   removeHistorySession, removeArchivedSession, syncArchiveView,
@@ -133,8 +133,9 @@ export function createSessionIdentities({
         const name = info.name || 'Codex 会话 · ' + id.slice(6, 14);
         const pending = state.pendingNew.find(item => item.token === token);
         if (!pending || !pending.identityKnown || pending.name !== name || previousID) {
+          const updatedAtMs = pending?.updatedAtMs || nowFn();
           state.pendingNew = state.pendingNew.filter(item => item.token !== token);
-          state.pendingNew.push({ token, dir: info.cwd || terminal.dir, provider: 'codex', name, identityKnown: true });
+          state.pendingNew.push({ token, dir: info.cwd || terminal.dir, provider: 'codex', name, identityKnown: true, updatedAtMs });
           terminal.labelText = name;
           changed = true;
         }
@@ -156,6 +157,8 @@ export function createSessionIdentities({
       state.realToNew.set(id, token);
       state.closedTokens.delete(id);
       if (state.unreadSessions.delete(token)) state.unreadSessions.add(id);
+      const pending = state.pendingNew.find(item => item.token === token);
+      const updatedAtMs = history?.updatedAtMs || nativeSessions.get(token)?.updatedAtMs || pending?.updatedAtMs || nowFn();
       state.pendingNew = state.pendingNew.filter(item => item.token !== token);
       terminal.labelText = name;
       terminal.dir = dir;
@@ -163,7 +166,7 @@ export function createSessionIdentities({
       state.sessionNames.set(token, name);
       state.sessionDirs.set(id, dir);
       state.sessionProviders.set(id, 'codex');
-      nativeSessions.set(token, { id, dir, name, provider: 'codex', time: '已打开' });
+      nativeSessions.set(token, { id, dir, name, provider: 'codex', time: '已打开', updatedAtMs });
       const review = state.reviewSessions?.find(rec => rec.runtimeToken === token && !rec.childId);
       if (review) review.childId = id;
       changed = true;

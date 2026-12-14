@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
@@ -130,5 +133,35 @@ func TestOpenSessionRefsDecodeProviderIdentityAndSkipInvalidKeys(t *testing.T) {
 	want := []OpenSessionRef{{ID: id, Provider: "claude"}, {ID: "codex:" + id, Provider: "codex"}}
 	if !reflect.DeepEqual(refs, want) || !containsLog(*logs, "忽略无效恢复会话") {
 		t.Fatalf("refs=%v logs=%v", refs, *logs)
+	}
+}
+
+func TestFormatProviderSessionsExposesUpdatedAtMsAndSortsAcrossProviders(t *testing.T) {
+	a, _, _, _ := testApp(t)
+	older := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 12, 14, 11, 20, 30, 500_000_000, time.UTC)
+	id1 := "01900000-0000-7000-8000-000000000001"
+	id2 := "01900000-0000-7000-8000-000000000002"
+	id3 := "01900000-0000-7000-8000-000000000003"
+	result := a.formatProviderSessions([]provider.Session{
+		{Ref: provider.SessionRef{Provider: provider.Codex, ID: id1}, Dir: "fixture", Name: "Codex old", Time: older},
+		{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id2}, Dir: "fixture", Name: "Agy unknown"},
+		{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id3}, Dir: "fixture", Name: "Agy new", Time: newer},
+	}, []provider.ID{provider.Codex, provider.Antigravity}, nil)
+	if len(result.Sessions) != 3 {
+		t.Fatalf("sessions=%+v", result.Sessions)
+	}
+	if result.Sessions[0].Name != "Agy new" || result.Sessions[0].UpdatedAtMs != newer.UnixMilli() {
+		t.Fatalf("newest=%+v want=%d", result.Sessions[0], newer.UnixMilli())
+	}
+	if result.Sessions[1].Name != "Codex old" || result.Sessions[1].UpdatedAtMs != older.UnixMilli() {
+		t.Fatalf("older=%+v want=%d", result.Sessions[1], older.UnixMilli())
+	}
+	if result.Sessions[2].Name != "Agy unknown" || result.Sessions[2].UpdatedAtMs != 0 {
+		t.Fatalf("unknown=%+v", result.Sessions[2])
+	}
+	raw, err := json.Marshal(result.Sessions[2])
+	if err != nil || strings.Contains(string(raw), "updatedAtMs") {
+		t.Fatalf("zero updatedAtMs must be omitted from JSON: %s err=%v", raw, err)
 	}
 }

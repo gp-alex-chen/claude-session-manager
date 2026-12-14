@@ -4,6 +4,7 @@ import { createSessionProjects } from './projects.js';
 import { createSessionArchive } from './archive.js';
 import { createSessionIdentities } from './identities.js';
 import { isLiveTerminal, resolveLiveSessionToken } from './identity.js';
+import { orderNavigationSessions, sessionTimestamp } from './order.js';
 import { leafOf } from '../utils.js';
 import { terminalForSession } from './pairing.js';
 import { dirIdentity, renderSessionList, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
@@ -58,7 +59,7 @@ export function createSessionController(deps) {
   let navigationEmpty = false;
   let emptySignature = '';
   const identities = createSessionIdentities({
-    state, backend, terminalController, paneController, setStatus, onPair,
+    state, backend, terminalController, paneController, setStatus, onPair, nowFn,
     getLastLoaded: () => history.getRows(), getClaudeHistory: () => history.getClaudeHistory(),
     updateHistoryName: (...args) => history.updateHistoryName(...args),
     renderHistory: () => history.renderCurrent(), renderNavigation, navigationSessions, syncActiveHighlight,
@@ -295,17 +296,21 @@ export function createSessionController(deps) {
   }
 
   function navigationSessions() {
+    const rows = history.getRows();
     const pendingTokens = new Set(state.pendingNew.filter(item => item.provider === 'codex').map(item => item.token));
     const observedAntigravity = new Set(state.pendingNew.filter(item => item.provider === 'antigravity').map(item => item.observedID).filter(Boolean));
-    const historyIDs = new Set(history.getRows().filter(item => !pendingTokens.has(item.id)).map(item => item.id));
+    const historyByID = new Map(rows.map(item => [item.id, item]));
+    const historyIDs = new Set(rows.filter(item => !pendingTokens.has(item.id)).map(item => item.id));
     const native = identities.nativeRows(historyIDs);
     const temporarySessions = state.pendingNew
       .filter((item) => item.provider && item.provider !== 'claude')
       .filter((item) => isOpened({ id: item.token, temporary: true }))
       .map((item) => ({ id: item.token, dir: item.dir, name: item.name, provider: item.provider,
+        updatedAtMs: Math.max(sessionTimestamp(item), sessionTimestamp(historyByID.get(item.observedID))),
         temporary: true, time: item.provider === 'antigravity' ? '退出时确认保存 · 下次启动恢复'
           : item.identityKnown ? '等待 Codex 保存会话 · 暂不恢复' : '正在建立 Codex 会话' }));
-    return reviewHierarchy([...visibleHistory(history.getRows()).filter(item => !pendingTokens.has(item.id) && !observedAntigravity.has(item.id)), ...native, ...temporarySessions], state.reviewSessions, state, history.getRows());
+    const hierarchy = reviewHierarchy([...visibleHistory(rows).filter(item => !pendingTokens.has(item.id) && !observedAntigravity.has(item.id)), ...native, ...temporarySessions], state.reviewSessions, state, rows);
+    return orderNavigationSessions(hierarchy, { isOpened });
   }
 
   function isOpened(session) {
@@ -385,7 +390,7 @@ export function createSessionController(deps) {
       terminalController.openTab(token, label);
       const terminal = state.terminals.get(token);
       if (terminal) { terminal.dir = dir; terminal.provider = provider; }
-      state.pendingNew.push(provider === 'claude' ? { token, dir } : { token, dir, provider, name: label });
+      state.pendingNew.push(provider === 'claude' ? { token, dir } : { token, dir, provider, name: label, updatedAtMs: nowFn() });
       if (provider === 'codex') identities.refreshObservations();
       if (provider !== 'claude') renderSessions(history.getRows());
       else renderNavigation();
@@ -413,7 +418,7 @@ export function createSessionController(deps) {
     terminalController.openTab(token, label);
     const terminal = state.terminals.get(token);
     if (terminal) { terminal.dir = rec.dir; terminal.provider = rec.provider; }
-    if (rec.provider !== 'claude') state.pendingNew.push({token, dir: rec.dir, provider: rec.provider, name: label});
+    if (rec.provider !== 'claude') state.pendingNew.push({token, dir: rec.dir, provider: rec.provider, name: label, updatedAtMs: nowFn()});
     state.collapsedDirs.delete(dirIdentity(rec.dir));
     if (rec.provider === 'codex') identities.refreshObservations();
     renderNavigation();

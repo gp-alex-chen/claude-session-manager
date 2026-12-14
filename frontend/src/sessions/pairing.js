@@ -1,5 +1,5 @@
 export function listSig(list) {
-  return list.map((session) => [session.id, session.dir, session.name, session.time, session.provider || 'claude'].join('|')).join('\n');
+  return list.map((session) => [session.id, session.dir, session.name, session.time, session.updatedAtMs || '', session.provider || 'claude'].join('|')).join('\n');
 }
 
 // A restored token can keep its original key while the native TUI switches
