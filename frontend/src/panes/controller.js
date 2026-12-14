@@ -106,7 +106,7 @@ export function createPaneController(deps) {
   });
   const ResizeObserverCtor = deps.ResizeObserverCtor || globalThis.ResizeObserver;
 
-  let sessionOptions = [];
+  const sessionOptions = new Map();
   let started = false;
   let currentMode = normalizeLayoutMode(readStorage(storageRef, LAYOUT_STORAGE_KEY));
   const splitRatios = readSplitRatios(storageRef);
@@ -187,15 +187,18 @@ export function createPaneController(deps) {
   function sessionOptionList() {
     const options = [];
     const assigned = new Set(state.panes.map((pane) => pane.token).filter(Boolean));
-    for (const session of state.terminals.values()) {
-      if (!session || (session.exited && !assigned.has(session.token))) continue;
-      const label = session.labelText || session.name || session.token;
+    // Keep navigation order, then include new terminals not yet in history.
+    for (const token of new Set([...sessionOptions.keys(), ...state.terminals.keys()])) {
+      const session = state.terminals.get(token);
+      if (!session || (session.exited && !assigned.has(token))) continue;
+      const item = sessionOptions.get(token);
+      const label = (!session.exited && item?.label) || session.labelText || session.name || token;
       options.push({
-        token: session.token,
+        token,
         label: session.exited ? label + '（已退出）' : label,
         disabled: Boolean(session.exited),
-        provider: session.provider || state.sessionProviders.get(session.token) || 'claude',
-        dir: session.dir || state.sessionDirs.get(state.newToReal.get(session.token) || session.token) || '',
+        provider: item?.provider || session.provider || state.sessionProviders.get(token) || 'claude',
+        dir: session.dir || item?.dir || state.sessionDirs.get(state.newToReal.get(token) || token) || '',
       });
     }
     return options;
@@ -311,13 +314,7 @@ export function createPaneController(deps) {
     const mode = normalizeLayoutMode(state.layoutMode);
     view.setLayout(mode);
     view.setSplitRatios(splitRatios[mode]);
-    const optionsByToken = new Map(sessionOptionList().map((item) => [item.token, item]));
-    for (const option of sessionOptions) {
-      const current = optionsByToken.get(option.token);
-      if (!current) continue;
-      optionsByToken.set(option.token, current.disabled ? current : option);
-    }
-    view.updatePanes(state.panes, [...optionsByToken.values()]);
+    view.updatePanes(state.panes, sessionOptionList(), state.projectFavorites);
     view.setFocusedPane(state.focusedPaneId);
     onChange?.(state);
   }
@@ -535,24 +532,19 @@ export function createPaneController(deps) {
   }
 
   function setSessionOptions(options) {
-    const byToken = new Map(sessionOptionList().map((item) => [item.token, item]));
+    sessionOptions.clear();
     if (Array.isArray(options)) {
       for (const item of options) {
         const token = item.token || state.realToNew.get(item.id) || item.id;
         if (!item.temporary && state.newToReal.has(token) && state.newToReal.get(token) !== item.id) continue;
-        if (!token || !byToken.has(token)) continue;
-        const session = state.terminals.get(token);
-        const label = item.label || item.name || item.id;
-        byToken.set(token, {
-          token,
-          label: session?.exited ? label + '（已退出）' : label,
-          disabled: Boolean(session?.exited),
-          provider: item.provider || session?.provider || state.sessionProviders.get(token) || 'claude',
-          dir: session?.dir || item.dir || state.sessionDirs.get(item.id || token) || '',
+        if (!token || !state.terminals.has(token)) continue;
+        sessionOptions.set(token, {
+          label: item.label || item.name || item.id,
+          provider: item.provider,
+          dir: item.dir || state.sessionDirs.get(item.id || token),
         });
       }
     }
-    sessionOptions = [...byToken.values()];
     syncView();
   }
 

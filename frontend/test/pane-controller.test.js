@@ -787,6 +787,47 @@ test('clicking a pane selector updates the pane without stealing native select f
   assert.deepEqual(fixture.focuses.at(-1), ['a', { focus: false }]);
 });
 
+test('pane picker groups by project, preserves navigation order and swaps sessions across projects', () => {
+  const { controller, state } = makeFixture();
+  state.projectFavorites = ['D:/server/api'];
+  controller.initialize();
+  controller.setLayout('split-cols-2');
+  controller.setSessionOptions([
+    { token: 'c', label: 'Third', dir: 'C:/client/api', provider: 'antigravity' },
+    { token: 'b', label: 'Second', dir: 'd:/server/api/', provider: 'codex' },
+    { token: 'a', label: 'First', dir: 'c:\\CLIENT\\api\\', provider: 'codex' },
+    { token: 'closed', dir: 'D:/closed', label: 'Not running' },
+  ]);
+  const selector = controller.view.paneSelector('pane-0');
+  const [empty, ...groups] = selector.children;
+  assert.equal(empty.value, '');
+  assert.equal(empty.textContent, '选择运行中的会话');
+  assert.deepEqual(groups.map(group => group.label), ['api · server', 'api · client', '未指定项目']);
+  assert.ok(groups.every(group => group.tagName === 'OPTGROUP'));
+  assert.deepEqual(groups.map(group => group.children.map(option => option.value)), [['b'], ['c', 'a'], ['d']]);
+  assert.equal(groups[1].children[0].textContent, 'Third · Antigravity');
+  assert.equal(groups[1].children[0].title, 'Third · Antigravity · C:/client/api');
+  assert.equal(selector.value, 'a');
+  assert.equal(selector.title, 'First · Codex · c:\\CLIENT\\api\\');
+  selector.value = 'b';
+  selector.dispatchEvent({ type: 'change' });
+  assert.deepEqual(state.panes.slice(0, 2).map(pane => pane.token), ['b', 'a']);
+  selector.value = '';
+  selector.dispatchEvent({ type: 'change' });
+  assert.equal(state.layoutMode, 'single');
+  assert.equal(selector.value, 'a');
+  assert.equal(controller.view.paneSelector('pane-1').value, '');
+});
+
+test('the picker has only its placeholder when no session is open', () => {
+  const { controller, state } = makeFixture();
+  state.terminals.clear();
+  controller.initialize();
+  controller.setSessionOptions([]);
+  const selector = controller.view.paneSelector('pane-0');
+  assert.deepEqual(selector.children.map(option => option.value), ['']);
+});
+
 test('an exited assigned session keeps its pane label and disabled selector option', () => {
   const fixture = makeFixture();
   fixture.controller.initialize();
@@ -796,8 +837,10 @@ test('an exited assigned session keeps its pane label and disabled selector opti
   fixture.controller.handleTerminalExit('a');
 
   const selector = fixture.controller.view.paneSelector('pane-0');
-  const selected = selector.children.find((option) => option.value === 'a');
+  const group = selector.children.find(item => item.label === '未指定项目');
+  const selected = group.children.find((option) => option.value === 'a');
   assert.equal(selector.value, 'a');
   assert.equal(selected.disabled, true);
-  assert.equal(selected.textContent, 'Session a（已退出） · Claude · 未指定项目');
+  assert.equal(selected.textContent, 'Session a（已退出） · Claude');
+  assert.equal(selected.title, 'Session a（已退出） · Claude · 未指定项目');
 });

@@ -5,16 +5,8 @@ import {
   PANE_IDS,
 } from './presets.js';
 import { renderProviderBadge } from '../sessions/provider-icons.js';
-import { leafOf } from '../utils.js';
+import { groupSessionsByProject } from '../sessions/view.js';
 import { sessionPresentation } from '../sessions/presentation.js';
-
-function sessionOptionLabel(option, fullPath = false) {
-  if (!option.token) return option.label;
-  const provider = option.provider || 'claude';
-  const agent = provider[0].toUpperCase() + provider.slice(1);
-  const project = option.dir ? (fullPath ? option.dir : leafOf(option.dir.replace(/[\\/]+$/, ''))) : '未指定项目';
-  return option.label + ' · ' + agent + ' · ' + project;
-}
 
 function defaultElement(documentRef, tag, className, text) {
   const element = documentRef.createElement(tag);
@@ -277,25 +269,38 @@ export function createPaneView(deps) {
     }
   }
 
-  function updatePanes(paneState, sessionOptions = []) {
-    const options = [{ token: '', label: '选择运行中的会话' }, ...sessionOptions];
+  function updatePanes(paneState, sessionOptions = [], favoriteProjects = []) {
+    const { orderedGroups, labels } = groupSessionsByProject(sessionOptions, { favoriteProjects });
+    const placeholder = '选择运行中的会话';
     for (const paneStateItem of paneState) {
       const pane = panes.get(paneStateItem.id);
       if (!pane) continue;
       const previousToken = pane.selector.value;
-      pane.selector.replaceChildren?.();
-      for (const optionInfo of options) {
-        const option = el('option');
-        option.value = optionInfo.token;
-        option.textContent = sessionOptionLabel(optionInfo);
-        option.title = sessionOptionLabel(optionInfo, true);
-        option.disabled = Boolean(optionInfo.disabled);
-        pane.selector.appendChild(option);
+      const empty = el('option', '', placeholder);
+      empty.value = '';
+      pane.selector.replaceChildren(empty);
+      let selected;
+      for (const { identity, dir, items } of orderedGroups) {
+        const group = el('optgroup');
+        group.label = labels.get(identity);
+        group.title = identity ? dir : group.label;
+        for (const item of items) {
+          const provider = item.provider || 'claude';
+          const agent = provider[0].toUpperCase() + provider.slice(1);
+          const option = el('option', '', item.label + ' · ' + agent);
+          option.value = item.token;
+          option.title = option.textContent + ' · ' + (identity ? item.dir : group.label);
+          option.disabled = Boolean(item.disabled);
+          group.appendChild(option);
+          if (item.token === paneStateItem.token) {
+            selected = { ...item, context: agent + ' · ' + group.label, title: option.title };
+          }
+        }
+        pane.selector.appendChild(group);
       }
       pane.selector.value = paneStateItem.token || '';
-      const selected = sessionOptions.find((item) => item.token === paneStateItem.token);
-      pane.title.textContent = selected?.label || '选择运行中的会话';
-      pane.context.textContent = selected ? sessionOptionLabel({ ...selected, label: '' }).replace(/^ · /, '') : '从左侧选择会话或通过项目 + 新建';
+      pane.title.textContent = selected?.label || placeholder;
+      pane.context.textContent = selected?.context || '从左侧选择会话或通过项目 + 新建';
       pane.context.title = selected?.dir || '';
       setHidden(pane.empty, Boolean(paneStateItem.token));
       setHidden(pane.stateGroup, !paneStateItem.token);
@@ -318,7 +323,7 @@ export function createPaneView(deps) {
         pane.root.dataset.provider = pane.providerIcon.dataset.provider;
         pane.providerIcon.appendChild(renderProviderBadge({ provider: selected.provider || 'claude', el }));
       } else delete pane.root.dataset.provider;
-      pane.selector.title = selected ? sessionOptionLabel(selected, true) : '选择运行中的会话';
+      pane.selector.title = selected?.title || placeholder;
       pane.usageSummary.disabled = true;
       pane.usageSummary.setAttribute?.(
         'aria-label',

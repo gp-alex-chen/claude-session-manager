@@ -38,6 +38,10 @@ function projectLabels(groups) {
   const labels = new Map();
   const byName = new Map();
   for (const group of groups) {
+    if (!group.identity) {
+      labels.set(group.identity, '未指定项目');
+      continue;
+    }
     const dir = group.projectDir || group.dir;
     const parts = dir.trim().replaceAll('\\', '/').split('/').filter(Boolean);
     const leaf = /^[A-Za-z]:\/$/.test(dir.trim().replaceAll('\\', '/')) ? dir : parts.at(-1) || dir;
@@ -68,27 +72,9 @@ function projectLabels(groups) {
   return labels;
 }
 
-export function renderSessionList({
-  listRoot,
-  list = [],
-  projects = [],
-  favoriteProjects = [],
-  state,
-  agentController,
-  el,
-  onStartNew,
-  onToggleGroup,
-  onOpen,
-  onClose,
-  onContextMenu,
-  usageByProject = new Map(),
-  forceExpanded = false,
-  projectStats = projectNavigationStats(list, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
-}) {
+export function groupSessionsByProject(list, { projects = [], favoriteProjects = [] } = {}) {
   const groups = new Map();
   for (const session of list) {
-    state.sessionNames.set(session.id, session.name);
-    state.sessionProviders?.set(session.id, session.provider || 'claude');
     const identity = dirIdentity(session.dir);
     if (!groups.has(identity)) {
       groups.set(identity, {
@@ -116,8 +102,31 @@ export function renderSessionList({
   }
 
   const orderedGroups = orderProjectGroups(groups.values(), favoriteProjects, { identify: dirIdentity });
+  return { orderedGroups, labels: projectLabels(orderedGroups) };
+}
 
-  const labels = projectLabels(orderedGroups);
+export function renderSessionList({
+  listRoot,
+  list = [],
+  projects = [],
+  favoriteProjects = [],
+  state,
+  agentController,
+  el,
+  onStartNew,
+  onToggleGroup,
+  onOpen,
+  onClose,
+  onContextMenu,
+  usageByProject = new Map(),
+  forceExpanded = false,
+  projectStats = projectNavigationStats(list, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
+}) {
+  for (const session of list) {
+    state.sessionNames.set(session.id, session.name);
+    state.sessionProviders?.set(session.id, session.provider || 'claude');
+  }
+  const { orderedGroups, labels } = groupSessionsByProject(list, { projects, favoriteProjects });
   listRoot.innerHTML = '';
   for (const { identity, dir, projectDir, items, favorite: isFavorite } of orderedGroups) {
     const startDir = projectDir || dir;
