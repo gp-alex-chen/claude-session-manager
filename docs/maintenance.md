@@ -18,7 +18,7 @@ Antigravity 原生删除能力检测必须同时读取 stdout 和 stderr：1.5.2
 
 审核启动直接把原生 CLI 交给 ConPTY，不能把自由文本拼回 Shell，也不能再以 GUI 子系统的 TheOne 作为控制台中间进程。`ReviewCommandLine()` 使用 `windows.ComposeCommandLine()`，对最终同一字符串检查 NUL 与 UTF-16 长度后原样启动。Provider 的 Env、Close 保留；Claude 审核始终走 StartUnboundWithOptions，不依赖 Env/Close 是否存在。进程关闭使用现有 ConPTY 生命周期。GUI PE 宿主与真实 ConPTY 的合成集成测试覆盖 argv、真实 TTY、中文输入、resize、TermKill/Shutdown 后附着子孙退出与 cleanup once；原审核 helper/JSON 启动路径已移除。`reviews.json` 和旧版本临时目录继续忽略，不清理用户既有文件。
 
-不设置独立品牌栏或全局底栏，明暗主题开关位于约 32px 的工作区工具栏右侧；项目与路径、原状态消息及全项目会话汇总单行显示并截断，完整内容保留 title 提示，状态消息的 aria-live、严重性和清理定时器保持不变。CLI 优先布局将外侧 padding 缩至单屏 2px、分屏 4px，卡片圆角 4px；每个窗格使用约 34px 单行标题栏，原底部状态/CLI 审批指引迁入标题栏，累计 Token 与移出按钮保留，重复项目提示不再占行。窄窗格允许省略次要来源/项目和用量范围文字，完整值及审批指引保留 title/可访问名称；Token 弹层锚定紧凑标题高度并保留内部滚动。终端 host 减少内部 inset，独立 8px divider 轨道继续保留，拖动按扣除布局 padding 后的内容尺寸计算。UI 与终端主题分别保存。UI 信息层级调整和验收记录见 [UI 优化报告](ui-optimization.md)。会话行由 `sessions/presentation.js` 复用既有分类生成状态文字，未读作为独立提示；`refreshFoldState()` 同步行内状态、隐藏行焦点和项目摘要。项目计数在搜索和已打开筛选前取导航快照，避免把筛选结果当作总数。历史提示使用现有 request/filter generation，重试只执行普通历史刷新，不再次初始化恢复。
+不设置独立品牌栏或全局底栏，明暗主题开关位于约 32px 的工作区工具栏右侧；项目与路径、原状态消息及全项目会话汇总单行显示并截断，完整内容保留 title 提示，状态消息的 aria-live、严重性和清理定时器保持不变。CLI 优先布局将外侧 padding 缩至单屏 2px、分屏 4px，卡片圆角 4px；每个窗格使用约 34px 单行标题栏，原底部状态/CLI 审批指引迁入标题栏，累计 Token 与移出按钮保留，重复项目提示不再占行。窄窗格允许省略次要来源/项目和用量范围文字，完整值及审批指引保留 title/可访问名称；Token 弹层锚定紧凑标题高度并保留内部滚动。终端 host 减少内部 inset，独立 8px divider 轨道继续保留，拖动按扣除布局 padding 后的内容尺寸计算。UI 与终端主题分别保存。会话行由 `sessions/presentation.js` 复用既有分类生成状态文字，未读作为独立提示；`refreshFoldState()` 同步行内状态、隐藏行焦点和项目摘要。项目计数在搜索和已打开筛选前取导航快照，避免把筛选结果当作总数。历史提示使用现有 request/filter generation，重试只执行普通历史刷新，不再次初始化恢复。
 
 ```
 main.go

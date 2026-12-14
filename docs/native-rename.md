@@ -60,7 +60,7 @@ go test -tags integration ./internal/provider/... -run TestCodexNativeRename -v
 go test -tags integration ./internal/app -run TestClaudeNativeRename -v
 ```
 
-Codex 集成测试限定 CLI 0.161.0，使用合成 rollout 和隔离 CODEX_HOME，检查
+Codex 集成测试使用本机已安装的原生 CLI、合成 rollout 和隔离 CODEX_HOME，检查
 新服务器读取新名称且正文未变。Claude 集成测试检查完整的
 `rename → shutdown → persist → startup → restore`，使用隔离项目、fake PTY
 和嵌入式 helper，不使用真实用户会话、凭据或模型服务。
