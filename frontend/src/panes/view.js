@@ -80,11 +80,11 @@ export function createPaneView(deps) {
     usageDetails.setAttribute?.('role', 'dialog');
     usageDetails.setAttribute?.('aria-label', '窗格 ' + paneNumber + ' token 用量详情');
     setHidden(usageDetails, true);
-    const clear = el('button', 'terminal-pane-clear', '×');
+    const clear = el('button', 'terminal-pane-clear');
     clear.type = 'button';
     clear.dataset.paneId = paneId;
-    clear.title = '移出窗格并收缩布局（会话保持打开）';
-    clear.setAttribute?.('aria-label', clear.title);
+    clear.innerHTML = '<svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">'
+      + '<rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M1.5 5.5h13M5.5 9.75h5"/></svg>';
     header.append(providerIcon, identity, stateGroup, usageSummary, clear);
 
     const body = el('div', 'terminal-pane-body');
@@ -272,6 +272,7 @@ export function createPaneView(deps) {
   function updatePanes(paneState, sessionOptions = [], favoriteProjects = []) {
     const { orderedGroups, labels } = groupSessionsByProject(sessionOptions, { favoriteProjects });
     const placeholder = '选择运行中的会话';
+    const clearAction = terminalRoot.dataset.layoutMode === 'single' ? '移出当前窗格' : '收起此窗格';
     for (const paneStateItem of paneState) {
       const pane = panes.get(paneStateItem.id);
       if (!pane) continue;
@@ -332,6 +333,9 @@ export function createPaneView(deps) {
           : '查看窗格 ' + (Number(pane.id.slice(-1)) + 1) + ' token 用量',
       );
       pane.clear.disabled = !paneStateItem.token;
+      pane.clear.title = pane.clear.disabled ? '当前窗格为空'
+        : clearAction + (selected?.disabled ? '（会话已退出）' : '（会话保持打开）');
+      pane.clear.setAttribute('aria-label', pane.clear.title);
     }
   }
 

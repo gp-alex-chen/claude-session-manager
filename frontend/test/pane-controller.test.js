@@ -450,10 +450,19 @@ test('pane product icon follows the assigned terminal and clearing preserves the
   assert.equal(surface.providerIcon.hidden,false);
   assert.equal(surface.providerIcon.dataset.provider,'codex');
   assert.equal(surface.providerIcon.children[0].getAttribute('aria-label'),'Codex');
+  assert.doesNotMatch(surface.clear.textContent, /×/);
+  assert.match(surface.clear.innerHTML, /<svg[^>]*aria-hidden="true"/);
+  assert.match(surface.clear.title, /移出当前窗格/);
   assert.match(surface.clear.title,/会话保持打开/);
+  assert.equal(surface.clear.getAttribute('aria-label'), surface.clear.title);
   surface.clear.click();
   assert.equal(f.state.terminals.has('b'),true);
   assert.equal(surface.providerIcon.hidden,true);
+  assert.equal(surface.clear.disabled, true);
+  assert.equal(surface.clear.title, '当前窗格为空');
+  f.controller.showSession('b', { paneId: 'pane-0' });
+  assert.equal(surface.clear.disabled, false);
+  assert.equal(surface.selector.value, 'b');
 });
 
 test('header status follows actual waiting state and keeps CLI approval in the terminal', () => {
@@ -656,9 +665,14 @@ test('clearing a pane collapses a two-pane layout to single and keeps the other 
   fixture.controller.setLayout('split-cols-2');
   fixture.controller.showSession('a', { paneId: 'pane-0', focus: false });
   fixture.controller.showSession('b', { paneId: 'pane-1' });
-  fixture.controller.clearPane('pane-1');
+  const [first, second] = fixture.controller.view.paneSurfaces();
+  assert.equal(second.clear.title, '收起此窗格（会话保持打开）');
+  assert.equal(second.clear.getAttribute('aria-label'), second.clear.title);
+  second.clear.click();
 
   assert.equal(fixture.state.layoutMode, 'single');
+  assert.equal(first.clear.title, '移出当前窗格（会话保持打开）');
+  assert.equal(fixture.state.terminals.get('b').exited, false);
   assert.deepEqual(fixture.state.panes.map((pane) => pane.token), ['a', null, null, null]);
   assert.deepEqual(fixture.unmounts.map(([token]) => token), ['b']);
   assert.deepEqual(fixture.focuses.at(-1), ['a', { focus: true }]);
@@ -843,4 +857,7 @@ test('an exited assigned session keeps its pane label and disabled selector opti
   assert.equal(selected.disabled, true);
   assert.equal(selected.textContent, 'Session a（已退出） · Claude');
   assert.equal(selected.title, 'Session a（已退出） · Claude · 未指定项目');
+  const { clear } = fixture.controller.view.paneSurfaces()[0];
+  assert.equal(clear.title, '移出当前窗格（会话已退出）');
+  assert.equal(clear.getAttribute('aria-label'), clear.title);
 });

@@ -321,19 +321,19 @@
   cursor: default;
 }
 #terminal .terminal-pane-clear {
+  display: grid;
+  place-items: center;
   flex: 0 0 auto;
   width: 20px;
   height: 20px;
   padding: 0;
-  color: var(--text-faint);
+  color: var(--text-dim);
   background: transparent;
   border: 0;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  font-size: 16px;
-  line-height: 18px;
 }
-#terminal .terminal-pane-clear:hover:not(:disabled) { color: var(--warn); background: var(--panel-2); }
+#terminal .terminal-pane-clear:hover:not(:disabled) { color: var(--text); background: var(--hover-bg); }
 #terminal .terminal-pane-clear:disabled { opacity: .35; cursor: default; }
 #terminal .terminal-pane-body {
   position: relative;
