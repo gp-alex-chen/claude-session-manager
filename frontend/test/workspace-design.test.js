@@ -4,6 +4,18 @@ import fs from 'node:fs';
 
 const source = (file) => fs.readFileSync(new URL('../src/' + file, import.meta.url), 'utf8');
 
+test('the toolbar replaces the title bar and native controls stay outside the inert workspace', () => {
+  const html = source('index.html');
+  const controls = html.slice(html.indexOf('id="window-controls"'), html.indexOf('id="archive-overlay"'));
+  assert.match(html, /<\/main>\s*<\/div>\s*<div id="window-controls"/);
+  for (const action of ['minimize', 'maximize', 'close']) {
+    assert.match(controls, new RegExp('<button id="btn-window-' + action + '"[^>]*aria-label='));
+  }
+  const styles = source('styles/terminal.css');
+  assert.match(styles, /#workspace-toolbar\s*\{[^}]*--wails-draggable:\s*drag\b/);
+  assert.match(styles, /#workspace-toolbar button[^{]*\.terminal-layout-control\s*\{[^}]*--wails-draggable:\s*no-drag\b/);
+});
+
 test('theme switching is a unique workspace toolbar control and search precedes provider filters', () => {
   const html = source('index.html');
   const toolbar = html.slice(html.indexOf('id="workspace-toolbar"'), html.indexOf('id="terminal"'));

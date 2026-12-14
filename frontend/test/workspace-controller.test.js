@@ -21,20 +21,141 @@ function node() {
   };
 }
 
-function fixture(storage) {
+function fixture(storage, runtime = {}, flags) {
   const nodes = Object.fromEntries(['app','sidebar','sidebar-divider','btn-sidebar-toggle',
+    'workspace-toolbar','window-controls','btn-window-minimize','btn-window-maximize','btn-window-close',
     'workspace-project','workspace-directory','workspace-summary','status-message'].map(key=>[key,node()]));
   const documentRef = node();
+  documentRef.defaultView = { wails: { flags } };
+  documentRef.documentElement = node();
   const state = createAppState();
   const timers = new Map();
   let resizes = 0;
   let timerId = 0;
-  const controller = createWorkspaceController({ state, nodes, documentRef, storage,
+  const controller = createWorkspaceController({ state, nodes, documentRef, storage, runtime,
     onResize: () => { resizes++; }, setTimeoutFn: cb => { timers.set(++timerId,cb); return timerId; },
     clearTimeoutFn: id => timers.delete(id) });
   controller.initialize();controller.start();
   return {controller,state,nodes,documentRef,timers,get resizes(){return resizes;}};
 }
+
+test('window controls use native actions and toolbar double clicks ignore interactive targets', () => {
+  const actions = [];
+  const { controller, nodes } = fixture(undefined, {
+    WindowMinimise: () => actions.push('minimize'),
+    WindowToggleMaximise: () => actions.push('toggle'),
+    Quit: () => actions.push('quit'),
+  });
+  const toolbar = nodes['workspace-toolbar'];
+  nodes['btn-window-minimize'].emit('click');
+  nodes['btn-window-maximize'].emit('click');
+  toolbar.emit('dblclick', { button: 0, target: { closest: () => null } });
+  toolbar.emit('dblclick', { button: 0, target: { closest: () => nodes['btn-sidebar-toggle'] } });
+  toolbar.emit('dblclick', { button: 2, target: toolbar });
+  nodes['btn-window-close'].emit('click');
+  assert.deepEqual(actions, ['minimize', 'toggle', 'toggle', 'quit']);
+  controller.stop();
+  nodes['btn-window-close'].emit('click');
+  assert.equal(actions.length, 4);
+  assert.equal(toolbar.listeners.size, 0);
+});
+
+test('window state follows system resize, ignores late replies and survives unavailable status', async () => {
+  const requests = [];
+  const flags = { enableResize: true, defaultCursor: '', resizeEdge: 'n-resize' };
+  const { controller, nodes, timers, documentRef } = fixture(undefined, {
+    WindowIsMaximised: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+  }, flags);
+  const style = documentRef.documentElement.style;
+  style.cursor = 'n-resize';
+  const button = nodes['btn-window-maximize'];
+  function finishResize() {
+    assert.equal(timers.size, 1);
+    const [id, run] = timers.entries().next().value;
+    timers.delete(id);
+    return run();
+  }
+  controller.onWindowResize();
+  assert.equal(requests.length, 2, 'first resize checks immediately to avoid a stale cursor');
+  requests[1].resolve(true);
+  requests[0].resolve(false);
+  await Promise.resolve();
+  assert.equal(button.title, '还原');
+  assert.equal(button.attributes.get('aria-label'), '还原');
+  assert.equal(button.attributes.get('data-maximized'), 'true');
+  assert.equal(flags.enableResize, false);
+  assert.equal(flags.resizeEdge, undefined, 'mousedown must not attempt an old resize');
+  assert.equal(style.cursor, '');
+  controller.onWindowResize();
+  controller.onWindowResize();
+  assert.equal(requests.length, 2, 'coalesce intermediate sizes');
+  const failed = finishResize();
+  requests[2].reject(new Error('Window unavailable'));
+  await failed;
+  assert.equal(button.title, '还原');
+  assert.equal(flags.enableResize, false);
+  controller.onWindowResize();
+  requests[3].resolve(false);
+  await Promise.resolve();
+  assert.equal(button.title, '最大化');
+  assert.equal(button.attributes.get('data-maximized'), 'false');
+  assert.equal(flags.enableResize, true);
+  await finishResize();
+  assert.equal(requests.length, 4, 'a single resize needs no trailing query');
+  controller.onWindowResize();
+  controller.stop();
+  assert.equal(timers.size, 0);
+});
+
+test('window toggles suspend edge detection before the native resize and recheck even without a resize event', async () => {
+  let maximized = false;
+  const flags = { enableResize: true };
+  const { controller, nodes, timers } = fixture(undefined, {
+    WindowToggleMaximise: () => {},
+    WindowIsMaximised: async () => maximized,
+  }, flags);
+  const button = nodes['btn-window-maximize'];
+  async function settle() {
+    assert.equal(timers.size, 1);
+    const [id, run] = timers.entries().next().value;
+    timers.delete(id);
+    await run();
+  }
+  button.emit('click');
+  assert.equal(flags.enableResize, false);
+  await Promise.resolve();
+  assert.equal(flags.enableResize, false, 'pending initial response cannot undo the toggle');
+  await settle();
+  assert.equal(flags.enableResize, true, 're-enable resizing if the native window did not maximize');
+  const toolbar = nodes['workspace-toolbar'];
+  toolbar.emit('dblclick', { button: 0, target: toolbar });
+  assert.equal(flags.enableResize, false);
+  maximized = true;
+  controller.onWindowResize();
+  await settle();
+  assert.equal(button.title, '还原');
+  assert.equal(flags.enableResize, false);
+  controller.stop();
+});
+
+test('maximized startup clears stale corners without overriding another cursor or disabled resizing', async () => {
+  for (const [enabled, cursor, expected] of [
+    [true, 'nw-resize', 'auto'],
+    [true, 'text', 'text'],
+    [false, 'nw-resize', 'auto'],
+  ]) {
+    const flags = { enableResize: enabled, defaultCursor: 'auto', resizeEdge: 'nw-resize' };
+    const { controller, documentRef } = fixture(undefined, { WindowIsMaximised: async () => true }, flags);
+    const style = documentRef.documentElement.style;
+    style.cursor = cursor;
+    await Promise.resolve();
+    assert.equal(flags.enableResize, false);
+    assert.equal(flags.resizeEdge, undefined);
+    assert.equal(style.cursor, expected);
+    controller.stop();
+    assert.equal(flags.enableResize, enabled, 'only undo resize suppression owned by this controller');
+  }
+});
 
 test('sidebar geometry survives shutdown, preference persistence and a fresh renderer', async () => {
   const saved = {};

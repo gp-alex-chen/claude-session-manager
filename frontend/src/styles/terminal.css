@@ -13,7 +13,47 @@
 /* A real notice shares the existing row instead of taking a second line;
    when empty, only the compact persistent summary takes space. */
 #status-bar:has(#status-message:not(:empty)) { flex: 1 1 44%; max-width: 60%; }
-#workspace-toolbar { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-height: 32px; padding: 2px 6px; color: var(--text-dim); background: var(--bar-bg); border-bottom: 1px solid var(--border); }
+/* Keep window actions outside #app so modal dialogs can make the workspace inert. */
+#workspace-toolbar, #window-controls { --window-controls-width: 120px; }
+#workspace-toolbar {
+  --wails-draggable: drag;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 2px calc(var(--window-controls-width) + 8px) 2px 6px;
+  color: var(--text-dim);
+  background: var(--bar-bg);
+  border-bottom: 1px solid var(--border);
+}
+#workspace-toolbar button, #workspace-toolbar .terminal-layout-control { --wails-draggable: no-drag; }
+#window-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 1002;
+  display: flex;
+  width: var(--window-controls-width);
+  height: 31px;
+  color: var(--text-dim);
+  user-select: none;
+}
+#window-controls button {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  color: inherit;
+  background: transparent;
+  border: 0;
+}
+#window-controls svg { width: 12px; height: 12px; fill: none; stroke: currentColor; }
+#window-controls button:hover { background: var(--hover-bg); color: var(--text); }
+#window-controls button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#window-controls #btn-window-close:hover { background: #c42b1c; color: white; }
+#btn-window-maximize[data-maximized="true"] .maximize-icon,
+#btn-window-maximize:not([data-maximized="true"]) .restore-icon { display: none; }
 #btn-theme-toggle { order: 1; flex: 0 0 26px; width: 26px; height: 26px; color: var(--text-dim); background: transparent; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; font-size: 17px; }
 #btn-theme-toggle:hover { color: var(--text); background: var(--hover-bg); }
 #btn-theme-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

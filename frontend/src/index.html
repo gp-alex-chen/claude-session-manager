@@ -52,6 +52,20 @@
       <div id="terminal"></div>
     </main>
   </div>
+  <div id="window-controls" role="group" aria-label="窗口控制">
+    <button id="btn-window-minimize" type="button" aria-label="最小化" title="最小化">
+      <svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1 6.5h10"/></svg>
+    </button>
+    <button id="btn-window-maximize" type="button" aria-label="最大化" title="最大化">
+      <svg aria-hidden="true" viewBox="0 0 12 12">
+        <rect class="maximize-icon" x="1.5" y="1.5" width="9" height="9" rx=".5"/>
+        <path class="restore-icon" d="M3.5 3.5v-2h7v7h-2M1.5 3.5h7v7h-7z"/>
+      </svg>
+    </button>
+    <button id="btn-window-close" type="button" aria-label="关闭" title="关闭">
+      <svg aria-hidden="true" viewBox="0 0 12 12"><path d="M1.5 1.5l9 9m0-9-9 9"/></svg>
+    </button>
+  </div>
   <div id="archive-overlay" class="archive-overlay" hidden>
     <section id="archive-dialog" role="dialog" aria-modal="true" aria-labelledby="archive-title">
       <header class="archive-header"><span id="archive-title">归档会话</span><button id="btn-close-archive" type="button" aria-label="关闭归档">×</button></header>

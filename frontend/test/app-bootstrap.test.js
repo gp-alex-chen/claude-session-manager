@@ -14,6 +14,7 @@ const REQUIRED_IDS = [
   'settings-version',
   'app', 'sidebar', 'sidebar-divider', 'workspace-toolbar', 'workspace-project',
   'workspace-directory', 'workspace-summary', 'btn-sidebar-toggle', 'account-quota',
+  'window-controls', 'btn-window-minimize', 'btn-window-maximize', 'btn-window-close',
   'session-search', 'btn-opened-only', 'archive-overlay', 'archive-dialog', 'archive-search', 'btn-close-archive',
 ];
 

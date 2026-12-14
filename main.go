@@ -47,6 +47,7 @@ func main() {
 	a := app.NewApp()
 	if err := wails.Run(&options.App{
 		Title:            "TheOne",
+		Frameless:        true,
 		Width:            1180,
 		Height:           800,
 		MinWidth:         800,

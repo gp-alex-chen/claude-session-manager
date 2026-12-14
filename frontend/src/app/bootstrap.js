@@ -32,6 +32,7 @@ const REQUIRED_IDS = [
   'settings-version',
   'app', 'sidebar', 'sidebar-divider', 'workspace-toolbar', 'workspace-project',
   'workspace-directory', 'workspace-summary', 'btn-sidebar-toggle', 'account-quota',
+  'window-controls', 'btn-window-minimize', 'btn-window-maximize', 'btn-window-close',
   'session-search', 'btn-opened-only', 'archive-overlay', 'archive-dialog', 'archive-search', 'btn-close-archive',
 ];
 
@@ -114,7 +115,7 @@ export function createApplication(deps) {
       const token = resolveLiveSessionToken(state, id, runtimeToken);
       if (token) paneController?.showSession(token);
     }});
-  workspaceController = createWorkspaceController({ state, nodes, storage: preferences, documentRef,
+  workspaceController = createWorkspaceController({ state, nodes, storage: preferences, documentRef, runtime,
     classifyAgent: id => agentController?.classifyAgent(id) || 'idle',
     onResize: () => paneController?.resizeVisible?.() });
   agentController = createAgent({
@@ -410,8 +411,10 @@ export function createApplication(deps) {
     registerBusSubscriptions();
     const current = () => started && generation === startupGeneration;
     nodes.terminal.inert = true;
+    workspaceController.start();
     resizeHandler = () => {
       if (!current()) return;
+      workspaceController.onWindowResize();
       if (typeof paneController.resizeVisible === 'function') paneController.resizeVisible();
       else terminalController.resizeActive();
     };
@@ -434,7 +437,6 @@ export function createApplication(deps) {
     readyPromise = preferences.initialize().then(async () => {
       if (!current()) return;
       workspaceController.initialize();
-      workspaceController.start();
       completionController.start();
       agentController.start();
       paneController.start();

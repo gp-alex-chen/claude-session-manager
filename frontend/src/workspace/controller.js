@@ -9,13 +9,17 @@ export function sidebarWidth(value) {
     ? Math.round(Math.max(220, Math.min(360, number))) : 242;
 }
 
-export function createWorkspaceController({ state, nodes, storage, documentRef,
+export function createWorkspaceController({ state, nodes, storage, documentRef, runtime,
   onResize, classifyAgent = () => 'idle', setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout }) {
   let width = 242;
   let collapsed = false;
   let started = false;
   let drag = null;
   let statusTimer = null;
+  let resizeTimer = null;
+  let windowQuery = 0;
+  let suspendedResize = null;
+  let windowMaximized = false;
   const bindings = [];
   const bind = (node, event, callback) => {
     node.addEventListener?.(event, callback);
@@ -123,9 +127,83 @@ export function createWorkspaceController({ state, nodes, storage, documentRef,
     refreshContext();
   }
 
+  function suspendWindowEdges(suspend) {
+    if (!suspend) {
+      if (suspendedResize) suspendedResize.enableResize = true;
+      suspendedResize = null;
+      return;
+    }
+
+    // Wails v2 checks resizeEdge on mousedown even when mousemove resizing is off.
+    const flags = documentRef.defaultView?.wails?.flags;
+    if (!flags) return;
+    if (flags.enableResize) {
+      suspendedResize = flags;
+      flags.enableResize = false;
+    }
+    if (flags.resizeEdge) {
+      const style = documentRef.documentElement.style;
+      if (style.cursor === flags.resizeEdge) style.cursor = flags.defaultCursor ?? '';
+      flags.resizeEdge = undefined;
+    }
+  }
+
+  async function refreshWindowState() {
+    if (!runtime?.WindowIsMaximised) return;
+    const query = ++windowQuery;
+    let maximized;
+    try {
+      maximized = await runtime.WindowIsMaximised();
+    } catch {
+      if (started && query === windowQuery) suspendWindowEdges(windowMaximized);
+      return;
+    }
+    if (!started || query !== windowQuery) return;
+    windowMaximized = maximized;
+    suspendWindowEdges(maximized);
+    const button = nodes['btn-window-maximize'];
+    button.title = maximized ? '还原' : '最大化';
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('data-maximized', String(maximized));
+  }
+
+  function scheduleWindowCheck(recheck) {
+    if (resizeTimer !== null) clearTimeoutFn(resizeTimer);
+    resizeTimer = setTimeoutFn(() => {
+      resizeTimer = null;
+      if (recheck) return refreshWindowState();
+    }, 80);
+  }
+
+  function onWindowResize() {
+    if (!started || !runtime?.WindowIsMaximised) return;
+    // Check the first system resize immediately and coalesce continuous resizing.
+    const first = resizeTimer === null;
+    if (first) void refreshWindowState();
+    scheduleWindowCheck(!first);
+  }
+
+  function toggleMaximize() {
+    runtime.WindowToggleMaximise();
+    if (!runtime.WindowIsMaximised) return;
+    // Windows can maximize before WebView2 receives its first resize event.
+    windowQuery++;
+    suspendWindowEdges(true);
+    scheduleWindowCheck(true);
+  }
+
   function start() {
     if (started) return;
     started = true;
+    bind(nodes['window-controls'], 'mousedown', event => event.preventDefault());
+    bind(nodes['btn-window-minimize'], 'click', () => runtime.WindowMinimise());
+    bind(nodes['btn-window-maximize'], 'click', toggleMaximize);
+    bind(nodes['btn-window-close'], 'click', () => runtime.Quit());
+    bind(nodes['workspace-toolbar'], 'dblclick', event => {
+      if (event.button !== 0 || event.target.closest?.('button, .terminal-layout-control')) return;
+      toggleMaximize();
+    });
+    void refreshWindowState();
     bind(nodes['btn-sidebar-toggle'], 'click', toggleSidebar);
     bind(nodes['sidebar-divider'], 'pointerdown', startDrag);
     bind(nodes['sidebar-divider'], 'keydown', (event) => {
@@ -140,10 +218,13 @@ export function createWorkspaceController({ state, nodes, storage, documentRef,
     if (!started) return;
     finishDrag();
     started = false;
+    if (resizeTimer !== null) clearTimeoutFn(resizeTimer);
+    resizeTimer = null;
+    suspendWindowEdges(false);
     for (const [node, event, callback] of bindings.splice(0)) node.removeEventListener?.(event, callback);
     if (statusTimer !== null) clearTimeoutFn(statusTimer);
     statusTimer = null;
   }
 
-  return { initialize, start, stop, refreshContext, setStatus, setWidth, toggleSidebar };
+  return { initialize, start, stop, refreshContext, onWindowResize, setStatus, setWidth, toggleSidebar };
 }
