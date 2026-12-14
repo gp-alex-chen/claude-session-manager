@@ -239,7 +239,7 @@ func TestListAgentProvidersExposeProtocolCapabilities(t *testing.T) {
 	want := map[string]map[string]interface{}{
 		"claude":      {"hasCompletionSignal": true, "hasProjectUsage": true, "fileSendMode": "manual", "completionMode": "state_diff", "statusKeyMode": "session", "statusMode": "basic", "shortName": "Claude"},
 		"codex":       {"usagePush": true, "hasCompletionSignal": true, "fileSendMode": "rpc", "completionMode": "native_turn", "statusKeyMode": "runtime", "statusMode": "runtime", "shortName": "Codex"},
-		"antigravity": {"quotaPush": true, "fileSendMode": "terminal_guarded", "temporarySessionNote": "退出时确认保存后恢复", "completionMode": "none", "statusKeyMode": "runtime", "statusMode": "runtime", "shortName": "AG"},
+		"antigravity": {"hasUsage": true, "usagePush": true, "quotaPush": true, "fileSendMode": "terminal_guarded", "temporarySessionNote": "退出时确认保存后恢复", "completionMode": "none", "statusKeyMode": "runtime", "statusMode": "runtime", "shortName": "AG"},
 	}
 	if len(rows) != len(want) {
 		t.Fatal("missing providers", rows)
@@ -255,7 +255,7 @@ func TestListAgentProvidersExposeProtocolCapabilities(t *testing.T) {
 				t.Errorf("%s.%s=%v, want %v", id, key, row[key], value)
 			}
 		}
-		if id != "codex" && row["usagePush"] == true || id != "antigravity" && row["quotaPush"] == true ||
+		if id == "claude" && row["usagePush"] == true || id != "antigravity" && row["quotaPush"] == true ||
 			id == "antigravity" && row["hasCompletionSignal"] == true || id != "claude" && row["hasProjectUsage"] == true {
 			t.Errorf("unsupported capability on %s: %v", id, row)
 		}

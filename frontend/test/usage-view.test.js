@@ -85,6 +85,30 @@ const complete = {
   },
 };
 
+test('AG details distinguish unknown cache writes and thinking from a real zero', () => {
+  const f = makeFixture();
+  const counts = {input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 0};
+  const summary = {provider: 'antigravity', session_found: true, session_request_count: 2,
+    session_total: counts, latest: counts};
+  const render = () => f.view.render({panes: [{id: 'pane-0', token: 'ag'}],
+    usageByToken: new Map([['ag', {summary}]])});
+  render();
+  const {usageSummary, usageDetails} = f.surfaces[0];
+  assert.equal(usageSummary.children[0].textContent, '100');
+  const text = textOf(usageDetails);
+  assert.match(text, /缓存命中 90%/);
+  assert.match(text, /请求数 2/);
+  assert.match(text, /最近请求/);
+  assert.match(text, /输出 0/);
+  assert.match(text, /缓存写入 —/);
+  assert.match(text, /思考 Token —/);
+  assert.doesNotMatch(text, /项目|缓存层级|已经?包含/);
+  summary.session_found = false;
+  render();
+  assert.equal(usageSummary.disabled, true);
+  assert.doesNotMatch(usageSummary.title, /会话累计/);
+});
+
 test('Codex details show session usage and leave unknown requests and cache tiers unavailable', () => {
   const f = makeFixture();
   const summary = { ...complete, provider: 'codex', project_found: false,

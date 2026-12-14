@@ -35,6 +35,8 @@ function renderDetails(documentRef, details, summary, stale, error) {
   const project = usageTotal(summary, 'project');
   const session = usageTotal(summary, 'session');
   const latest = summary.session_found && summary.latest ? usageNumbers(summary.latest) : null;
+  const ag = summary.provider === 'antigravity';
+  const sessionRequests = summary.session_found && summary.request_counts_known !== false ? String(summary.session_request_count ?? 0) : '—';
 
   const title = documentRef.createElement('div');
   title.className = 'usage-details-title';
@@ -45,42 +47,46 @@ function renderDetails(documentRef, details, summary, stale, error) {
 
   const hero = documentRef.createElement('div');
   hero.className = 'usage-hero-grid';
-  addMetric(documentRef, hero, '项目总量', project ? formatTokenCount(project.total) : '—', 'usage-hero-metric');
+  if (!ag) addMetric(documentRef, hero, '项目总量', project ? formatTokenCount(project.total) : '—', 'usage-hero-metric');
   addMetric(documentRef, hero, '当前会话', session ? formatTokenCount(session.total) : '—', 'usage-hero-metric');
-  addMetric(documentRef, hero, '缓存命中', project ? formatPercent(project.cacheHitRate) : '—', 'usage-hero-metric');
+  if (ag) addMetric(documentRef, hero, '请求数', sessionRequests, 'usage-hero-metric');
+  const hitRate = ag ? session?.cacheHitRate : project?.cacheHitRate;
+  addMetric(documentRef, hero, '缓存命中', hitRate == null ? '—' : formatPercent(hitRate), 'usage-hero-metric');
   details.appendChild(hero);
 
   const compare = documentRef.createElement('table');
   compare.className = 'usage-compare-table';
   const head = documentRef.createElement('thead');
   const headRow = documentRef.createElement('tr');
-  addText(documentRef, headRow, 'th', 'usage-compare-label', '累计指标');
-  addText(documentRef, headRow, 'th', '', '项目');
-  addText(documentRef, headRow, 'th', '', '会话');
+  addText(documentRef, headRow, 'th', 'usage-compare-label', ag ? '指标' : '累计指标');
+  addText(documentRef, headRow, 'th', '', ag ? '会话累计' : '项目');
+  addText(documentRef, headRow, 'th', '', ag ? '最近请求' : '会话');
   head.appendChild(headRow);
   compare.appendChild(head);
   const body = documentRef.createElement('tbody');
   const projectRequests = summary.project_found && summary.request_counts_known !== false ? String(summary.project_request_count ?? 0) : '—';
-  const sessionRequests = summary.session_found && summary.request_counts_known !== false ? String(summary.session_request_count ?? 0) : '—';
+  const left = ag ? session : project;
+  const right = ag ? latest : session;
   const rows = [
-    ['请求数', projectRequests, sessionRequests],
-    ['新输入', valueOrDash(project?.input), valueOrDash(session?.input)],
-    ['输出', valueOrDash(project?.output), valueOrDash(session?.output)],
-    ['缓存读取', valueOrDash(project?.cacheRead), valueOrDash(session?.cacheRead)],
-    ['缓存写入', valueOrDash(project?.cacheCreation), valueOrDash(session?.cacheCreation)],
-    ['思考 Token', valueOrDash(project?.thinking), valueOrDash(session?.thinking)],
+    ag ? ['总量', valueOrDash(left?.total), valueOrDash(right?.total)] : ['请求数', projectRequests, sessionRequests],
+    ['新输入', valueOrDash(left?.input), valueOrDash(right?.input)],
+    ['输出', valueOrDash(left?.output), valueOrDash(right?.output)],
+    ['缓存读取', valueOrDash(left?.cacheRead), valueOrDash(right?.cacheRead)],
+    ['缓存写入', ag ? '—' : valueOrDash(left?.cacheCreation), ag ? '—' : valueOrDash(right?.cacheCreation)],
+    ['思考 Token', ag ? '—' : valueOrDash(left?.thinking), ag ? '—' : valueOrDash(right?.thinking)],
   ];
-  for (const [label, projectValue, sessionValue] of rows) {
+  for (const [label, leftValue, rightValue] of rows) {
     const row = documentRef.createElement('tr');
     addText(documentRef, row, 'th', 'usage-compare-label', label);
-    addText(documentRef, row, 'td', 'usage-compare-value', projectValue);
-    addText(documentRef, row, 'td', 'usage-compare-value', sessionValue);
+    addText(documentRef, row, 'td', 'usage-compare-value', leftValue);
+    addText(documentRef, row, 'td', 'usage-compare-value', rightValue);
     body.appendChild(row);
   }
   compare.appendChild(body);
   details.appendChild(compare);
-  addText(documentRef, details, 'p', 'usage-details-note', '思考 Token 已包含在输出中');
+  if (!ag) addText(documentRef, details, 'p', 'usage-details-note', '思考 Token 已包含在输出中');
   if (summary.note) addText(documentRef, details, 'p', 'usage-details-note', summary.note);
+  if (ag) return;
 
   const requestSection = documentRef.createElement('section');
   requestSection.className = 'usage-request-section';
@@ -117,6 +123,8 @@ function renderSummary(documentRef, button, token, entry) {
     description = '正在加载 Token 用量';
   } else if (token && entry?.error && !summary) {
     description = 'Token 用量查询失败：' + entry.error;
+  } else if (token && summary?.provider === 'antigravity' && !session) {
+    description = '尚无可统计的 Antigravity 会话记录';
   } else if (token && summary) {
     label = session ? formatTokenCount(session.total) : '—';
     description = '会话累计 ' + label + ' Token，点击查看用量明细';

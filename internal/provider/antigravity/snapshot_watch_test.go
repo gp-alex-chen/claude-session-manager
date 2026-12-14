@@ -67,6 +67,9 @@ func newSnapshotWatchAdapter(t *testing.T, watch snapshotWatch, config Config) *
 	config.Lookup = func(string) (string, error) { return bin, nil }
 	config.HelperExecutable = bin
 	config.TempRoot = root
+	if config.Getenv == nil {
+		config.Getenv = func(string) string { return root }
+	}
 	config.WatchSnapshot = watch
 	return New(config)
 }

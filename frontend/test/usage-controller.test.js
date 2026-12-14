@@ -48,6 +48,39 @@ function realTerminal(state, token, dir) {
   state.terminals.set(token, { token, dir });
 }
 
+test('AG usage follows confirmed native identity without adopting the runtime or polling', async () => {
+  const token = 'new-antigravity-one', provider = 'antigravity';
+  const sessionId = 'antigravity:01900000-0000-7000-8000-000000000001';
+  const summary = {provider, session_found: true, session_total: {input_tokens: 90}};
+  const f = makeFixture([summary, summary], {getVisibleAssignments: () => [token]});
+  f.state.terminals.set(token, {token, provider, dir: 'dir-ag'});
+  f.state.agentProviders.set(provider, {hasUsage: true, usagePush: true});
+  const agent = {runtimeToken: token, provider, sessionId, identityConfirmed: false};
+  f.state.runningAgents.set(token, agent);
+  f.controller.start();
+  await f.controller.onActivate(token);
+  await f.controller.observeUsageChanged([agent]);
+  assert.equal(f.state.usageByToken.get(token).waiting, true);
+  assert.equal(f.calls.length, 0);
+  agent.identityConfirmed = true;
+  await f.controller.syncUsageIdentities();
+  assert.deepEqual(f.calls, [{sessionID: sessionId, projectDir: 'dir-ag'}]);
+  assert.equal(f.state.newToReal.has(token), false);
+  assert.equal(f.state.usageSummary, summary);
+  f.intervals[0].callback();
+  await f.controller.syncUsageIdentities();
+  await f.controller.observeUsageChanged([{...agent, sessionId: 'antigravity:other'}]);
+  assert.equal(f.calls.length, 1);
+  await f.controller.observeUsageChanged([agent]);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.state.usageByProject.size, 0);
+  agent.identityConfirmed = false;
+  await f.controller.syncUsageIdentities();
+  assert.equal(f.state.usageSummary, null);
+  assert.equal(f.state.usageByToken.get(token).waiting, true);
+  f.controller.stop();
+});
+
 test('Codex live usage queries temporary runtime and preserves Claude project cache', async () => {
   const summary = { provider: 'codex', session_found: true, session_total: { input_tokens: 20 }, project_found: false };
   const f = makeFixture([summary]);

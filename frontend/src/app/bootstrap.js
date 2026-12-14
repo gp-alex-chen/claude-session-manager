@@ -324,6 +324,8 @@ export function createApplication(deps) {
     // Identity reconciliation must finish synchronously before applyAgents builds
     // its next state map. Keep it first, including any nested pairing broadcast.
     bus.on('agents:updated', list => sessionController.handleAgentIdentities?.(list));
+    // applyAgents installs runningAgents after the synchronous pairing callbacks.
+    bus.on('agents:updated', () => Promise.resolve().then(() => usageController.syncUsageIdentities?.()));
     bus.on('agents:updated', () => reviewController.refreshReuse());
 
     bus.on('terminal:activated', token => completionController.activate(token));

@@ -70,17 +70,24 @@ func latestAGReviewText(data []byte) (provider.ReviewText, error) {
 	return provider.ReviewText{Text: text, SourceID: fmt.Sprintf("step:%d", latest), Source: "Antigravity 最近回复", Truncated: truncated}, nil
 }
 
-// readTranscriptTail uses the documented CLI directory and an already-known
-// UUID. The read is bounded; a leading partial JSONL record is discarded.
-func (p *Adapter) readTranscriptTail(id string, bound int64) ([]byte, error) {
+func (p *Adapter) transcriptPath(id string) (string, error) {
 	if !provider.ValidUUID(id) {
-		return nil, errors.New("Antigravity 会话标识无效")
+		return "", errors.New("Antigravity 会话标识无效")
 	}
 	home := p.config.Getenv("USERPROFILE")
 	if !filepath.IsAbs(home) {
-		return nil, errors.New("无法确定 Antigravity 本地数据目录")
+		return "", errors.New("无法确定 Antigravity 本地数据目录")
 	}
-	path := filepath.Join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl")
+	return filepath.Join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl"), nil
+}
+
+// readTranscriptTail uses the documented CLI directory and an already-known
+// UUID. The read is bounded; a leading partial JSONL record is discarded.
+func (p *Adapter) readTranscriptTail(id string, bound int64) ([]byte, error) {
+	path, err := p.transcriptPath(id)
+	if err != nil {
+		return nil, err
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,98 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
+
+// Exercise both Windows watches and the public Wails read across a restart.
+// A synthetic PTY and catalog keep this isolated from the installed CLI.
+func TestAntigravitySessionUsageRestoreIntegration(t *testing.T) {
+	a, store, _, root := testApp(t)
+	const id = "01900000-0000-7000-8000-000000000001"
+	const key = "antigravity:" + id
+	const row = `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","input_tokens":20,"cache_read_tokens":75,"output_tokens":5}` + "\n"
+	path := filepath.Join(root, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "agy.exe")
+	if err := os.WriteFile(bin, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(row), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for iteration := 1; iteration <= 2; iteration++ {
+		var snapshot string
+		updates := make(chan provider.Event, 8)
+		a.providers = a.newProviderRegistry(false)
+		p := antigravity.New(antigravity.Config{
+			Getenv: func(string) string { return root }, TempRoot: root, HelperExecutable: bin,
+			Lookup:  func(string) (string, error) { return bin, nil },
+			History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}},
+			EventSink: func(e provider.Event) {
+				if e.Kind == provider.EventUsageChanged {
+					updates <- e
+				}
+			},
+		})
+		if err := a.providers.Register(p); err != nil {
+			t.Fatal(err)
+		}
+		a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(_, _ string, _, _ int, env []string) (terminal.Pty, error) {
+			for _, entry := range env {
+				if value, ok := strings.CutPrefix(entry, "THEONE_AGY_SNAPSHOT="); ok {
+					snapshot = value
+				}
+			}
+			return newShutdownPty(), nil
+		})
+		defer a.Shutdown(context.Background())
+		if iteration == 1 {
+			if _, err := a.StartNewAgent("antigravity", root); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			refs := a.GetOpenSessionRefs()
+			if len(refs) != 1 || refs[0].ID != key {
+				t.Fatal("missing saved conversation", refs)
+			}
+			if _, err := a.StartSession(refs[0].ID, root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(count int) {
+			t.Helper()
+			select {
+			case event := <-updates:
+				if event.SessionID != id || event.RuntimeToken == "" {
+					t.Fatal(event)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no usage update", count)
+			}
+			s := a.GetUsageSummary(key, root)
+			if !s.SessionFound || s.SessionRequestCount != count || s.SessionTotal.TotalTokens() != int64(100*count) || s.Stale {
+				t.Fatal("unexpected usage", count, s)
+			}
+		}
+		if err := antigravity.WriteSnapshot(strings.NewReader(`{"agent_state":"idle","conversation_id":"`+id+`"}`), snapshot); err != nil {
+			t.Fatal(err)
+		}
+		check(iteration)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteString(row)
+		if closeErr := f.Close(); err != nil || closeErr != nil {
+			t.Fatal(err, closeErr)
+		}
+		check(iteration + 1)
+		a.Shutdown(context.Background())
+		if iteration == 1 {
+			a = NewAppWithStore(store)
+		}
+	}
+}
 
 // Explicit opt-in targets only a dedicated native test conversation. Terminal
 // output is drained for VT negotiation and never logged or saved.

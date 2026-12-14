@@ -66,6 +66,13 @@ export function createUsageController(deps) {
     const mappedID = state.newToReal.get(normalizedToken);
     const agent = state.runningAgents.get(normalizedToken) || state.runningAgents.get(mappedID);
     const observedID = agent?.provider === provider && agent.runtimeToken === normalizedToken ? agent.sessionId : '';
+    if (provider === 'antigravity') {
+      // Observation authorizes a usage query only. AG terminals keep their
+      // original runtime token, including after a native identity is known.
+      const sessionID = agent?.identityConfirmed && observedID?.startsWith('antigravity:')
+        && (!realID || realID === observedID) ? observedID : '';
+      return {token: normalizedToken, sessionID, canonicalID: sessionID, projectDir, provider};
+    }
     // Pairing can run before runningAgents is updated; the new binding wins.
     const canonicalID = mappedID || observedID || (pending?.identityKnown ? ''
       : pending?.renameID || (normalizedToken?.startsWith('new-') ? '' : normalizedToken || ''));
@@ -188,7 +195,7 @@ export function createUsageController(deps) {
       && sameIdentity(existingRequest.identity, identity)
     ) return existingRequest.promise;
 
-    if (identity.sessionID === '' && identity.token.startsWith('new-')) {
+    if (identity.sessionID === '' && (identity.token.startsWith('new-') || identity.provider === 'antigravity')) {
       setEntry(token, identity, {
         loading: false,
         waiting: true,
@@ -277,6 +284,17 @@ export function createUsageController(deps) {
   function refreshVisible(options = {}) {
     const force = options.force === undefined ? true : options.force;
     return Promise.all(visibleTokens().map((token) => refreshToken(token, { force })));
+  }
+
+  // A usage event can arrive before the first confirmed status. Reconcile
+  // identity changes even when the next token update is a long way off.
+  function syncUsageIdentities() {
+    if (!started) return Promise.resolve([]);
+    return Promise.all(visibleTokens().filter(token => {
+      const current = state.usageByToken.get(token);
+      return current?.identity?.provider === 'antigravity' && isEventTokenLive(token)
+        && !sameIdentity(current.identity, identityForToken(token));
+    }).map(token => refreshToken(token)));
   }
 
   function isEventTokenLive(token) {
@@ -418,6 +436,7 @@ export function createUsageController(deps) {
     currentIdentity,
     onActivate,
     observeUsageChanged,
+    syncUsageIdentities,
     prefetchProjects,
     refreshActive,
     refreshToken,

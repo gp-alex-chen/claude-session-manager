@@ -27,7 +27,8 @@ TheOne 优先使用 PATH 中的 `agy`，缺失时检查 `%USERPROFILE%\.local\bi
 | 重启恢复 | 正常退出或更新时核对仍打开且身份明确的原生会话，保存后下次启动自动打开；未确认或身份切换有歧义的终端不加入清单 |
 | 额度选择 | 来源支持 Antigravity 和自动跟随会话；按实际返回的模型组同时展示圆环，同组 5 小时与周额度套成双层，缺组或缺层时自动收缩 |
 | 重命名 | 历史会话和已确认身份的新会话可右键「重命名」，显示名称保存在 TheOne，重启后保留。终端内 `/rename` 修改 CLI 原生标题 |
-| 成功通知和用量 | 成功通知和 Token 用量暂不支持 |
+| 会话 Token | 确认原生身份后显示累计值，点击可查看请求数、缓存命中率、累计和最近一次请求的用量 |
+| 成功通知 | 暂不支持 |
 
 `working`、`tool_use` 显示执行中；`idle` 显示待命；`tool_confirmation_pending` 优先显示审批等待；`error` 显示错误。初始化、登录和审阅等未验证状态保守显示未知。状态行只在状态变化时触发，安静无回调不会被当作掉线；空闲、缺失回调、错误和退出都不会触发成功完成通知。官方状态行的 `task_count` 会作为独立计数显示在会话列表和终端窗格中，例如「等待输入 · 1 个后台任务运行中」。收到计数为零或省略该字段的新回调时，清除后台任务提示。
 
@@ -36,6 +37,14 @@ TheOne 优先使用 PATH 中的 `agy`，缺失时检查 `%USERPROFILE%\.local\bi
 额度来自仍打开的终端中最近采集的一份有效官方状态行回调，套餐和额度桶保持同源，不拼接多个终端或声称代表当前登录账户。在 Antigravity 中运行 `/usage` 后，收到新额度回调会自动刷新圆环。弹窗中的“读取终端额度”也可手动重读本地回调，采集时间超过十五分钟会标旧。界面通过独立额度版本事件刷新，不启动十五分钟后台轮询；切换焦点与手动读取入口保留。关闭最后一个有额度的终端后，界面自动清除对应快照。原生自定义状态行未接入助手时也可能没有额度数据。
 
 只将合法的 `remaining_fraction` 转换为百分比，保留真实 0；仅有 `remaining_amount`、停用或畸形的额度桶不换算百分比。已核对的 `gemini-5h`／`gemini-weekly` 属于 Gemini 组，`3p-5h`／`3p-weekly` 属于第三方组；每组短周期在外、长周期在内，彩色表示已使用，数字表示剩余。底部摘要默认不显示第三方组，点击额度详情仍可查看其完整读数；只有第三方额度时保留详情入口并提示暂无主要模型额度。详情中的组和圈层按本次数据生成，第三方组消失不保留占位，同组多于两层也完整绘制并扩大空间。未知桶保留自身 ID 独立显示，未知周期不生成均匀使用参考线；重置倒计时以原始采集时间换算，不随读取向后移动。
+
+## 会话 Token 统计
+
+TheOne 只读取当前终端已确认的原生会话日志 `%USERPROFILE%\.gemini\antigravity-cli\brain\<UUID>\.system_generated\logs\transcript.jsonl`。首次打开或重启恢复时从日志重建，不另存会话内容或累计文件。若自定义状态行阻止身份确认，窗格保持待统计。切换到无法确认的身份时清除旧读数。
+
+每条已完成的模型回复（`MODEL / PLANNER_RESPONSE`）或压缩请求（`SYSTEM / CHECKPOINT`）按新输入、缓存读取和输出之和计入一次，包括只有工具调用的回复。请求数按这些日志记录统计，同一条用户消息可能对应多次请求。缓存命中率为缓存读取除以新输入与缓存读取之和。独立子会话另计，缓存写入和思考 Token 缺少独立数据时显示「—」。这里的 Token 数与账户额度独立。
+
+文件变化时按 300 ms 合并通知，只解析新增完整行。重复通知不重复累计，回退后复用步骤编号的新增请求仍计入。文件缩短、被替换或检测到改写时重新扫描。正常空闲不轮询，监听失效时每 5 秒检查并重试。读取失败时保留上次有效读数并标旧。没有有效记录时显示「—」，缺字段、数值异常或单行超过 16 MiB 时跳过该行，在可用统计的详情中提示记录不完整。
 
 ## 实现与数据边界
 
@@ -76,9 +85,10 @@ PTY 运行时保持 unbound。正常退出或更新前，停止接收新启动�
 ```powershell
 $env:THEONE_ANTIGRAVITY_TEST_HOST = (Resolve-Path .codex-build/TheOne-antigravity-dev.exe).Path
 go test -tags integration ./internal/provider/antigravity -run 'TestAntigravity(ShellArguments|HostHelper)' -v
+go test -tags integration ./internal/app -run '^TestAntigravitySessionUsageRestoreIntegration$' -v
 ```
 
-该测试只启动合成 CLI 和构建产物的状态助手，验证 cmd/pwsh 新建及恢复参数、特殊字符路径、工作目录同名 shim 隔离、跨进程锁以及白名单快照。它不调用真实模型，不能代替登录后 TUI 状态、真实审批与 GUI 人工验收。
+第一组测试使用合成 CLI 和构建产物的状态助手，验证 cmd/pwsh 新建及恢复参数、特殊字符路径、工作目录同名 shim 隔离、跨进程锁以及白名单快照。第二组使用临时日志和模拟终端，验证 Windows 文件监听、用量查询和退出恢复。这些测试不调用真实模型，不能代替登录后 TUI 状态、真实审批与 GUI 人工验收。
 
 真实测试需要显式指定专用会话的 `THEONE_AGY_LIVE_CLI`、`THEONE_AGY_LIVE_CWD`、`THEONE_AGY_LIVE_SESSION`，再单独运行 `TestAntigravityNativeCatalogIntegration`；不输出其他会话元数据。`TestAntigravityStorePowerShellSettingsVisibilityIntegration` 另通过显式设置的 Store PowerShell 和共享 runtime 根目录验证配置、shim 的跨进程可见性。
 

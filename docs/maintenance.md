@@ -50,7 +50,7 @@ main.go
 | --- | --- | --- | --- | --- | --- |
 | Claude | 目录失效 + 保守 5s 兜底 | 否 | 是 | state_diff | manual |
 | Codex | 是 | 否 | 否 | native_turn | rpc |
-| Antigravity | 无用量能力 | 是 | 否 | none | terminal_guarded |
+| Antigravity | 原生日志增量统计，按会话推送 | 是 | 否 | none | terminal_guarded |
 
 - `internal/reviewfs`：项目审核材料路径、Windows 逐级目录 handle；独占写入、报告读取和字节哈希核验，不依赖 App 或持久化 DTO。
 - `internal/winwatch`：可过滤、可递归的 Windows overlapped 目录变更监视；状态 journal、AG 快照与 Claude projects 复用同一内核取消/回收边界。监视关闭后由调用者安全降级，不读取业务内容。
@@ -301,7 +301,9 @@ ConPTY 会结束更新前的会话进程，但 open-sessions 清单会供新版�
 
 右键重命名复用 `RenameSession` 和 `favorites.json`。TheOne 显示名称按 `antigravity:<UUID>` 保存。新终端由后端核对状态行确认的身份后写入，身份切换有歧义时拒绝写入。历史读取把别名与最终显示名一并返回，侧栏和分屏优先显示别名。共享 ACP 继续用于原生历史查询。
 
-AG 运行态通过共享 `internal/winwatch` 监听各自 runtime 目录下的 snapshot.json；正常空闲无周期读盘，快照被写锁占用时只重试待处理变更，监听失效才按 1 秒降级、重注册后停表。Windows overlapped watcher 固定 buffer/OVERLAPPED，取消后等待 GetOverlappedResult 回收再释放句柄；溢出、畸形记录与短文件名保守唤醒。关闭先取消并等监听退出、最后刷新后清理专属目录。Antigravity 的独立适配器、会话级状态回调、官方 ACP 只读历史、指定 ID 打开和 Windows 进程测试见 [Antigravity 接入](antigravity.md)。PTY 运行时保持 unbound，正常退出／更新前在全局启动锁外核对已确认的原生引用，再原子关闭并保存存活终端；待启动请求可取消，成功后的状态 worker 使用独立运行上下文。身份切换歧义会撤销本 runtime 的恢复资格；成功通知和 Token 用量仍分别设验收门槛。
+AG 运行态通过共享 `internal/winwatch` 监听各自 runtime 目录下的 snapshot.json；正常空闲无周期读盘，快照被写锁占用时只重试待处理变更，监听失效才按 1 秒降级、重注册后停表。Windows overlapped watcher 固定 buffer/OVERLAPPED，取消后等待 GetOverlappedResult 回收再释放句柄；溢出、畸形记录与短文件名保守唤醒。关闭先取消并等监听退出、最后刷新后清理专属目录。Antigravity 的独立适配器、会话级状态回调、官方 ACP 只读历史、指定 ID 打开和 Windows 进程测试见 [Antigravity 接入](antigravity.md)。PTY 运行时保持 unbound，正常退出／更新前在全局启动锁外核对已确认的原生引用，再原子关闭并保存存活终端；待启动请求可取消，成功后的状态 worker 使用独立运行上下文。身份切换有歧义时撤销恢复资格，同时停止用量监听、清除该终端的用量。成功通知尚未开放。
+
+AG 身份确认后，`usage_watch.go` 为该终端单独监听 `transcript.jsonl`。首次读取历史，后续按 300 ms 窗口合并通知。监听失败时每 5 秒尝试恢复，重注册后停止定时检查。`GetUsageSummary` 只查询已确认的会话和目录对应的内存快照。前端接收 `usage:changed`，在原生身份首次确认或撤销时重新核对可见窗格，避免用量事件早于状态事件时漏掉首次更新。用量不会授予会话恢复资格。
 
 ## Codex 安装路径与环境兼容
 

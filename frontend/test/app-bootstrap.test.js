@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAgentController} from '../src/agents/controller.js';
+import {createUsageController} from '../src/usage/controller.js';
 
 import { createApplication } from '../src/app/bootstrap.js';
 
@@ -724,6 +725,42 @@ test('an old async domain error cannot report into the restarted application', a
   f.app.stop();await f.app.start();rejectOld(Error('old usage'));await pending;assert.deepEqual(errors, []);
   f.app.controllers.usage.observeUsageChanged = async () => {throw Error('current usage');};
   await f.runtimeListeners.get('usage:changed')([{provider: 'claude'}]);assert.deepEqual(errors, ['current usage']);f.app.stop();
+});
+
+test('AG usage delivered before status is read after confirmation and cleared on identity loss', async () => {
+  const reads = [];
+  const f = makeFixture({controllerFactories: {
+    agent: deps => createAgentController({...deps, listRoot: null, documentRef: null,
+      setIntervalFn: () => 1, clearIntervalFn() {}, setTimeoutFn: () => 1}),
+    usage: deps => createUsageController({...deps, setIntervalFn: () => 1, clearIntervalFn() {},
+      GetUsageSummary: id => {
+        reads.push(id);
+        return {provider: 'antigravity', session_found: true, session_total: {input_tokens: 50}};
+      }}),
+  }});
+  const {state} = f.app;
+  const provider = 'antigravity', sessionId = 'antigravity:01900000-0000-7000-8000-000000000001';
+  const runtimeToken = 'new-antigravity-first';
+  const event = {provider, runtimeToken, sessionId};
+  state.agentProviders.set(provider, {hasUsage: true, usagePush: true});
+  state.terminals.set(runtimeToken, {token: runtimeToken, provider, dir: 'C:/test'});
+  state.panes[0].token = runtimeToken;
+  await f.app.start();
+  try {
+    await f.runtimeListeners.get('usage:changed')([event]);
+    assert.deepEqual(reads, []);
+    const update = f.runtimeListeners.get('agents:update');
+    update([{...event, identityConfirmed: true}]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(reads, [sessionId]);
+    assert.equal(state.usageByToken.get(runtimeToken).summary.session_total.input_tokens, 50);
+    update([{...event, identityConfirmed: false}]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.usageByToken.get(runtimeToken).summary, null);
+    assert.equal(state.newToReal.has(runtimeToken), false);
+  } finally {
+    f.app.stop();
+  }
 });
 
 test('identity pairing remains synchronous before agent state mapping and reuse refresh', async () => {

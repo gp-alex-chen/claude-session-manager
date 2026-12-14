@@ -122,6 +122,10 @@ type antigravityRuntime struct {
 	ambiguous    bool
 	closing      bool
 	quota        provider.QuotaSnapshot
+	usage        usageReading
+	usageContext context.Context
+	cancelUsage  context.CancelFunc
+	usageDone    chan struct{}
 	bin          string
 }
 
@@ -138,6 +142,7 @@ type Adapter struct {
 	historyErr    error
 	now           func() time.Time
 	watchSnapshot func(context.Context, string) (<-chan struct{}, error)
+	watchUsage    snapshotWatch
 }
 
 func New(config Config) *Adapter {
@@ -154,12 +159,12 @@ func New(config Config) *Adapter {
 	if watch == nil {
 		watch = watchSnapshot
 	}
-	return &Adapter{config: config, metadata: newSharedAntigravityACP(openAntigravityACPProcess), runtimes: make(map[string]*antigravityRuntime), historyGate: make(chan struct{}, 1), now: time.Now, watchSnapshot: watch}
+	return &Adapter{config: config, metadata: newSharedAntigravityACP(openAntigravityACPProcess), runtimes: make(map[string]*antigravityRuntime), historyGate: make(chan struct{}, 1), now: time.Now, watchSnapshot: watch, watchUsage: watchSnapshot}
 }
 
 func (*Adapter) Descriptor() provider.Descriptor {
 	return provider.Descriptor{ID: provider.Antigravity, Name: "Antigravity", ShortName: "AG", NewSessionRestorable: true,
-		QuotaPush: true, FileSendMode: provider.FileSendTerminalGuarded, CompletionMode: provider.CompletionNone,
+		QuotaPush: true, UsagePush: true, FileSendMode: provider.FileSendTerminalGuarded, CompletionMode: provider.CompletionNone,
 		TemporarySessionNote: "退出时确认保存后恢复", StatusKeyMode: provider.StatusKeyRuntime, StatusMode: provider.StatusModeRuntime}
 }
 func (*Adapter) ValidateSessionID(id string) error {
@@ -318,6 +323,7 @@ func (p *Adapter) prepareLaunch(ctx context.Context, req provider.OpenRequest, s
 	ctx, cancel := context.WithCancel(ctx)
 	r := &antigravityRuntime{dir: req.Dir, bin: bin, snapshotPath: filepath.Join(root, "snapshot.json"), cancel: cancel, done: make(chan struct{}), info: antigravityAgent(req.RuntimeToken, antigravitySnapshot{})}
 	r.info.Cwd = req.Dir
+	r.usageContext = ctx
 	r.expectedID = resumeID
 	if resumeID != "" {
 		r.info.SessionID = resumeID
@@ -359,6 +365,9 @@ func (p *Adapter) prepareLaunch(ctx context.Context, req provider.OpenRequest, s
 				delete(p.runtimes, req.RuntimeToken)
 			}
 			p.mu.Unlock()
+			if r.usageDone != nil {
+				<-r.usageDone
+			}
 			p.removeRuntime(root)
 			if revision != 0 {
 				p.emit(provider.Event{Kind: provider.EventQuotaChanged, Revision: revision})
@@ -495,6 +504,17 @@ func (p *Adapter) refresh(token string, r *antigravityRuntime) bool {
 		r.historyTitle = r.info.Name
 	}
 	statusChanged := previous != r.info
+	lostUsage := wasConfirmed && !r.info.IdentityConfirmed
+	if !wasConfirmed && r.info.IdentityConfirmed && r.usageContext != nil && r.usageContext.Err() == nil {
+		ctx, cancel := context.WithCancel(r.usageContext)
+		r.cancelUsage = cancel
+		r.usageDone = make(chan struct{})
+		go p.runUsageWatch(ctx, token, r.expectedID, r)
+	}
+	if lostUsage && r.cancelUsage != nil {
+		r.cancelUsage()
+		r.usage = usageReading{}
+	}
 	p.mu.Unlock()
 	if identity != "" {
 		p.emit(provider.Event{Kind: provider.EventIdentityObserved, RuntimeToken: token, SessionID: identity})
@@ -516,6 +536,9 @@ func (p *Adapter) refresh(token string, r *antigravityRuntime) bool {
 	} else if p.config.OnChange != nil {
 		// Legacy callback clients observed all changed snapshots.
 		p.config.OnChange()
+	}
+	if lostUsage {
+		p.emit(provider.Event{Kind: provider.EventUsageChanged, RuntimeToken: token, SessionID: identity})
 	}
 	return false
 }

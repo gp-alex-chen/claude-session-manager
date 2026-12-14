@@ -70,8 +70,8 @@ func TestAntigravityLaunchIsolationAndCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := r.Descriptors()[0]
-	if !d.HasStatus || !d.HasHistory || !d.HasQuota || d.HasUsage || d.HasRename || !d.NewSessionRestorable {
-		t.Fatalf("overclaimed capabilities: %#v", d)
+	if !d.HasStatus || !d.HasHistory || !d.HasQuota || !d.HasUsage || !d.UsagePush || d.HasProjectUsage || d.HasRename || !d.NewSessionRestorable {
+		t.Fatalf("unexpected capabilities: %#v", d)
 	}
 	if _, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "restore", Ref: &provider.SessionRef{Provider: provider.Antigravity, ID: "id"}}); err == nil {
 		t.Fatal("unverified restoration accepted")
