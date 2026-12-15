@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewtool"
 )
 
 const nativeReferenceNamespace = "theone_threads"
@@ -50,17 +51,13 @@ func nativeReferenceTools() any {
 
 // Only the host's own start/initialize requests change. Resume inherits the
 // native persisted catalog; unsupported legacy threads are never rewritten.
-func registerNativeReferenceTools(data []byte, dirs ...string) ([]byte, error) {
+func registerNativeTools(data []byte, cwd string, review bool) ([]byte, error) {
 	var msg map[string]json.RawMessage
 	if json.Unmarshal(data, &msg) != nil {
 		return data, nil
 	}
 	var method string
 	json.Unmarshal(msg["method"], &method)
-	cwd := ""
-	if len(dirs) > 0 {
-		cwd = dirs[0]
-	}
 	if method != "initialize" && method != "thread/start" && !(method == "thread/resume" && cwd != "") {
 		return data, nil
 	}
@@ -95,12 +92,15 @@ func registerNativeReferenceTools(data []byte, dirs ...string) ([]byte, error) {
 		for _, raw := range tools {
 			var tool struct{ Name string }
 			json.Unmarshal(raw, &tool)
-			if tool.Name == nativeReferenceNamespace {
+			if tool.Name == nativeReferenceNamespace || review && tool.Name == nativeReviewNamespace {
 				return nil, errors.New("原生会话工具名称冲突，未覆盖已有工具")
 			}
 		}
 		tool, _ := json.Marshal(nativeReferenceTools())
 		tools = append(tools, tool)
+		if review {
+			tools = append(tools, nativeReviewTools())
+		}
 		params["dynamicTools"], _ = json.Marshal(tools)
 	}
 	msg["params"], _ = json.Marshal(params)
@@ -165,6 +165,7 @@ type nativeReferenceRuntime struct {
 	calls   map[string]*nativeReferenceCall
 	closed  bool
 	execute func(context.Context, *referenceScope, string, map[string]json.RawMessage) (any, error)
+	review  reviewtool.Submit
 }
 
 func newNativeReferenceRuntime(p *Live, source *codexObservation, relay *codexRelay) *nativeReferenceRuntime {
@@ -202,7 +203,7 @@ func (h *nativeReferenceRuntime) client(data []byte) ([]byte, error) {
 	if msg.Method == "thread/resume" && currentID != "" {
 		dir = ""
 	}
-	return registerNativeReferenceTools(data, dir)
+	return registerNativeTools(data, dir, h.review != nil && currentID == "")
 }
 func nativeToolResult(value any, err error) json.RawMessage {
 	var text string
@@ -284,7 +285,7 @@ func (h *nativeReferenceRuntime) server(data []byte) bool {
 		return false
 	}
 	var header struct{ Namespace string }
-	if json.Unmarshal(msg.Params, &header) != nil || header.Namespace != nativeReferenceNamespace {
+	if json.Unmarshal(msg.Params, &header) != nil || (header.Namespace != nativeReferenceNamespace && (header.Namespace != nativeReviewNamespace || h.review == nil)) {
 		return false
 	}
 	var params struct {
@@ -295,7 +296,7 @@ func (h *nativeReferenceRuntime) server(data []byte) bool {
 		h.queueReply(msg.ID, nativeToolResult(nil, errors.New("原生工具参数格式无效，未执行")))
 		return true
 	}
-	if params.Namespace != nativeReferenceNamespace {
+	if params.Namespace != header.Namespace {
 		return false
 	}
 	scope, err := h.p.nativeReferenceScope(h.source, params.ThreadID, params.TurnID)
@@ -339,7 +340,11 @@ func (h *nativeReferenceRuntime) server(data []byte) bool {
 	h.mu.Unlock()
 	go func() {
 		defer cancel()
-		value, err := h.execute(ctx, scope, params.Tool, params.Arguments)
+		execute := h.execute
+		if params.Namespace == nativeReviewNamespace {
+			execute = h.executeReviewTool
+		}
+		value, err := execute(ctx, scope, params.Tool, params.Arguments)
 		result := nativeToolResult(value, err)
 		h.mu.Lock()
 		current := !h.closed && h.calls[key] == call && !call.canceled

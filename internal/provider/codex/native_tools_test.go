@@ -10,19 +10,19 @@ import (
 
 func TestNativeToolRegistrationPreservesProtocolAndOtherTools(t *testing.T) {
 	init := []byte(`{"id":"opaque","method":"initialize","params":{"clientInfo":{"name":"codex_cli_rs"},"capabilities":{"futureFlag":true}}}`)
-	data, err := registerNativeReferenceTools(init)
+	data, err := registerNativeTools(init, "", false)
 	if err != nil || !strings.Contains(string(data), `"experimentalApi":true`) || !strings.Contains(string(data), `"futureFlag":true`) || !strings.Contains(string(data), "codex_cli_rs") {
 		t.Fatal(string(data), err)
 	}
-	data, err = registerNativeReferenceTools([]byte(`{"id":2,"method":"thread/start","params":{"cwd":"fixture","dynamicTools":[{"type":"function","name":"other_tool"}],"future":12}}`))
+	data, err = registerNativeTools([]byte(`{"id":2,"method":"thread/start","params":{"cwd":"fixture","dynamicTools":[{"type":"function","name":"other_tool"}],"future":12}}`), "", false)
 	if err != nil || !strings.Contains(string(data), "other_tool") || !strings.Contains(string(data), nativeReferenceNamespace) || !strings.Contains(string(data), `"future":12`) {
 		t.Fatal(string(data), err)
 	}
-	if _, err := registerNativeReferenceTools(data); err == nil {
+	if _, err := registerNativeTools(data, "", false); err == nil {
 		t.Fatal("namespace collision silently overwritten")
 	}
 	for _, raw := range []string{`{"id":3,"method":"thread/resume","params":{"threadId":"old"}}`, `{"id":4,"result":{"decision":"accept"}}`} {
-		got, err := registerNativeReferenceTools([]byte(raw))
+		got, err := registerNativeTools([]byte(raw), "", false)
 		if err != nil || string(got) != raw {
 			t.Fatal(string(got), err)
 		}
@@ -45,7 +45,7 @@ func TestNativeAuxiliaryTitleThreadDoesNotRevokeCurrentReference(t *testing.T) {
 	if _, err := source.reference(ref.Reference); err != nil {
 		t.Fatal("title generation revoked drag grant", err)
 	}
-	got, err := registerNativeReferenceTools(raw)
+	got, err := registerNativeTools(raw, "", false)
 	if err != nil || string(got) != string(raw) {
 		t.Fatal("reference tools injected into native title task", string(got), err)
 	}
@@ -54,7 +54,7 @@ func TestNativeAuxiliaryTitleThreadDoesNotRevokeCurrentReference(t *testing.T) {
 func TestNativeThreadRequestCarriesProjectDirectoryWithoutShellQuoting(t *testing.T) {
 	const dir = `C:\fixture project\子目录`
 	raw := []byte(`{"id":1,"method":"thread/start","params":{"cwd":null}}`)
-	got, err := registerNativeReferenceTools(raw, dir)
+	got, err := registerNativeTools(raw, dir, false)
 	var request struct{ Params struct{ Cwd string } }
 	json.Unmarshal(got, &request)
 	if err != nil || request.Params.Cwd != dir {

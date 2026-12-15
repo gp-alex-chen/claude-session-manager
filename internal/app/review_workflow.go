@@ -244,9 +244,13 @@ func (a *App) CaptureReviewReport(id string) (state.ReviewReport, error) {
 	return report, err
 }
 
-// SaveReviewFeedbackFile never queues a legacy review delivery. The file-task
-// panel owns the subsequent explicit send, including AG's editor confirmation.
+// Preparing a feedback file never queues or sends it. The manual panel keeps
+// its existing format and owns the editor confirmation for an AG recipient.
 func (a *App) SaveReviewFeedbackFile(req ReviewFeedbackRequest) (InstructionFile, error) {
+	return a.saveReviewFeedbackFile(req, false)
+}
+
+func (a *App) saveReviewFeedbackFile(req ReviewFeedbackRequest, fromReviewer bool) (InstructionFile, error) {
 	doc, err := a.store.Reviews()
 	if err != nil {
 		return InstructionFile{}, err
@@ -287,11 +291,15 @@ func (a *App) SaveReviewFeedbackFile(req ReviewFeedbackRequest) (InstructionFile
 		return reportFile, nil
 	}
 	body := fmt.Sprintf("# 审核反馈\n\n审核 ID：%s\n报告版本：%s\n目标原会话：%s\n\n## 原始审核报告\n\n请读取报告文件：%s\n文件 SHA256：%s\n若文件内容已变化，请先说明版本差异。\n\n", rec.ID, req.ReportID, rec.ParentID, reportFile.Path, reportFile.Hash)
+	comments, instructions := "用户补充意见", "用户的处理要求"
+	if fromReviewer {
+		comments, instructions = "审核会话补充意见", "审核会话转述的处理要求"
+	}
 	if strings.TrimSpace(req.Body) != "" {
-		body += "## 用户补充意见\n\n" + req.Body + "\n\n"
+		body += "## " + comments + "\n\n" + req.Body + "\n\n"
 	}
 	if strings.TrimSpace(req.Instruction) != "" {
-		body += "## 用户的处理要求\n\n" + req.Instruction + "\n"
+		body += "## " + instructions + "\n\n" + req.Instruction + "\n"
 	}
 	id := state.ReviewTextHash(body)
 	path, err := reviewfs.Write(rec.Dir, rec.ID, "feedback-"+id+".md", body)

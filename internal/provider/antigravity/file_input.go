@@ -34,6 +34,17 @@ func (p *Adapter) PrepareFileTerminal(token, id string) (*FileTerminalTarget, er
 }
 
 func (p *Adapter) fileTerminalSnapshot(target *FileTerminalTarget) (antigravitySnapshot, error) {
+	snapshot, err := p.terminalIdentitySnapshot(target)
+	if err != nil {
+		return antigravitySnapshot{}, err
+	}
+	if snapshot.AgentState != "idle" || snapshot.ConfirmationPending {
+		return snapshot, errors.New("请等待 AG 空闲并结束审批后再发送")
+	}
+	return snapshot, nil
+}
+
+func (p *Adapter) terminalIdentitySnapshot(target *FileTerminalTarget) (antigravitySnapshot, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r := p.runtimes[target.Token]
@@ -54,9 +65,6 @@ func (p *Adapter) fileTerminalSnapshot(target *FileTerminalTarget) (antigravityS
 	var snapshot antigravitySnapshot
 	if err != nil || len(data) > antigravitySnapshotLimit || json.Unmarshal(data, &snapshot) != nil || snapshot.ConversationID != target.ID {
 		return snapshot, errors.New("AG 当前身份尚不能核验")
-	}
-	if snapshot.AgentState != "idle" || snapshot.ConfirmationPending {
-		return snapshot, errors.New("请等待 AG 空闲并结束审批后再发送")
 	}
 	return snapshot, nil
 }

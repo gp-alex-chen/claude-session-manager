@@ -98,6 +98,7 @@ func (p *Live) prepareLaunch(ctx context.Context, req provider.OpenRequest) (pre
 	o.mu.Unlock()
 	if p.nativeTools && prepared.relay != nil {
 		host := newNativeReferenceRuntime(p, o, prepared.relay)
+		host.review = req.ReviewFeedback
 		prepared.relay.transformClient = host.client
 		prepared.relay.consumeServer = host.server
 		prepared.relay.closeTransport = host.Close

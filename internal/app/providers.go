@@ -102,7 +102,11 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 		}
 		return nil
 	}
-	spec, err := a.providers.PrepareLaunch(runtimeCtx, id, provider.OpenRequest{Ref: ref, Dir: dir, RuntimeToken: token, RuntimeContext: runtimeCtx})
+	req := provider.OpenRequest{Ref: ref, Dir: dir, RuntimeToken: token, RuntimeContext: runtimeCtx}
+	if id == provider.Codex {
+		req.ReviewFeedback = a.reviewToolForLaunch(id, ref, dir, review)
+	}
+	spec, err := a.providers.PrepareLaunch(runtimeCtx, id, req)
 	if err != nil {
 		return err
 	}

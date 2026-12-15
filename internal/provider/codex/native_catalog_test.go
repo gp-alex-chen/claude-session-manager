@@ -18,7 +18,7 @@ func TestNativeCatalogShutdownPersistStartupRestoreDoesNotRestoreGrants(t *testi
 	o.relay, _ = testRelay(t)
 	dialRelay(t, o.relay)
 	o.generation = 1
-	start, err := registerNativeReferenceTools([]byte(`{"id":1,"method":"thread/start","params":{}}`))
+	start, err := registerNativeTools([]byte(`{"id":1,"method":"thread/start","params":{}}`), "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

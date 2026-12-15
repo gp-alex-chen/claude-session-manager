@@ -10,6 +10,7 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/app"
 	"github.com/gp-alex-chen/claude-session-manager/internal/notify"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewtool"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -22,6 +23,9 @@ var assets embed.FS
 
 func main() {
 	// CLI callbacks must exit before any GUI, updater or user-state startup.
+	if len(os.Args) >= 2 && os.Args[1] == "review" {
+		os.Exit(reviewtool.RunCLI(os.Args[2:]))
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--internal-antigravity-completion" {
 		// A prerelease observer, if previously installed by a preview build,
 		// must not launch the GUI. Report delivery no longer uses this hook.

@@ -1,6 +1,11 @@
 package provider
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrReviewTargetBusy = errors.New("请等待原会话空闲，执行、审批或身份切换期间无法发送")
 
 type ReviewText struct {
 	Text      string `json:"text"`

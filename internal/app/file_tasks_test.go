@@ -38,7 +38,7 @@ func (p *fileTaskProvider) SendReviewMessage(_ context.Context, id, dir, text st
 		p.beforeDispatch()
 	}
 	if p.state != "idle" {
-		return provider.ReviewMessageReceipt{}, errors.New("busy")
+		return provider.ReviewMessageReceipt{}, provider.ErrReviewTargetBusy
 	}
 	if err := before(); err != nil {
 		return provider.ReviewMessageReceipt{}, err

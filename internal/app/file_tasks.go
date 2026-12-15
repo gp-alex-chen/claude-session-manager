@@ -210,9 +210,20 @@ func (a *App) fileTask(id string) (state.FileTask, error) {
 }
 
 func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, error) {
+	return a.sendFileInstruction(id, inputReady, nil)
+}
+
+func (a *App) sendFileInstruction(id string, inputReady bool, review *reviewDispatch) (state.FileTask, error) {
 	var result state.FileTask
 	err := a.store.WithFileTaskDispatch(func() error {
-		item, err := a.fileTask(id)
+		var item state.FileTask
+		var err error
+		if review != nil {
+			item, err = a.prepareReviewDispatch(review)
+			id = item.ID
+		} else {
+			item, err = a.fileTask(id)
+		}
 		if err != nil {
 			return err
 		}
@@ -224,6 +235,9 @@ func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, e
 		reject := func(cause error) error {
 			_, err := a.transitionFileTask(item, "prepared", "canceled", cause.Error(), "", "")
 			result, _ = a.fileTask(id)
+			if review != nil && err == nil {
+				return cause
+			}
 			return err
 		}
 		if target == nil {
@@ -281,6 +295,11 @@ func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, e
 				}
 			} else if err := a.reviewDeletionError(item.Target); err != nil {
 				return err
+			}
+			if review != nil {
+				if err := a.checkReviewDispatch(review, item); err != nil {
+					return err
+				}
 			}
 			changed, err := a.transitionFileTask(item, "prepared", "dispatching", "正在发送，尚未确认接收", "", "")
 			if err != nil {

@@ -87,7 +87,7 @@ func (p *Live) SendReviewMessage(parent context.Context, id, dir, text string, b
 			return fail(errors.New("原会话身份或目录已变化，反馈未发送"))
 		}
 		if target.state != "idle" || len(target.nativeTurns) > 0 || target.internalSend {
-			return fail(errors.New("等待原会话空闲；执行、审批或身份切换期间不发送"))
+			return fail(provider.ErrReviewTargetBusy)
 		}
 		if err := beforeSend(); err != nil {
 			return fail(err)

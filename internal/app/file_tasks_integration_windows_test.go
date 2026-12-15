@@ -28,7 +28,8 @@ import (
 
 // Explicit opt-in only: real AG, isolated profile, fake credentials and a
 // loopback Gemini service. No user conversation or external model is used.
-func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
+func isolatedAGFileTest(t *testing.T) (string, string, string, string, string) {
+	t.Helper()
 	cli, host := os.Getenv("THEONE_AGY_FILE_TEST_CLI"), os.Getenv("THEONE_FILE_TASK_TEST_HOST")
 	if !filepath.IsAbs(cli) || !filepath.IsAbs(host) {
 		t.Skip("set THEONE_AGY_FILE_TEST_CLI and THEONE_FILE_TASK_TEST_HOST")
@@ -54,6 +55,11 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 	os.MkdirAll(cache, 0700)
 	os.WriteFile(filepath.Join(cache, "onboarding.json"), []byte(`{"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":true,"onboardingComplete":true}`), 0600)
 	os.WriteFile(filepath.Join(profile, ".gemini", "antigravity-cli", "settings.json"), []byte(`{"modelProvider":"gemini","model":"gemini-3.1-pro-high","agentMode":"plan","enableTerminalSandbox":false,"queuedMessages":"queue"}`), 0600)
+	return cli, host, root, project, profile
+}
+
+func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
+	cli, host, root, project, profile := isolatedAGFileTest(t)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)

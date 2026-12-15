@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewtool"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/gp-alex-chen/claude-session-manager/internal/usage"
 )
@@ -139,6 +140,7 @@ type OpenRequest struct {
 	// RuntimeContext outlives cancellable metadata preparation. A successful
 	// launch owns its worker until PTY teardown or application shutdown.
 	RuntimeContext context.Context
+	ReviewFeedback reviewtool.Submit
 }
 type LaunchSpec struct {
 	Command string
