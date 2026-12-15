@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
+import { createAgentController } from '../src/agents/controller.js';
 import { renderSessionList, renderHiddenSessions, updateNavigationPresentation } from '../src/sessions/view.js';
 import { FakeNode, session } from './fixtures/session-ui.js';
 
@@ -374,13 +375,15 @@ test('sidebar shows and clears Antigravity background tasks while the session wa
   });
   const row = listRoot.children[0].children[1].children[0];
   const status = row.children[1].children.find(child => child.className === 's-status');
-  assert.equal(status.textContent, '等待输入 · 1 个后台任务运行中');
+  assert.equal(status.textContent, '等待输入 · 后台 1');
+  assert.equal(status.title, '等待输入 · 1 个后台任务运行中');
 
   row.querySelector = selector => selector === '.s-status' ? status : null;
   listRoot.querySelectorAll = selector => selector === '.session-item' ? [row] : [];
   state.runningAgents.set(id, { provider: 'antigravity' });
   updateNavigationPresentation({ listRoot, state, agentController, projectStats: new Map() });
   assert.equal(status.textContent, '等待输入');
+  assert.equal(status.title, '等待输入');
   assert.equal(status.dataset.status, 'open');
 });
 
@@ -497,4 +500,81 @@ test('Codex review-context rows are not draggable and omit reference-drag toolti
   assert.match(normalRow.title, /拖到另一个 Codex 终端/);
   assert.equal(ctxRow.draggable, false);
   assert.doesNotMatch(ctxRow.title, /拖到另一个 Codex 终端/);
+});
+
+test('compact session metadata relies on icon and review line instead of repeating provider or review text tags', () => {
+  const listRoot = new FakeNode();
+  const state = createAppState();
+  state.terminals.set('parent-ag', { exited: false });
+  state.terminals.set('child-codex', { exited: false });
+  renderSessionList({
+    listRoot,
+    list: [
+      { ...session('parent-ag', 'D:/work', 'Fix Terminal Auto Exit Issue'), provider: 'antigravity' },
+      {
+        ...session('child-codex', 'D:/work', '独立审核近期终端自动退出修复'),
+        provider: 'codex',
+        reviewParentId: 'parent-ag',
+        reviewId: 'rev-1',
+      },
+    ],
+    state,
+    agentController: { classifyAgent: () => 'open' },
+    el: iconTestElement,
+    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
+  });
+  const [parentRow, childRow] = listRoot.children[0].children[1].children;
+  for (const row of [parentRow, childRow]) {
+    const metaClasses = row.children[1].children.map((node) => node.className);
+    assert.deepEqual(metaClasses, ['s-status', 's-unread', 's-time-value']);
+  }
+  assert.match(parentRow.title, /Antigravity/);
+  assert.match(childRow.title, /审核会话 · Codex/);
+  assert.equal(childRow.classList.contains('review-session'), true);
+});
+
+test('same-title cross-agent sessions stay distinguishable via brand SVGs across blocked, failed, interrupted, and unread states', () => {
+  const listRoot = new FakeNode();
+  const state = createAppState();
+  state.agentProviders.set('codex', { id: 'codex', name: 'Codex', hasStatus: true, statusMode: 'runtime' });
+  state.agentProviders.set('antigravity', { id: 'antigravity', name: 'Antigravity', hasStatus: true, statusMode: 'runtime' });
+  state.terminals.set('codex:same', { exited: false });
+  state.terminals.set('antigravity:same', { exited: false });
+  state.runningAgents.set('codex:same', { provider: 'codex', runtimeToken: 'codex:same', state: 'blocked', waitingFor: 'approval' });
+  state.runningAgents.set('antigravity:same', { provider: 'antigravity', runtimeToken: 'antigravity:same', state: 'failed' });
+  state.unreadSessions.add('codex:same');
+  state.unreadSessions.add('antigravity:same');
+  const agentController = createAgentController({
+    state, listRoot, documentRef: null, GetAgents: async () => [], DebugLog() {}, setStatus() {},
+  });
+  renderSessionList({
+    listRoot,
+    list: [
+      { ...session('codex:same', 'D:/work', '整理工作区'), provider: 'codex' },
+      { ...session('antigravity:same', 'D:/work', '整理工作区'), provider: 'antigravity' },
+    ],
+    state,
+    agentController,
+    el: iconTestElement,
+    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
+  });
+  const [codexRow, agRow] = listRoot.children[0].children[1].children;
+  const codexBadge = codexRow.children[0].children[0];
+  const agBadge = agRow.children[0].children[0];
+  assert.match(codexBadge.innerHTML, /<svg/);
+  assert.match(agBadge.innerHTML, /<svg/);
+  assert.notEqual(codexBadge.innerHTML, agBadge.innerHTML, 'cross-agent rows must keep distinct brand SVGs');
+  assert.ok(codexBadge.classList.contains('open'));
+  assert.ok(agBadge.classList.contains('open'));
+
+  const codexStatus = codexRow.children[1].children.find((n) => n.className === 's-status');
+  const codexUnread = codexRow.children[1].children.find((n) => n.className === 's-unread');
+  const agStatus = agRow.children[1].children.find((n) => n.className === 's-status');
+  const agUnread = agRow.children[1].children.find((n) => n.className === 's-unread');
+  assert.equal(codexStatus.textContent, '待审批');
+  assert.equal(codexStatus.dataset.status, 'blocked');
+  assert.equal(codexUnread.hidden, false);
+  assert.equal(agStatus.textContent, '任务失败');
+  assert.equal(agStatus.dataset.status, 'failed');
+  assert.equal(agUnread.hidden, false);
 });

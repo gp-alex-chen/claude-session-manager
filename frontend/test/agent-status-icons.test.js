@@ -3,14 +3,28 @@ import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createAgentController } from '../src/agents/controller.js';
 
+function classListOf(initial = []) {
+  const classes = new Set(initial);
+  return {
+    contains: (name) => classes.has(name),
+    add: (...names) => names.forEach((name) => classes.add(name)),
+    remove: (...names) => names.forEach((name) => classes.delete(name)),
+    toggle: (name, force) => {
+      const next = force === undefined ? !classes.has(name) : Boolean(force);
+      if (next) classes.add(name);
+      else classes.delete(name);
+      return next;
+    },
+  };
+}
+
 function badgeNode(id, provider) {
-  const classes = new Set(['badge', 'idle']);
   let text = '●';
   let html = '';
   let iconWrites = 0;
   return {
     dataset: { id, provider }, attributes: new Map(), title: '',
-    classList: { contains: (name) => classes.has(name), add: (...names) => names.forEach((name) => classes.add(name)), remove: (...names) => names.forEach((name) => classes.delete(name)) },
+    classList: classListOf(['badge', 'idle']),
     setAttribute(name, value) { this.attributes.set(name, String(value)); },
     get textContent() { return text; },
     set textContent(value) { text = value; html = ''; },
@@ -23,19 +37,28 @@ function badgeNode(id, provider) {
 function fixture(provider) {
   const state = createAppState();
   const badge = badgeNode('session', provider);
-  const item = { dataset: { id: 'session' }, querySelector: () => badge };
+  const status = { classList: classListOf(['s-status']), dataset: {}, title: '', textContent: '' };
+  const unread = { classList: classListOf(['s-unread']), hidden: true, textContent: '未读' };
+  const item = {
+    dataset: { id: 'session' },
+    classList: classListOf(['session-item']),
+    querySelector: (selector) => selector === '.badge' ? badge : selector === '.s-status' ? status : selector === '.s-unread' ? unread : null,
+  };
   const listRoot = {
     querySelector: () => item,
     querySelectorAll: (selector) => selector === '.session-item' ? [item] : [badge],
   };
   state.sessionProviders.set('session', provider);
-  state.agentProviders.set(provider, { name: provider === 'claude' ? 'Claude' : 'Codex', hasStatus: true });
+  state.agentProviders.set(provider, {
+    name: provider === 'claude' ? 'Claude' : provider === 'antigravity' ? 'Antigravity' : 'Codex',
+    hasStatus: true,
+  });
   const timeouts = [];
   const controller = createAgentController({
     state, listRoot, documentRef: null, GetAgents: async () => [], DebugLog() {}, setStatus() {},
     setTimeoutFn: (callback) => { timeouts.push(callback); return timeouts.length; }, clearTimeoutFn() {},
   });
-  return { state, badge, controller, timeouts };
+  return { state, item, badge, status, unread, controller, timeouts };
 }
 
 test('open and idle states use a provider SVG that inherits the status color', () => {
@@ -91,65 +114,86 @@ test('working states preserve the matching provider icon without replacing it on
   assert.notEqual(icons.get('claude'), icons.get('codex'));
 });
 
-test('status transitions remove the working marker and restore the icon after task glyphs', () => {
+test('special agent states preserve brand SVG with open brand color while leaving symbols to the status row', () => {
   const f = fixture('codex');
   f.state.runningAgents.set('session', { kind: 'interactive', state: 'idle' });
   f.controller.repaintBadge(f.badge);
-  for (const [agent, glyph, statusClass] of [
-    [{ state: 'blocked', waitingFor: 'userInput' }, '⚠', 'blocked'],
-    [{ state: 'failed' }, '⚠', 'blocked'],
-    [{ state: 'interrupted' }, '■', 'blocked'],
-    [{ state: 'idle', kind: 'background' }, '●', 'running'],
+  const brandSvg = f.badge.innerHTML;
+  for (const [agent, expectedTitle] of [
+    [{ state: 'blocked', waitingFor: 'userInput' }, /等待用户输入/],
+    [{ state: 'blocked', waitingFor: 'approval' }, /等待权限批准/],
+    [{ state: 'failed' }, /任务失败/],
+    [{ state: 'interrupted' }, /任务已中断/],
+    [{ state: 'idle', kind: 'background' }, /后台待命/],
   ]) {
     f.state.runningAgents.set('session', { state: 'working' });
     f.controller.repaintBadge(f.badge);
     f.state.runningAgents.set('session', agent);
     f.controller.repaintBadge(f.badge);
-    assert.equal(f.badge.textContent, glyph);
-    assert.equal(f.badge.innerHTML, '');
-    assert.ok(f.badge.classList.contains(statusClass));
-    assert.equal(f.badge.classList.contains('provider-status-icon'), false);
+    assert.equal(f.badge.innerHTML, brandSvg, 'brand SVG must never be replaced by generic glyphs');
+    assert.ok(f.badge.classList.contains('provider-status-icon'));
+    assert.ok(f.badge.classList.contains('open'), 'active states keep brand color on the icon');
+    assert.equal(f.badge.classList.contains('idle'), false);
     assert.equal(f.badge.classList.contains('working'), false);
+    assert.match(f.badge.title, expectedTitle);
   }
   f.state.runningAgents.delete('session');
   f.controller.repaintBadge(f.badge);
-  assert.match(f.badge.innerHTML, /<svg/);
-  assert.ok(f.badge.classList.contains('idle'));
+  assert.equal(f.badge.innerHTML, brandSvg);
+  assert.ok(f.badge.classList.contains('idle'), 'unopened state returns icon to muted gray');
+  assert.equal(f.badge.classList.contains('open'), false);
 });
 
-test('completion and unread animations keep their existing glyphs without an icon overlay', () => {
+test('completion feedback animates the status row and unread tag coexists without overwriting the brand icon', () => {
   const f = fixture('claude');
   f.state.runningAgents.set('session', { kind: 'interactive', state: 'working' });
   f.controller.repaintBadge(f.badge);
+  const brandSvg = f.badge.innerHTML;
+
   f.state.runningAgents.set('session', { kind: 'interactive', state: 'idle' });
   f.controller.markEnded('session', 'Title', true);
-  assert.equal(f.badge.textContent, '─');
-  assert.equal(f.badge.innerHTML, '');
-  assert.equal(f.badge.classList.contains('provider-status-icon'), false);
-  assert.equal(f.badge.classList.contains('working'), false);
-  assert.ok(f.badge.classList.contains('ended-anim'));
+  assert.equal(f.badge.innerHTML, brandSvg, 'completion feedback must keep the provider SVG');
+  assert.ok(f.badge.classList.contains('provider-status-icon'));
+  assert.ok(f.badge.classList.contains('open'));
+  assert.equal(f.badge.classList.contains('ended-anim'), false);
+  assert.ok(f.status.classList.contains('ended-anim'), 'completion pulse lives on the status row');
+  assert.equal(f.unread.hidden, false, 'unread pill displays alongside current status');
+  assert.ok(f.item.classList.contains('has-unread'));
+  assert.match(f.badge.title, /未读动态/);
+
   f.timeouts.at(-1)();
-  assert.equal(f.badge.textContent, '●');
-  assert.ok(f.badge.classList.contains('unread'));
-  assert.equal(f.badge.classList.contains('working'), false);
+  assert.equal(f.status.classList.contains('ended-anim'), false);
+  assert.equal(f.badge.innerHTML, brandSvg);
+  assert.equal(f.unread.hidden, false);
+
   f.state.unreadSessions.clear();
   f.controller.renderUnreadMarks();
-  assert.match(f.badge.innerHTML, /<svg/);
+  assert.equal(f.badge.innerHTML, brandSvg);
   assert.ok(f.badge.classList.contains('open'));
+  assert.equal(f.unread.hidden, true);
+  assert.equal(f.item.classList.contains('has-unread'), false);
+  assert.doesNotMatch(f.badge.title, /未读动态/);
 });
 
-test('unread marks replace the working icon and clearing unread restores the current status', () => {
+test('unread marks keep the working brand icon intact and clearing unread restores non-unread metadata', () => {
   const f = fixture('codex');
   f.state.runningAgents.set('session', { state: 'working' });
   f.controller.repaintBadge(f.badge);
+  const brandSvg = f.badge.innerHTML;
+
   f.state.unreadSessions.add('session');
   f.controller.renderUnreadMarks();
-  assert.equal(f.badge.textContent, '●');
-  assert.equal(f.badge.classList.contains('working'), false);
+  assert.equal(f.badge.innerHTML, brandSvg);
+  assert.ok(f.badge.classList.contains('working'), 'working state stays preserved while unread');
+  assert.equal(f.unread.hidden, false);
+  assert.match(f.badge.title, /Codex.*正在执行任务.*未读动态/);
+
   f.state.unreadSessions.clear();
   f.controller.renderUnreadMarks();
-  assert.match(f.badge.innerHTML, /<svg/);
+  assert.equal(f.badge.innerHTML, brandSvg);
   assert.ok(f.badge.classList.contains('working'));
+  assert.equal(f.unread.hidden, true);
+  assert.doesNotMatch(f.badge.title, /未读动态/);
 });
 
 test('ordinary session end does not describe its unread marker as successful completion', () => {

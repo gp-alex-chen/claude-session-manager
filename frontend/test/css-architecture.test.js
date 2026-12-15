@@ -294,3 +294,32 @@ test('exited terminal reserves bottom xterm padding above the exit banner so fin
   const exitedScroll = splitBlock(terminal, '\\.term-host\\.is-exited \\.term-scroll-bottom');
   assert.match(exitedScroll, /bottom:\s*[4-9]\dpx/);
 });
+
+test('compact session cards omit redundant text tags, keep single-line metadata, and anchor actions on the metadata row', () => {
+  const sidebar = read('sidebar.css');
+  const item = splitBlock(sidebar, '\\.session-item');
+  const verticalPadding = Number(item.match(/padding:\s*(\d+)px\s+\d+px/)?.[1]);
+  assert.ok(verticalPadding <= 6, 'session card vertical padding should stay compact');
+  const meta = splitBlock(sidebar, '\\.s-time');
+  assert.match(meta, /flex-wrap:\s*nowrap/);
+  assert.match(meta, /margin-top:\s*[0-2]px/);
+  assert.doesNotMatch(sidebar, /\.s-provider-name\b|\.s-review-tag\b/);
+  const actions = splitBlock(sidebar, '\\.s-more,\\s*\\.s-close');
+  assert.match(actions, /position:\s*absolute/);
+  assert.match(actions, /bottom:\s*\d+px/);
+  // Secondary time/recovery hint must shrink before primary status and background task count.
+  const timeVal = splitBlock(sidebar, '\\.s-time-value');
+  assert.match(timeVal, /flex:\s*1\s+1\s+0/);
+  // Status row takes over state glyphs and animations while left brand icon stays intact.
+  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="blocked"\\]::before'), /content:\s*'⚠'/);
+  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="blocked"\\]::before'), /color:\s*var\(--live-orange\)/);
+  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="failed"\\]::before'), /content:\s*'⚠'/);
+  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="failed"\\]::before'), /color:\s*var\(--danger\)/);
+  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="interrupted"\\]::before'), /content:\s*'■'/);
+  assert.match(splitBlock(sidebar, '\\.s-status\\.ended-anim'), /animation:\s*status-ended-flash/);
+  assert.match(sidebar, /(?:^|\n)\.s-unread\s*\{[^}]*animation:\s*unread-pulse/);
+  // Coarse pointer always reserves space for visible close buttons even on unselected rows.
+  const coarse = sidebar.match(/@media\s*\(pointer:\s*coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] || '';
+  assert.match(coarse, /\.s-close\s*\{\s*visibility:\s*visible;/);
+  assert.match(coarse, /:has\(\.s-close:not\(\[hidden\]\)\)\s+\.s-time\s*\{\s*padding-right:\s*24px;/);
+});

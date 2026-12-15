@@ -149,35 +149,33 @@ export function createAgentController(deps) {
     badge.classList.remove('open', 'running', 'blocked', 'idle', 'ended-anim', 'unread');
     // Keep a working badge's class and identity SVG stable across status samples.
     if (kind !== 'working') badge.classList.remove('working');
-    if (!['working', 'open', 'unknown-open', 'idle'].includes(kind)) badge.classList.remove('provider-status-icon');
+    paintProviderStatusIcon(badge, provider);
     if (kind === 'working') {
       badge.classList.add('working');
-      paintProviderStatusIcon(badge, provider);
       badge.title = '正在执行任务';
     } else if (kind === 'open') {
       badge.classList.add('open');
-      paintProviderStatusIcon(badge, provider);
       badge.title = '已打开（交互会话，空闲等待输入）';
     } else if (kind === 'unknown-open') {
       badge.classList.add('open');
-      paintProviderStatusIcon(badge, provider);
       badge.title = '终端已打开 · 任务状态未知';
     } else if (kind === 'blocked') {
-      badge.classList.add('blocked');
-      badge.textContent = '⚠';
+      badge.classList.add('open');
       badge.title = state.runningAgents.get(id)?.waitingFor === 'userInput' ? '等待用户输入' : '等待权限批准';
     } else if (kind === 'failed' || kind === 'interrupted') {
-      badge.classList.add('blocked');
-      badge.textContent = kind === 'failed' ? '⚠' : '■';
+      badge.classList.add('open');
       badge.title = kind === 'failed' ? '任务失败' : '任务已中断';
     } else if (kind === 'bg') {
-      badge.classList.add('running');
-      badge.textContent = '●';
+      badge.classList.add('open');
       badge.title = '后台待命/排队';
     } else {
       badge.classList.add('idle');
-      paintProviderStatusIcon(badge, provider);
       badge.title = '未打开';
+    }
+    if (state.unreadSessions.has(id)) {
+      badge.classList.add('unread');
+      describeBadge(badge, badge.title + ' · 有未读动态（点击查看）');
+      return;
     }
     describeBadge(badge, badge.title);
   }
@@ -196,16 +194,14 @@ export function createAgentController(deps) {
     if (!listRoot) return;
     for (const item of listRoot.querySelectorAll('.session-item')) {
       const id = item.dataset.id;
-      const badge = item.querySelector('.badge');
+      const hasUnread = state.unreadSessions.has(id);
+      item.classList?.toggle?.('has-unread', hasUnread);
+      const unread = item.querySelector?.('.s-unread');
+      if (unread) unread.hidden = !hasUnread;
+      const badge = item.querySelector?.('.badge');
       if (!badge) continue;
-      if (state.unreadSessions.has(id)) {
-        if (badge.classList.contains('ended-anim')) continue;
-        if (!badge.classList.contains('unread')) {
-          badge.classList.remove('working', 'open', 'running', 'blocked', 'idle', 'provider-status-icon');
-          badge.classList.add('unread');
-          badge.textContent = '●';
-          describeBadge(badge, '有未读动态（点击查看）');
-        }
+      if (hasUnread) {
+        if (!badge.classList.contains('unread')) repaintBadge(badge);
       } else if (badge.classList.contains('unread') || badge.classList.contains('ended-anim')) {
         repaintBadge(badge);
       }
@@ -219,15 +215,13 @@ export function createAgentController(deps) {
     if (wasWorking) onTaskCompleted?.(id, nativeID);
 
     const item = listRoot?.querySelector(`.session-item[data-id="${id}"]`);
-    const badge = item?.querySelector('.badge');
-    if (badge && !badge.classList.contains('ended-anim')) {
-      badge.classList.remove('working', 'provider-status-icon');
-      badge.classList.add('ended-anim');
-      badge.textContent = '─';
-      describeBadge(badge, wasWorking ? '任务完成' : '会话结束');
-      const animationBadge = badge;
+    const badge = item?.querySelector?.('.badge');
+    if (badge) repaintBadge(badge);
+    const statusTarget = item?.querySelector?.('.s-status') || null;
+    if (statusTarget && !statusTarget.classList?.contains?.('ended-anim')) {
+      statusTarget.classList?.add?.('ended-anim');
       setTimeoutFn(() => {
-        animationBadge.classList.remove('ended-anim');
+        statusTarget.classList?.remove?.('ended-anim');
         renderUnreadMarks();
       }, 900);
     }

@@ -11,7 +11,7 @@ export function sessionPresentation(state, id, classification = 'idle') {
   );
   if (exitedTempAbnormal) {
     return {
-      kind: 'failed', label: '异常退出', statusText: '异常退出', live: false,
+      kind: 'failed', label: '异常退出', statusText: '异常退出', compactStatusText: '异常退出', live: false,
       unread: state.unreadSessions.has(id), hideTime: false,
     };
   }
@@ -25,8 +25,9 @@ export function sessionPresentation(state, id, classification = 'idle') {
     : labels[kind] || '状态未知';
   const backgroundTasks = live ? agent?.backgroundTasks ?? 0 : 0;
   const statusText = backgroundTasks > 0 ? `${label} · ${backgroundTasks} 个后台任务运行中` : label;
+  const compactStatusText = backgroundTasks > 0 ? `${label} · 后台 ${backgroundTasks}` : label;
   return {
-    kind, label, statusText, live, unread: state.unreadSessions.has(id),
+    kind, label, statusText, compactStatusText, live, unread: state.unreadSessions.has(id),
     hideTime: ['working', 'open', 'unknown-open', 'blocked', 'bg'].includes(kind),
   };
 }

@@ -236,7 +236,8 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
     const status = item.querySelector('.s-status');
     if (status) {
       const deletionPending = item.dataset.deletionPending === 'true';
-      status.textContent = deletionPending ? '删除待核验' : info.statusText;
+      status.textContent = deletionPending ? '删除待核验' : (info.compactStatusText || info.statusText);
+      status.title = deletionPending ? '删除待核验' : info.statusText;
       status.dataset.status = deletionPending ? 'pending' : info.kind;
     }
     const unread = item.querySelector('.s-unread');
@@ -304,8 +305,10 @@ function renderSessionRow({
   forceVisible = false,
 }) {
   const item = el('div', 'session-item');
+  const provider = session.provider || 'claude';
+  const providerName = state.agentProviders?.get(provider)?.name || provider[0].toUpperCase() + provider.slice(1);
   item.dataset.id = session.id;
-  item.dataset.provider = session.provider || 'claude';
+  item.dataset.provider = provider;
   item.dataset.temporary = String(Boolean(session.temporary));
   item.dataset.exitedTemporary = String(Boolean(session.exitedTemporary));
   item.dataset.deletionPending = String(Boolean(session.deletionPending));
@@ -321,7 +324,8 @@ function renderSessionRow({
   } else {
     item.tabIndex = 0;
     item.setAttribute('role', 'button');
-    item.title = session.name + '\n' + session.dir + '\n' + session.time;
+    const metaTitle = session.reviewParentId ? '审核会话 · ' + providerName : providerName;
+    item.title = session.name + '\n' + metaTitle + ' · ' + session.time + '\n' + session.dir;
   }
   item.dataset.dir = dirIdentity(session.dir);
   if (shouldFoldSession({
@@ -337,7 +341,6 @@ function renderSessionRow({
   const nameRow = el('div', 's-name');
   const badge = el('span', 'badge idle', '●');
   badge.dataset.id = session.id;
-  const provider = session.provider || 'claude';
   item.draggable = provider === 'codex' && !session.reviewContext && !session.temporary && !session.deletionPending;
   if (item.draggable) {
     item.title += '\n拖到另一个 Codex 终端：引用此会话，允许读取并按指令发送消息';
@@ -346,7 +349,6 @@ function renderSessionRow({
   }
   badge.dataset.provider = provider;
   badge.dataset.temporary = String(Boolean(session.temporary));
-  const providerName = state.agentProviders?.get(provider)?.name || provider[0].toUpperCase() + provider.slice(1);
   badge.title = providerName + ' · 未打开' + (session.temporary
     ? provider === 'antigravity' ? ' · 退出时确认保存后恢复' : ' · 临时终端，重启不自动恢复' : '');
   badge.setAttribute('role', 'img');
@@ -391,16 +393,16 @@ function renderSessionRow({
   nameRow.append(moreButton, closeButton);
   item.appendChild(nameRow);
   const metadata = el('div', 's-time');
-  const status = el('span', 's-status', info.statusText);
+  const status = el('span', 's-status', info.compactStatusText || info.statusText);
   status.dataset.status = info.kind;
+  status.title = info.statusText;
   const unread = el('span', 's-unread', '未读');
   unread.hidden = !info.unread;
   unread.title = '有未读动态（任务完成或会话结束），点击查看';
   const time = el('span', 's-time-value', session.time);
   time.hidden = info.hideTime && !session.temporary;
   time.title = session.temporary ? session.time : '历史最近活动：' + session.time;
-  metadata.append(el('span', 's-provider-name', providerName), status, unread, time);
-  if (session.reviewParentId) metadata.prepend?.(el('span', 's-review-tag', '审核'));
+  metadata.append(status, unread, time);
   item.appendChild(metadata);
   item.addEventListener('click', () => { if (!session.reviewContext) onOpen(session); });
   item.addEventListener('keydown', event => {
