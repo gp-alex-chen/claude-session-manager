@@ -58,8 +58,10 @@ export function createSessionController(deps) {
   let openedOnly = false;
   let navigationEmpty = false;
   let emptySignature = '';
+  const syncingAntigravity = new Set();
   const identities = createSessionIdentities({
     state, backend, terminalController, paneController, setStatus, onPair, nowFn,
+    onAntigravitySyncNeeded: () => { void history.requestHistoryRefresh(['antigravity']).catch(() => {}); },
     getLastLoaded: () => history.getRows(), getClaudeHistory: () => history.getClaudeHistory(),
     updateHistoryName: (...args) => history.updateHistoryName(...args),
     renderHistory: () => history.renderCurrent(), renderNavigation, syncActiveHighlight,
@@ -297,7 +299,8 @@ export function createSessionController(deps) {
   function navigationSessions() {
     const rows = history.getRows();
     const pendingTokens = new Set(state.pendingNew.filter(item => item.provider === 'codex').map(item => item.token));
-    const observedAntigravity = new Set(state.pendingNew.filter(item => item.provider === 'antigravity').map(item => item.observedID).filter(Boolean));
+    const observedAntigravity = new Set(state.pendingNew
+      .filter(item => item.provider === 'antigravity' && !item.ambiguous).map(item => item.observedID).filter(Boolean));
     const historyByID = new Map(rows.map(item => [item.id, item]));
     const historyIDs = new Set(rows.filter(item => !pendingTokens.has(item.id)).map(item => item.id));
     const native = identities.nativeRows(historyIDs);
@@ -306,7 +309,8 @@ export function createSessionController(deps) {
       .filter((item) => isOpened({ id: item.token, temporary: true }))
       .map((item) => ({ id: item.token, dir: item.dir, name: item.name, provider: item.provider,
         updatedAtMs: Math.max(sessionTimestamp(item), sessionTimestamp(historyByID.get(item.observedID))),
-        temporary: true, time: item.provider === 'antigravity' ? '退出时确认保存 · 下次启动恢复'
+        temporary: true, time: item.provider === 'antigravity'
+          ? (item.ambiguous ? '会话已切换 · 暂不恢复' : '退出时确认保存 · 下次启动恢复')
           : item.identityKnown ? '等待 Codex 保存会话 · 暂不恢复' : '正在建立 Codex 会话' }));
     const hierarchy = reviewHierarchy([...visibleHistory(rows).filter(item => !pendingTokens.has(item.id) && !observedAntigravity.has(item.id)), ...native, ...temporarySessions], state.reviewSessions, state, rows);
     return orderNavigationSessions(hierarchy, { isOpened });
@@ -469,8 +473,10 @@ export function createSessionController(deps) {
       if (target.reviewId && !target.deletionPending && onReviewFeedback) addContextItem('审核结果与反馈…', () => onReviewFeedback(target));
       if (target.reviewId && !target.temporary && onDeleteReview) addContextItem('删除会话（Agent 原生）…', () => onDeleteReview(target), true);
       if (!target.temporary && !target.reviewParentId && !target.reviewContext && onReview) addContextItem('审核…', () => onReview(target));
+      const canSyncAntigravity = Boolean(target.temporary && target.provider === 'antigravity' && identities.canSyncAntigravity(target.id));
+      if (canSyncAntigravity) addContextItem('同步会话', () => syncAntigravitySession(target));
       const restrictedTemporary = target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target));
-      if (restrictedTemporary && !target.reviewId) {
+      if (restrictedTemporary && !target.reviewId && !canSyncAntigravity) {
         hideContextMenu();
         return;
       }
@@ -480,6 +486,67 @@ export function createSessionController(deps) {
     contextMenu.style.left = Math.min(x, windowRef.innerWidth - 160) + 'px';
     contextMenu.style.top = Math.min(y, windowRef.innerHeight - 140) + 'px';
     contextMenu.style.display = 'block';
+  }
+
+  async function syncAntigravitySession(target) {
+    const token = target.id;
+    if (syncingAntigravity.has(token)) return false;
+    const lifecycle = identities.getGeneration();
+    syncingAntigravity.add(token);
+    setStatus('正在同步 Antigravity 原生会话…', 'ok');
+    try {
+      await Promise.resolve(agentController.refreshAgents?.()).catch(() => {});
+      if (lifecycle !== identities.getGeneration() || !isLiveTerminal(state, token)) return false;
+      if (state.newToReal.has(token)) {
+        const realId = state.newToReal.get(token);
+        setStatus('已同步 Antigravity 会话: ' + (state.sessionNames.get(realId) || target.name), 'ok');
+        return true;
+      }
+      const pending = state.pendingNew.find(item => item.token === token && item.provider === 'antigravity');
+      if (!pending) return false;
+      if (pending.ambiguous) {
+        setStatus('此 Antigravity 终端已切换会话，无法同步到原会话', 'warn');
+        return false;
+      }
+      const ok = await loadSessions({ quiet: true, fresh: true, providerIDs: ['antigravity'] });
+      if (lifecycle !== identities.getGeneration() || !isLiveTerminal(state, token)) return false;
+      identities.refreshObservations();
+      if (state.newToReal.has(token)) {
+        const realId = state.newToReal.get(token);
+        setStatus('已同步 Antigravity 会话: ' + (state.sessionNames.get(realId) || target.name), 'ok');
+        return true;
+      }
+      const latest = state.pendingNew.find(item => item.token === token && item.provider === 'antigravity');
+      if (!latest) return false;
+      if (ok === false) {
+        setStatus('同步失败：读取 Antigravity 原生历史失败，请稍后重试', 'warn');
+        return false;
+      }
+      if (ok === null) {
+        setStatus('会话列表正在刷新，请稍后重试同步', 'warn');
+        return false;
+      }
+      if (latest.ambiguous) {
+        setStatus('此 Antigravity 终端已切换会话，无法同步到原会话', 'warn');
+        return false;
+      }
+      if (!latest.renameID) {
+        setStatus('Antigravity 会话身份尚未确认，请先在终端发送消息后再同步', 'warn');
+        return false;
+      }
+      const conflict = state.realToNew.get(latest.renameID) || (state.terminals.has(latest.renameID) ? latest.renameID : null);
+      if (conflict && conflict !== token) {
+        setStatus('该 Antigravity 原生会话已在另一个终端打开，无法重复同步', 'warn');
+        return false;
+      }
+      setStatus('Antigravity 原生历史中尚未找到该会话，请先完成一轮对话后再同步', 'warn');
+      return false;
+    } catch (error) {
+      if (lifecycle === identities.getGeneration()) setStatus('同步 Antigravity 会话失败: ' + error, 'warn');
+      return false;
+    } finally {
+      syncingAntigravity.delete(token);
+    }
   }
 
   function hideContextMenu() {
@@ -515,7 +582,7 @@ export function createSessionController(deps) {
       // Discard history replies requested before the local write completed.
       history.invalidateHistory();
       archive.invalidateRequests();
-      const terminal = !target.temporary && terminalForSession(state, target.id);
+      const terminal = terminalForSession(state, localKey);
       if (terminal) terminal.labelText = name;
       renderSessions(history.getRows());
       syncArchiveView();
@@ -586,6 +653,7 @@ export function createSessionController(deps) {
 
   function stop() {
     agentRing.stop();
+    syncingAntigravity.clear();
     identities.pause();
     archive.closeView();
     // Quiesce reads before releasing leases; invalidate epochs after detaching listeners.

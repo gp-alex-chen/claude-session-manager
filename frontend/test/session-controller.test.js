@@ -76,8 +76,8 @@ function makeFixture(options = {}) {
   };
   const paneController = options.paneController || null;
   const agentController = {
-    classifyAgent: () => 'idle',
-    refreshAgents: async () => {},
+    classifyAgent: options.classifyAgent || (() => 'idle'),
+    refreshAgents: options.refreshAgents || (async () => {}),
     renderUnreadMarks: () => {},
   };
   const statuses = [];
@@ -174,6 +174,7 @@ function makeFixture(options = {}) {
     onProjects: (list) => projectCalls.push(list),
     loadReviews: options.loadReviews,
     onReview: options.onReview,
+    onReviewFeedback: options.onReviewFeedback,
     onFileInstruction: options.onFileInstruction,
     onDeleteReview: options.onDeleteReview,
     setIntervalFn: (callback, delay) => {
@@ -1089,12 +1090,12 @@ test('only confirmed Antigravity temporary sessions offer rename and use their r
   const click = () => f.listRoot.children[0].children[1].children[0]
     .listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
   click();
-  assert.notEqual(menu.style.display, 'block');
+  assert.deepEqual(menu.children.map((item) => item.textContent), ['同步会话']);
   const status = { provider: 'antigravity', runtimeToken: token, sessionId: key, name: 'Native title', identityConfirmed: true };
   f.controller.handleAgentIdentities([status]);
   click();
-  assert.deepEqual(menu.children.map((item) => item.textContent), ['重命名…']);
-  await menu.children[0].click();
+  assert.deepEqual(menu.children.map((item) => item.textContent), ['同步会话', '重命名…']);
+  await menu.children[1].click();
   assert.deepEqual(calls, [[token, 'Renamed']]);
   f.controller.handleAgentIdentities([{ ...status, name: 'Late native title' }]);
   assert.equal(f.state.pendingNew[0].name, 'Renamed');
@@ -1103,6 +1104,224 @@ test('only confirmed Antigravity temporary sessions offer rename and use their r
   f.controller.handleAgentIdentities([{ ...status, name: '', identityConfirmed: false }]);
   click();
   assert.notEqual(menu.style.display, 'block');
+});
+
+test('confirmed Antigravity session auto-promotes once matching native history arrives and unlocks full context menu', async () => {
+  const key = 'antigravity:01900000-0000-7000-8000-000000000021';
+  const token = 'new-antigravity-auto-sync';
+  const dir = 'C:\\synthetic';
+  const native = { id: key, provider: 'antigravity', dir: 'c:/synthetic/', name: 'Python Code Feedback Test', time: '12-15 11:40', updatedAtMs: 5000 };
+  const reviewed = [], renamed = [], archived = [];
+  const f = makeFixture({
+    projectResults: [[dir]],
+    ListAgentProviders: async () => [{ id: 'antigravity', name: 'Antigravity', hasStatus: true, hasHistory: true, hasRename: false, hasLocalRename: true }],
+    StartNewAgent: async () => token,
+    RenameSession: async (...args) => { renamed.push(args); },
+    DeleteSession: async id => { archived.push(id); },
+    onReview: target => reviewed.push(target),
+  });
+  await f.controller.initialize();
+  await f.controller.startNew(dir, 'antigravity');
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: native.name, state: 'idle', identityConfirmed: true }]);
+  assert.equal(f.state.newToReal.size, 0, 'stays temporary until native history confirms persistence');
+  await publishHistory(f, [{ ...native, dir: 'C:\\elsewhere' }]);
+  assert.equal(f.state.newToReal.size, 0, 'mismatched directory must not promote');
+
+  await publishHistory(f, [native]);
+  assert.equal(f.state.pendingNew.length, 0);
+  assert.equal(f.state.newToReal.get(token), key);
+  assert.equal(f.state.realToNew.get(key), token);
+  assert.equal(f.adoptionCalls.length, 0, 'Antigravity promotion must not use Claude AdoptSession');
+  assert.deepEqual(visibleIDs(f), [key]);
+  const row = f.listRoot.children[0].children[1].children[0];
+  assert.equal(row.dataset.temporary, 'false');
+  const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+  row.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  assert.deepEqual(menu.children.map(item => item.textContent), ['审核…', '重命名…', '归档（不再显示）']);
+
+  await menu.children[0].click();
+  assert.equal(reviewed.length, 1);
+  assert.equal(reviewed[0].id, key);
+  assert.equal(reviewed[0].temporary, undefined);
+
+  row.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  await menu.children[1].click();
+  assert.deepEqual(renamed, [[key, 'Renamed']]);
+  assert.equal(f.state.terminals.get(token).labelText, 'Renamed');
+
+  // Even a stale temporary target captured before auto-promotion still renames cleanly.
+  await f.controller.renameSession({ id: token, dir, name: 'Renamed', provider: 'antigravity', temporary: true });
+  assert.deepEqual(renamed.at(-1), [token, 'Renamed']);
+
+  f.controller.closeRealSession(key);
+  assert.deepEqual(f.terminalController.closed, [token]);
+  assert.deepEqual(visibleIDs(f), [key]);
+});
+
+test('confirmed Antigravity session promotes immediately when native history is already loaded and guards duplicate live terminals', async () => {
+  const key = 'antigravity:01900000-0000-7000-8000-000000000022';
+  const dir = 'C:\\synthetic';
+  const native = { id: key, provider: 'antigravity', dir, name: 'Already in history', time: '12-15 11:40', updatedAtMs: 5000 };
+  let count = 0;
+  const f = makeFixture({
+    projectResults: [[dir]],
+    listResults: [[native]],
+    ListAgentProviders: async () => [{ id: 'antigravity', name: 'Antigravity', hasStatus: true, hasHistory: true, hasRename: false, hasLocalRename: true }],
+    StartNewAgent: async () => 'new-antigravity-dup-' + (++count),
+  });
+  await f.controller.initialize();
+  await f.controller.startNew(dir, 'antigravity');
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: 'new-antigravity-dup-1', sessionId: key, name: native.name, state: 'idle', identityConfirmed: true }]);
+  assert.equal(f.state.newToReal.get('new-antigravity-dup-1'), key);
+  assert.equal(f.state.realToNew.get(key), 'new-antigravity-dup-1');
+
+  await f.controller.startNew(dir, 'antigravity');
+  f.controller.handleAgentIdentities([
+    { provider: 'antigravity', runtimeToken: 'new-antigravity-dup-1', sessionId: key, name: native.name, state: 'idle', identityConfirmed: true },
+    { provider: 'antigravity', runtimeToken: 'new-antigravity-dup-2', sessionId: key, name: native.name, state: 'idle', identityConfirmed: true },
+  ]);
+  assert.equal(f.state.realToNew.get(key), 'new-antigravity-dup-1');
+  assert.equal(f.state.newToReal.has('new-antigravity-dup-2'), false);
+});
+
+test('unpromoted Antigravity session triggers a fresh history check on turn finish and stops refreshing once promoted', async () => {
+  const key = 'antigravity:01900000-0000-7000-8000-000000000023';
+  const token = 'new-antigravity-turn-finish';
+  const dir = 'work';
+  const native = { id: key, provider: 'antigravity', dir, name: 'Saved after first turn', time: 'now', updatedAtMs: 6000 };
+  let freshCalls = 0;
+  const f = makeFilterFixture({
+    ListAgentProviders: async () => [{ id: 'antigravity', name: 'Antigravity', hasStatus: true, hasHistory: true, hasLocalRename: true }],
+    StartNewAgent: async () => token,
+    read: async ids => ({ sessions: [], succeededProviders: ids, warnings: [] }),
+    RefreshSessionsForProviders: async ids => {
+      freshCalls++;
+      return { sessions: ids.includes('antigravity') ? [native] : [], succeededProviders: ids, warnings: [] };
+    },
+  });
+  await f.controller.initialize();
+  await f.controller.startNew(dir, 'antigravity');
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: '', state: 'working', identityConfirmed: true }]);
+  assert.equal(freshCalls, 0);
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: '', state: 'idle', identityConfirmed: true }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(freshCalls, 1);
+  assert.equal(f.state.newToReal.get(token), key);
+  assert.deepEqual(visibleIDs(f), [key]);
+
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: native.name, state: 'working', identityConfirmed: true }]);
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: native.name, state: 'idle', identityConfirmed: true }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(freshCalls, 1, 'promoted sessions must not poll history on subsequent turns');
+});
+
+test('promoted Antigravity session and review child demote cleanly on /new ambiguity without keeping stale menu actions', async () => {
+  const key = 'antigravity:01900000-0000-7000-8000-000000000024';
+  const token = 'new-antigravity-review-demote';
+  const dir = 'work';
+  const native = { id: key, provider: 'antigravity', dir, name: 'AG 审核', time: 'now', updatedAtMs: 7000 };
+  const rec = { id: 'rev-ag', parentId: 'parent-1', parentName: '原会话', runtimeToken: token, provider: 'antigravity', dir, childId: '' };
+  const f = makeFixture({
+    projectResults: [[dir]],
+    ListAgentProviders: async () => [{ id: 'antigravity', name: 'Antigravity', hasStatus: true, hasHistory: true, hasRename: false, hasLocalRename: true }],
+    onReviewFeedback: () => {},
+    onDeleteReview: () => {},
+  });
+  await f.controller.initialize();
+  f.controller.openReviewSession(rec);
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: native.name, state: 'idle', identityConfirmed: true }]);
+  await publishHistory(f, [native]);
+  assert.equal(f.state.newToReal.get(token), key);
+  const rows = f.listRoot.children[0].children[1].children;
+  const reviewRow = rows.find(row => row.dataset.id === key);
+  assert.equal(reviewRow.dataset.temporary, 'false');
+  const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+  reviewRow.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  assert.deepEqual(menu.children.map(item => item.textContent), ['审核结果与反馈…', '删除会话（Agent 原生）…', '重命名…', '归档（不再显示）']);
+
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: '', state: 'unknown', identityConfirmed: false }]);
+  assert.equal(f.state.newToReal.size, 0);
+  assert.equal(f.state.realToNew.size, 0);
+  const detachedRows = f.listRoot.children[0].children[1].children;
+  const detached = detachedRows.find(row => row.dataset.id === token);
+  const savedChild = detachedRows.find(row => row.dataset.id === key);
+  assert.ok(detached, 'switched terminal remains visible as a detached temporary session');
+  assert.ok(savedChild, 'original saved review child remains under parent');
+  assert.equal(detached.dataset.reviewId, undefined);
+  assert.match(detached.title, /会话已切换/);
+  detached.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  assert.notEqual(menu.style.display, 'block');
+});
+
+test('temporary Antigravity right-click sync promotes on fresh history even when filtered out and reports clear failure states', async () => {
+  const key = 'antigravity:01900000-0000-7000-8000-000000000025';
+  const token = 'new-antigravity-manual-sync';
+  const dir = 'work';
+  const native = { id: key, provider: 'antigravity', dir, name: 'Manual Synced AG', time: 'now', updatedAtMs: 8000 };
+  let mode = 'empty';
+  let freshQueries = 0;
+  let releasePending;
+  const f = makeFilterFixture({
+    ListAgentProviders: async () => [
+      { id: 'claude', name: 'Claude', hasHistory: true },
+      { id: 'antigravity', name: 'Antigravity', hasStatus: true, hasHistory: true, hasRename: false, hasLocalRename: true },
+    ],
+    saved: new Map([['session-provider-filter', '["claude"]']]),
+    StartNewAgent: async () => token,
+    onReview: () => {},
+    read: async ids => ({ sessions: [], succeededProviders: ids, warnings: [] }),
+    RefreshSessionsForProviders: async ids => {
+      freshQueries++;
+      if (mode === 'fail') return { sessions: [], succeededProviders: [], warnings: ['antigravity: ACP unavailable'] };
+      if (mode === 'pending') return new Promise(resolve => { releasePending = () => resolve({ sessions: [native], succeededProviders: ids, warnings: [] }); });
+      return { sessions: mode === 'found' && ids.includes('antigravity') ? [native] : [], succeededProviders: ids, warnings: [] };
+    },
+  });
+  await f.controller.initialize();
+  await f.controller.startNew(dir, 'antigravity');
+  const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+  const openMenu = () => f.listRoot.children[0].children[1].children[0]
+    .listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+
+  // 1. Before identity confirmation: offers sync only and explains identity is not yet confirmed.
+  openMenu();
+  assert.deepEqual(menu.children.map(item => item.textContent), ['同步会话']);
+  await menu.children[0].click();
+  assert.equal(freshQueries, 1);
+  assert.match(f.statuses.at(-1).message, /身份尚未确认/);
+
+  // 2. Identity confirmed, but ACP history does not yet contain the conversation.
+  f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: native.name, state: 'idle', identityConfirmed: true }]);
+  openMenu();
+  assert.deepEqual(menu.children.map(item => item.textContent), ['同步会话', '重命名…']);
+  await menu.children[0].click();
+  assert.equal(freshQueries, 2);
+  assert.match(f.statuses.at(-1).message, /原生历史中尚未找到/);
+
+  // 3. ACP query failure reports failure without crashing or promoting.
+  mode = 'fail';
+  openMenu();
+  await menu.children[0].click();
+  assert.equal(freshQueries, 3);
+  assert.equal(f.state.newToReal.size, 0);
+  assert.match(f.statuses.at(-1).message, /读取 Antigravity 原生历史失败/);
+
+  // 4. Concurrent clicks while a sync is in flight are deduplicated, and success promotes even when AG filter is off.
+  mode = 'pending';
+  openMenu();
+  const firstClick = menu.children[0].click();
+  openMenu();
+  const secondClick = menu.children[0].click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(freshQueries, 4, 'duplicate clicks while syncing must not start a second query');
+  releasePending();
+  await Promise.all([firstClick, secondClick]);
+  assert.equal(f.state.newToReal.get(token), key);
+  assert.deepEqual(visibleIDs(f), [key]);
+  assert.match(f.statuses.at(-1).message, /已同步 Antigravity 会话/);
+
+  openMenu();
+  assert.deepEqual(menu.children.map(item => item.textContent), ['审核…', '重命名…', '归档（不再显示）']);
 });
 
 test('Antigravity pending title follows native history when status-line title stays empty', async () => {

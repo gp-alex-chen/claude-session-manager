@@ -75,6 +75,9 @@ test('confirmed AG pending identities resolve while observations alone stay unco
   assert.equal(resolveLiveSessionToken(state, pending.renameID, pending.token), null);
   state.newToReal.set('runtime', pending.renameID);state.realToNew.set(pending.renameID, 'runtime');
   assert.equal(resolveLiveSessionToken(state, pending.renameID), null, 'a stale map must not override a newer observation');
+  state.newToReal.delete('runtime');state.realToNew.delete(pending.renameID);
+  pending.observedID = pending.renameID;pending.ambiguous = true;
+  assert.equal(resolveLiveSessionToken(state, pending.renameID, pending.token), null, 'an ambiguous AG runtime cannot resolve as its old session');
 });
 
 test('provider resolution prefers shared structured state, then an explicit provider', () => {

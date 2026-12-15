@@ -9,7 +9,9 @@ export function reviewHierarchy(list, records = [], state, history = []) {
     const live = state.terminals.get(rec.runtimeToken) || state.terminals.get(id);
     const active = live && !live.exited && !state.closedTokens.has(rec.runtimeToken)
       && (!rec.childId || !mapped || mapped === rec.childId);
-    if (active && rec.provider === 'antigravity' && !mapped && state.terminals.has(rec.runtimeToken)
+    const ambiguousAntigravity = rec.provider === 'antigravity'
+      && state.pendingNew?.some(item => item.token === rec.runtimeToken && item.ambiguous);
+    if (active && rec.provider === 'antigravity' && !mapped && !ambiguousAntigravity && state.terminals.has(rec.runtimeToken)
       && rec.runtimeToken.startsWith('new-antigravity-')) {
       byID.delete(id);
       id = rec.runtimeToken;

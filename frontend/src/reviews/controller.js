@@ -215,7 +215,7 @@ export function createReviewController({
         && (item.renameID === id || item.observedID === id));
       if (pending) {
         if (resolveLiveSessionToken(state, id, pending.token)) return {token: pending.token, status: 'open'};
-        return {token: pending.token, status: pending.observedID && pending.observedID !== id ? 'switched' : 'waiting'};
+        return {token: pending.token, status: pending.ambiguous || (pending.observedID && pending.observedID !== id) ? 'switched' : 'waiting'};
       }
     }
     const runtime = record.runtimeToken;
@@ -223,7 +223,7 @@ export function createReviewController({
       const pending = state.pendingNew.find(item => item.token === runtime);
       if (resolveLiveSessionToken(state, id, runtime)) return {token: runtime, status: 'open'};
       const activeID = pending?.observedID || state.newToReal.get(runtime);
-      return {token: runtime, status: activeID && activeID !== id ? 'switched' : 'waiting'};
+      return {token: runtime, status: pending?.ambiguous || (activeID && activeID !== id) ? 'switched' : 'waiting'};
     }
     if (isLiveTerminal(state, canonical)) return {token: canonical, status: 'switched'};
     return {token: id, status: 'closed'};

@@ -69,3 +69,24 @@ test('a deletion awaiting verification remains visible as a review without recre
  const rows=reviewHierarchy([], [rec], state, []);
  assert.deepEqual(rows.map(row=>row.id),['parent',rec.childId]);assert.equal(rows[1].deletionPending,true);assert.equal(rows[1].time,'删除结果待核验');assert.equal(state.terminals.size,0);
 });
+
+test('promoted Antigravity reviewer stays canonical and an ambiguous detached runtime does not hijack the saved review child',()=>{
+ const state=createAppState();
+ const child={id:'antigravity:child',dir:'work',name:'AG 审核',provider:'antigravity'};
+ const record={...rec,provider:'antigravity',runtimeToken:'new-antigravity-review-1',childId:child.id};
+ state.terminals.set(record.runtimeToken,{exited:false});
+ state.newToReal.set(record.runtimeToken,child.id);
+ state.realToNew.set(child.id,record.runtimeToken);
+ const promoted=reviewHierarchy([child],[record],state,[]);
+ assert.deepEqual(promoted.map(row=>row.id),['parent',child.id]);
+ assert.equal(promoted[1].temporary,undefined);
+ assert.equal(promoted[1].reviewId,record.id);
+
+ state.newToReal.delete(record.runtimeToken);
+ state.realToNew.delete(child.id);
+ state.pendingNew.push({token:record.runtimeToken,dir:'work',provider:'antigravity',name:'已切换终端',ambiguous:true});
+ const detached=reviewHierarchy([child,{id:record.runtimeToken,dir:'work',name:'已切换终端',provider:'antigravity',temporary:true}],[record],state,[]);
+ assert.deepEqual(detached.map(row=>row.id),[record.runtimeToken,'parent',child.id]);
+ assert.equal(detached[0].reviewId,undefined);
+ assert.equal(detached[2].reviewId,record.id);
+});

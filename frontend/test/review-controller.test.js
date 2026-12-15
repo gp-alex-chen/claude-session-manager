@@ -275,6 +275,13 @@ test('an active Antigravity review waits for confirmation and reuses its observe
   await f.q('.review-primary').click();
   assert.equal(f.confirmations[0].session.id, review.childId);
   assert.equal(f.confirmations[0].session.runtimeToken, review.runtimeToken);
+  pending.renameID = '';
+  pending.observedID = '';
+  pending.ambiguous = true;
+  f.controller.open(parent);
+  f.q('#review-mode-reuse').click();
+  assert.equal(f.q('.review-primary').disabled, true);
+  assert.match(f.q('#review-reuse-status').textContent, /切换/);
 });
 
 test('an old review load failure after stop does not report into the new lifecycle', async () => {

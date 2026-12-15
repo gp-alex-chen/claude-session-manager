@@ -1,9 +1,10 @@
 import {isLiveTerminal} from './identity.js';
+import {sessionTimestamp} from './order.js';
 import {pairPendingSessions, terminalForSession} from './pairing.js';
 import {dirIdentity} from './view.js';
 
 export function createSessionIdentities({
-  state, backend, terminalController, paneController, setStatus, onPair, nowFn = Date.now,
+  state, backend, terminalController, paneController, setStatus, onPair, onAntigravitySyncNeeded, nowFn = Date.now,
   getLastLoaded, getClaudeHistory, updateHistoryName,
   renderHistory, renderNavigation, syncActiveHighlight,
   removeHistorySession, removeArchivedSession, syncArchiveView,
@@ -14,6 +15,7 @@ export function createSessionIdentities({
   let adoptionGeneration = 0;
   const nativeSessions = new Map();
   const antigravityAliases = new Map();
+  const antigravityStatusTitles = new Map();
   const deletedReviewTargets = new Set();
   let latestAgentIdentities = [];
   let identitiesEnabled = true;
@@ -56,6 +58,7 @@ export function createSessionIdentities({
 
   function handleTerminalExit(token) {
     nativeSessions.delete(token);
+    antigravityStatusTitles.delete(token);
     pendingAdoptions.delete(token);
     if (state.pendingNew.some((item) => item.token === token && item.provider && item.provider !== 'claude')) {
       state.pendingNew = state.pendingNew.filter((item) => item.token !== token);
@@ -63,8 +66,75 @@ export function createSessionIdentities({
     }
   }
 
+  function findMatchingAntigravityHistory(id, dir, rows = getLastLoaded()) {
+    if (!id?.startsWith('antigravity:') || deletedReviewTargets.has(id)) return null;
+    const targetDir = dirIdentity(dir);
+    return (Array.isArray(rows) ? rows : []).find(item => item.provider === 'antigravity'
+      && item.id === id && dirIdentity(item.dir) === targetDir) || null;
+  }
+
+  function promoteAntigravityPending(pending, historyRow) {
+    if (!pending || pending.provider !== 'antigravity' || pending.ambiguous) return false;
+    const token = pending.token;
+    const id = pending.renameID;
+    if (!id?.startsWith('antigravity:') || deletedReviewTargets.has(id) || !isLiveTerminal(state, token)) return false;
+    const existingToken = state.realToNew.get(id) || (state.terminals.has(id) ? id : null);
+    if (existingToken && existingToken !== token) return false;
+    const terminal = state.terminals.get(token);
+    const alias = antigravityAliases.get(id) || historyRow.alias;
+    const name = alias || pending.statusLineTitle || historyRow.name || pending.name;
+    const dir = historyRow.dir || pending.dir;
+    const updatedAtMs = Math.max(sessionTimestamp(historyRow), sessionTimestamp(pending)) || nowFn();
+    state.newToReal.set(token, id);
+    state.realToNew.set(id, token);
+    state.closedTokens.delete(id);
+    if (state.unreadSessions.delete(token)) state.unreadSessions.add(id);
+    const running = state.runningAgents?.get(token);
+    if (running && running.runtimeToken === token && running.sessionId === id && !state.runningAgents.has(id)) {
+      state.runningAgents.delete(token);
+      state.runningAgents.set(id, running);
+    }
+    state.pendingNew = state.pendingNew.filter(item => item.token !== token);
+    terminal.labelText = name;
+    terminal.dir = dir;
+    state.sessionNames.set(id, name);
+    state.sessionNames.set(token, name);
+    state.sessionDirs.set(id, dir);
+    state.sessionProviders.set(id, 'antigravity');
+    if (pending.statusLineTitle) antigravityStatusTitles.set(token, pending.statusLineTitle);
+    if (name && historyRow.name !== name) {
+      historyRow.name = name;
+      updateHistoryName?.(id, 'antigravity', name);
+    }
+    nativeSessions.set(token, { ...historyRow, id, dir, name, provider: 'antigravity', updatedAtMs });
+    const review = state.reviewSessions?.find(rec => rec.runtimeToken === token && !rec.childId);
+    if (review) review.childId = id;
+    onPair?.({ token, dir, provider: 'antigravity' }, id, nativeSessions.get(token));
+    return true;
+  }
+
+  function demoteAntigravityMapped(token, mappedID, info) {
+    const terminal = state.terminals.get(token);
+    if (state.realToNew.get(mappedID) === token) state.realToNew.delete(mappedID);
+    state.newToReal.delete(token);
+    state.unreadSessions.delete(mappedID);
+    nativeSessions.delete(token);
+    antigravityStatusTitles.delete(token);
+    const running = state.runningAgents?.get(mappedID);
+    if (running && running.runtimeToken === token) {
+      state.runningAgents.delete(mappedID);
+      state.runningAgents.set(token, running);
+    }
+    const dir = info?.cwd || terminal?.dir || state.sessionDirs.get(mappedID) || '';
+    const name = terminal?.labelText || state.sessionNames.get(token) || 'Antigravity 会话';
+    state.pendingNew = state.pendingNew.filter(item => item.token !== token);
+    state.pendingNew.push({ token, dir, provider: 'antigravity', name, updatedAtMs: nowFn(), renameID: '', ambiguous: true });
+    state.sessionNames.set(token, name);
+    state.sessionProviders.set(token, 'antigravity');
+  }
+
   function syncAntigravityHistoryTitle(pending) {
-    if (!pending || pending.provider !== 'antigravity') return false;
+    if (!pending || pending.provider !== 'antigravity' || pending.ambiguous) return false;
     const terminal = state.terminals.get(pending.token);
     if (!isLiveTerminal(state, pending.token)) return false;
     let name = antigravityAliases.get(pending.observedID);
@@ -79,45 +149,97 @@ export function createSessionIdentities({
     return true;
   }
 
-  // Antigravity observations update display metadata without adoption. Only
-  // Codex's confirmed branch below promotes its persisted native identity.
+  // Confirmed Antigravity runtimes promote into canonical UI rows once native
+  // ACP history confirms the exact ID and directory, while backend PTYs stay
+  // unbound until exit-time verification. Ambiguous /new switches demote back.
   function handleAgentIdentities(list) {
     if (!identitiesEnabled) return;
     latestAgentIdentities = Array.isArray(list) ? list : [];
     let changed = false;
+    let needsAntigravityHistoryRefresh = false;
     for (const info of latestAgentIdentities) {
       const token = info?.runtimeToken;
       const id = info?.sessionId;
       const terminal = state.terminals.get(token);
       if (info?.provider === 'antigravity' && isLiveTerminal(state, token)) {
+        const mappedID = state.newToReal.get(token);
+        if (mappedID) {
+          if (!info.identityConfirmed || id !== mappedID) {
+            demoteAntigravityMapped(token, mappedID, info);
+            changed = true;
+            continue;
+          }
+          if (info.name) antigravityStatusTitles.set(token, info.name);
+          const name = antigravityAliases.get(mappedID) || info.name;
+          if (name && nativeSessions.has(token)) {
+            nativeSessions.set(token, { ...nativeSessions.get(token), name });
+          }
+          if (name && terminal.labelText !== name) {
+            updateHistoryName?.(mappedID, 'antigravity', name);
+            terminal.labelText = name;
+            state.sessionNames.set(mappedID, name);
+            state.sessionNames.set(token, name);
+            changed = true;
+          }
+          continue;
+        }
         const pending = state.pendingNew.find(item => item.token === token && item.provider === 'antigravity');
-        const renameID = info.identityConfirmed && id?.startsWith('antigravity:') ? id : '';
-        const review = state.reviewSessions?.find(rec => rec.runtimeToken === token && !rec.childId);
-        if (review && renameID) { review.childId = renameID; changed = true; }
-        if (pending && (pending.renameID || '') !== renameID) {
-          pending.renameID = renameID;
-          changed = true;
+        if (pending) {
+          const lostIdentity = info.identityConfirmed === false && (Boolean(pending.renameID) || id?.startsWith('antigravity:'));
+          if (lostIdentity) {
+            const wasPendingActive = !pending.ambiguous || Boolean(pending.renameID) || Boolean(pending.observedID);
+            pending.ambiguous = true;
+            pending.renameID = '';
+            delete pending.observedID;
+            delete pending.statusLineTitle;
+            if (wasPendingActive) changed = true;
+            continue;
+          }
+          const renameID = info.identityConfirmed && id?.startsWith('antigravity:') ? id : '';
+          const review = state.reviewSessions?.find(rec => rec.runtimeToken === token && !rec.childId);
+          if (review && renameID) { review.childId = renameID; changed = true; }
+          if ((pending.renameID || '') !== renameID) {
+            pending.renameID = renameID;
+            changed = true;
+          }
+          if (id && pending.observedID !== id) {
+            pending.observedID = id;
+            delete pending.statusLineTitle;
+            changed = true;
+          }
+          if (info.name) pending.statusLineTitle = info.name;
+          const name = antigravityAliases.get(id) || info.name;
+          if (name && terminal.labelText !== name) {
+            pending.name = name;
+            terminal.labelText = name;
+            state.sessionNames.set(token, name);
+            changed = true;
+          }
+          if (!name && syncAntigravityHistoryTitle(pending)) changed = true;
+          if (pending.renameID) {
+            const match = findMatchingAntigravityHistory(pending.renameID, pending.dir);
+            if (match && promoteAntigravityPending(pending, match)) {
+              changed = true;
+              continue;
+            }
+          }
+          const wasWorking = pending.lastState === 'working';
+          pending.lastState = info.state || '';
+          if (pending.renameID && wasWorking && info.state && info.state !== 'working') {
+            needsAntigravityHistoryRefresh = true;
+          }
+          continue;
         }
-        if (pending && id && pending.observedID !== id) {
-          pending.observedID = id;
-          delete pending.statusLineTitle;
-          changed = true;
-        }
-        if (pending && info.name) pending.statusLineTitle = info.name;
         const name = antigravityAliases.get(id) || info.name;
         if (name && nativeSessions.has(token)) {
           nativeSessions.set(token, { ...nativeSessions.get(token), name });
         }
         if (name && terminal.labelText !== name) {
-          if (pending) pending.name = name;
-          else if (id === token) {
-            updateHistoryName(token, 'antigravity', name);
-          }
+          if (id === token) updateHistoryName?.(token, 'antigravity', name);
           terminal.labelText = name;
           state.sessionNames.set(token, name);
           changed = true;
         }
-        if (!name && syncAntigravityHistoryTitle(pending)) changed = true;
         continue;
       }
       if (info?.provider !== 'codex' || !id?.startsWith('codex:')
@@ -176,6 +298,7 @@ export function createSessionIdentities({
       renderNavigation();
       paneController?.refresh?.();
     }
+    if (needsAntigravityHistoryRefresh) onAntigravitySyncNeeded?.();
   }
 
   function pairNewSessions(list) {
@@ -207,7 +330,13 @@ export function createSessionIdentities({
 
   function antigravityRenameKey(target) {
     if (!target.temporary) return target.id;
-    return state.pendingNew.find(item => item.token === target.id && item.provider === 'antigravity')?.renameID;
+    return state.newToReal.get(target.id)
+      || state.pendingNew.find(item => item.token === target.id && item.provider === 'antigravity' && !item.ambiguous)?.renameID;
+  }
+
+  function canSyncAntigravity(token) {
+    return Boolean(isLiveTerminal(state, token) && !state.newToReal.has(token)
+      && state.pendingNew.some(item => item.token === token && item.provider === 'antigravity' && !item.ambiguous));
   }
 
   function forgetDeletedReview({reviewId, targetId}) {
@@ -221,6 +350,7 @@ export function createSessionIdentities({
     removeHistorySession(targetId);
     removeArchivedSession(targetId);
     for (const [runtime,row] of nativeSessions) if (row.id === targetId) nativeSessions.delete(runtime);
+    antigravityStatusTitles.delete(token);
     state.sessionNames.delete(targetId);state.sessionProviders.delete(targetId);state.sessionDirs.delete(targetId);state.unreadSessions.delete(targetId);
     state.realToNew.delete(targetId);if (state.newToReal.get(token) === targetId) state.newToReal.delete(token);
     state.closedTokens.add(targetId);
@@ -251,13 +381,24 @@ export function createSessionIdentities({
       }
       const token = state.realToNew.get(session.id);
       if (token && nativeSessions.has(token)) {
-        nativeSessions.set(token, { ...session });
+        const explicitTitle = session.provider === 'antigravity' && !session.alias && antigravityStatusTitles.get(token);
+        const nextSession = explicitTitle ? { ...session, name: explicitTitle } : { ...session };
+        nativeSessions.set(token, nextSession);
         const terminal = state.terminals.get(token);
-        if (terminal) { terminal.labelText = session.name; terminal.dir = session.dir; }
-        state.sessionNames.set(token, session.name);
+        if (terminal) { terminal.labelText = nextSession.name; terminal.dir = nextSession.dir; }
+        state.sessionNames.set(token, nextSession.name);
+        state.sessionNames.set(session.id, nextSession.name);
+        if (explicitTitle && session.name !== explicitTitle) session.name = explicitTitle;
       }
     }
-    for (const pending of state.pendingNew) {
+    for (const pending of [...state.pendingNew]) {
+      if (pending.provider === 'antigravity' && pending.renameID && !pending.ambiguous) {
+        const match = findMatchingAntigravityHistory(pending.renameID, pending.dir, list);
+        if (match && promoteAntigravityPending(pending, match)) {
+          antigravityTitleChanged = true;
+          continue;
+        }
+      }
       if (syncAntigravityHistoryTitle(pending)) antigravityTitleChanged = true;
     }
     return antigravityTitleChanged;
@@ -281,7 +422,7 @@ export function createSessionIdentities({
   function stop() {pause();adoptionGeneration++;pendingAdoptions.clear();}
 
   return {pairNewSessions, handleTerminalExit, handleAgentIdentities, withAntigravityAlias,
-    antigravityRenameKey, forgetDeletedReview, prepareProviderRows, syncHistory, nativeRows,
+    antigravityRenameKey, canSyncAntigravity, forgetDeletedReview, prepareProviderRows, syncHistory, nativeRows,
     rememberNative, setAlias, isDeleted, getGeneration, hasPendingAdoptions, dropPendingAdoption,
     refreshObservations, start, pause, stop};
 }

@@ -83,14 +83,18 @@ test('archive owns request invalidation and removes modal listeners across stop 
   archive.removeSession('current');archive.syncArchiveView();assert.equal(hiddenCount.textContent, '');archive.stop();
 });
 
-function identityFixture(backend = {}) {
+function identityFixture(backend = {}, extra = {}) {
   const state = createAppState(), events = [];
   let history = [];
   const identities = createSessionIdentities({state, backend, terminalController: {disposeSession: token => events.push('dispose:' + token)},
     paneController: null, setStatus: message => events.push(message), getLastLoaded: () => history, getClaudeHistory: () => history,
+    updateHistoryName: (id, provider, name) => {
+      const row = history.find(item => item.id === id && item.provider === provider);
+      if (row) row.name = name;
+    },
     renderHistory: () => events.push('render'), renderNavigation() {}, syncActiveHighlight() {},
     removeHistorySession: id => events.push('history:' + id), removeArchivedSession: id => events.push('archive:' + id),
-    syncArchiveView: () => events.push('archive-sync')});
+    syncArchiveView: () => events.push('archive-sync'), ...extra});
   return {state, identities, events, setHistory: rows => {history = rows;}};
 }
 
@@ -181,6 +185,42 @@ test('Antigravity aliases decorate observations without creating Claude or Codex
   assert.equal(f.state.pendingNew[0].renameID, row.id);assert.equal(f.state.pendingNew[0].name, row.alias);
   assert.equal(f.state.terminals.get('runtime').labelText, row.alias);assert.equal(f.state.realToNew.size, 0);
   assert.equal(f.state.newToReal.size, 0);assert.equal(f.identities.withAntigravityAlias({...row, name: 'Later'}).name, row.alias);
+});
+
+test('Antigravity promotes confirmed pending sessions on matching native history, preserves explicit titles, and demotes on ambiguity', () => {
+  const paired = [];
+  const f = identityFixture({}, {onPair: (...args) => paired.push(args)});
+  const token = 'new-antigravity-promote';
+  const id = 'antigravity:01900000-0000-7000-8000-000000000011';
+  const row = {id, provider: 'antigravity', dir: 'c:/work/proj/', name: 'Cached history title', time: '12-15 11:30', updatedAtMs: 2000};
+  f.state.pendingNew.push({token, provider: 'antigravity', dir: 'C:\\work\\proj', name: 'Antigravity 新会话 1'});
+  f.state.terminals.set(token, {dir: 'C:\\work\\proj', provider: 'antigravity', labelText: 'Antigravity 新会话 1'});
+  f.state.runningAgents.set(token, {provider: 'antigravity', runtimeToken: token, sessionId: id, state: 'idle', identityConfirmed: true});
+  assert.equal(f.identities.canSyncAntigravity(token), true);
+
+  f.identities.handleAgentIdentities([{provider: 'antigravity', runtimeToken: token, sessionId: id, name: 'Explicit /rename title', state: 'idle', identityConfirmed: true}]);
+  assert.equal(f.state.newToReal.size, 0, 'cannot promote before ACP history contains the matching session');
+
+  f.setHistory([row]);
+  assert.equal(f.identities.syncHistory([row]), true);
+  assert.equal(f.state.pendingNew.length, 0);
+  assert.equal(f.state.newToReal.get(token), id);
+  assert.equal(f.state.realToNew.get(id), token);
+  assert.equal(f.state.terminals.get(token).labelText, 'Explicit /rename title');
+  assert.equal(row.name, 'Explicit /rename title', 'explicit status-line title survives older cached history');
+  assert.equal(f.state.runningAgents.has(token), false);
+  assert.equal(f.state.runningAgents.get(id)?.sessionId, id);
+  assert.equal(paired.length, 1);
+  assert.equal(f.identities.canSyncAntigravity(token), false);
+
+  f.identities.handleAgentIdentities([{provider: 'antigravity', runtimeToken: token, sessionId: id, name: '', state: 'unknown', identityConfirmed: false}]);
+  assert.equal(f.state.newToReal.size, 0);
+  assert.equal(f.state.realToNew.size, 0);
+  assert.equal(f.state.pendingNew.length, 1);
+  assert.equal(f.state.pendingNew[0].token, token);
+  assert.equal(f.state.pendingNew[0].ambiguous, true);
+  assert.equal(f.state.pendingNew[0].observedID, undefined, 'detached ambiguous terminal must not hide original history');
+  assert.equal(f.identities.canSyncAntigravity(token), false);
 });
 
 test('review deletion delegates history and archive removal and preserves a switched runtime', () => {

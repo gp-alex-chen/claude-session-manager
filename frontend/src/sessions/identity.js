@@ -17,7 +17,7 @@ export function resolveLiveSessionToken(state, sessionId, preferredToken) {
   const pending = state.pendingNew?.find(item => item.token === token);
   // Codex can switch /new before a new restorable ID exists. AG observations
   // likewise supersede an older saved mapping without promoting that identity.
-  if (pending?.identityKnown || pending?.observedID && pending.observedID !== sessionId
+  if (pending?.identityKnown || pending?.ambiguous || pending?.observedID && pending.observedID !== sessionId
     || pending?.renameID && pending.renameID !== sessionId) return null;
   const confirmedPending = pending?.provider === 'antigravity' && pending.renameID === sessionId;
   return token === sessionId || mapped === token || owner === sessionId || confirmedPending ? token : null;
