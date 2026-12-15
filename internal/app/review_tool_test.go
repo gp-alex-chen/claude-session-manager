@@ -8,18 +8,27 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/reviewtool"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
+	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 )
 
 func reviewToolFixture(t *testing.T, reviewer provider.ID) (*App, *fileTaskProvider, state.ReviewSession, reviewtool.Submit) {
+	return reviewToolFixtureFor(t, provider.Codex, reviewer)
+}
+
+func reviewToolFixtureFor(t *testing.T, parent, reviewer provider.ID) (*App, *fileTaskProvider, state.ReviewSession, reviewtool.Submit) {
 	t.Helper()
-	a, p, _ := fileTaskApp(t, provider.Codex)
-	rec := state.ReviewSession{ID: "review-tool", ParentID: "codex:" + p.id, ParentName: "原会话", Provider: string(reviewer), RuntimeToken: "review-runtime", ChildID: string(reviewer) + ":01900000-0000-7000-8000-000000000088", Dir: p.dir, Requirement: "核对"}
-	var err error
+	a, p, _ := fileTaskApp(t, parent)
+	parentKey, err := provider.EncodeKey(provider.SessionRef{Provider: parent, ID: p.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := state.ReviewSession{ID: "review-tool", ParentID: parentKey, ParentName: "原会话", Provider: string(reviewer), RuntimeToken: "review-runtime", ChildID: string(reviewer) + ":01900000-0000-7000-8000-000000000088", Dir: p.dir, Requirement: "核对"}
 	rec.ReportPath, err = reviewfs.Path(rec.Dir, rec.ID, "report.md")
 	if err != nil {
 		t.Fatal(err)
@@ -163,5 +172,89 @@ func TestReviewToolResendUsesLatestReceiptOnce(t *testing.T) {
 	lost := send(second.TaskID)
 	if replay := send(lost.TaskID); replay.Status != "unknown" || p.sent != 3 {
 		t.Fatal(lost, replay)
+	}
+}
+
+type recordingReviewPty struct {
+	*shutdownPty
+	mu     sync.Mutex
+	writes []string
+}
+
+func (p *recordingReviewPty) Write(data []byte) (int, error) {
+	p.mu.Lock()
+	p.writes = append(p.writes, string(data))
+	p.mu.Unlock()
+	return len(data), nil
+}
+
+func (p *recordingReviewPty) writeCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.writes)
+}
+
+func TestReviewToolSupportsAntigravityParentWithSameContractAndDeduplication(t *testing.T) {
+	for _, reviewer := range []provider.ID{provider.Codex, provider.Antigravity} {
+		t.Run(string(reviewer), func(t *testing.T) {
+			a, p, rec, submit := reviewToolFixtureFor(t, provider.Antigravity, reviewer)
+			if submit == nil {
+				t.Fatal("AG parent review tool must be enabled for", reviewer)
+			}
+			a.review.agReceiptTimeout = 2 * time.Millisecond
+			a.review.agReceiptInterval = time.Millisecond
+			pty := &recordingReviewPty{shutdownPty: newShutdownPty()}
+			a.terms.CloseAll()
+			a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, a.store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return pty, nil })
+			if err := a.terms.Start(p.token, "fixture", p.dir); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(a.terms.CloseAll)
+			ctx := context.Background()
+			check := func() error { return nil }
+
+			// Busy AG parent returns target_busy without writing to PTY.
+			p.state = "working"
+			if r := submit(ctx, rec.ChildID, reviewtool.Request{}, check); r.Status != "target_busy" || pty.writeCount() != 0 {
+				t.Fatal("busy AG parent mismatch:", r, pty.writeCount())
+			}
+			p.state = "idle"
+
+			// Without immediate transcript receipt, concurrent calls write once and return submitted without replaying.
+			var wg sync.WaitGroup
+			results := make([]reviewtool.Result, 2)
+			for i := range results {
+				wg.Add(1)
+				go func() { defer wg.Done(); results[i] = submit(ctx, rec.ChildID, reviewtool.Request{}, check) }()
+			}
+			wg.Wait()
+			if pty.writeCount() != 2 || results[0].Status != "submitted" || results[0].TaskID == "" || results[0].TaskID != results[1].TaskID {
+				t.Fatalf("expected single paste+enter and submitted dedupe, writes=%d results=%#v", pty.writeCount(), results)
+			}
+			// resendOf must be rejected while delivery is still unconfirmed (submitted).
+			if r := submit(ctx, rec.ChildID, reviewtool.Request{ResendOf: results[0].TaskID}, check); r.Status != "submitted" || pty.writeCount() != 2 {
+				t.Fatalf("unconfirmed submitted task must not resend: %#v writes=%d", r, pty.writeCount())
+			}
+
+			// Once transcript records receipt, reopen reconciles submitted -> accepted and returns already_sent.
+			p.receipt = "step:7"
+			ref, _ := provider.DecodeKey(rec.ChildID)
+			restored := a.reviewToolForLaunch(reviewer, &ref, p.dir, nil)
+			if restored == nil {
+				t.Fatal("AG parent review tool not available on resume")
+			}
+			if r := restored(ctx, rec.ChildID, reviewtool.Request{}, check); r.Status != "already_sent" || r.TaskID != results[0].TaskID || pty.writeCount() != 2 {
+				t.Fatalf("expected reconciled already_sent, got %#v writes=%d", r, pty.writeCount())
+			}
+
+			// Explicit resendOf on accepted task sends once more and immediately reports accepted via receipt.
+			if r := restored(ctx, rec.ChildID, reviewtool.Request{ResendOf: results[0].TaskID}, check); r.Status != "accepted" || r.TaskID == results[0].TaskID || pty.writeCount() != 4 {
+				t.Fatalf("expected accepted resend, got %#v writes=%d", r, pty.writeCount())
+			}
+			// Feedback + instruction writes feedback file and returns accepted with parent target name.
+			if r := restored(ctx, rec.ChildID, reviewtool.Request{Feedback: "请核对边界", Instruction: "只检查第一项"}, check); r.Status != "accepted" || r.TargetName != rec.ParentName || pty.writeCount() != 6 {
+				t.Fatalf("expected accepted feedback, got %#v writes=%d", r, pty.writeCount())
+			}
+		})
 	}
 }

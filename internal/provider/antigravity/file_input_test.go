@@ -2,9 +2,12 @@ package antigravity
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 func TestAGFileTargetRequiresFreshIdentityIdleAndProcessProof(t *testing.T) {
@@ -34,8 +37,13 @@ func TestAGFileTargetRequiresFreshIdentityIdleAndProcessProof(t *testing.T) {
 		{ConversationID: id, AgentState: "idle", ConfirmationPending: true},
 	} {
 		write(snapshot)
-		if _, err = p.PrepareFileTerminal("runtime", id); err == nil {
+		_, err = p.PrepareFileTerminal("runtime", id)
+		if err == nil {
 			t.Fatalf("unsafe snapshot accepted: %#v", snapshot)
+		}
+		wantBusy := snapshot.ConversationID == id && (snapshot.AgentState != "idle" || snapshot.ConfirmationPending)
+		if errors.Is(err, provider.ErrReviewTargetBusy) != wantBusy {
+			t.Fatalf("snapshot %#v busy error mismatch: %v", snapshot, err)
 		}
 	}
 	write(antigravitySnapshot{ConversationID: id, AgentState: "idle"})

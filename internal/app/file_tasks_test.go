@@ -51,12 +51,18 @@ func (p *fileTaskProvider) SendReviewMessage(_ context.Context, id, dir, text st
 	return provider.ReviewMessageReceipt{TurnID: "turn"}, nil
 }
 func (p *fileTaskProvider) PrepareFileTerminal(token, id string) (*antigravity.FileTerminalTarget, error) {
+	if p.state != "idle" {
+		return nil, provider.ErrReviewTargetBusy
+	}
 	return &antigravity.FileTerminalTarget{Token: token, ID: id, Dir: p.dir}, nil
 }
 func (p *fileTaskProvider) GuardFileTerminal(*antigravity.FileTerminalTarget, int) (func() error, func(), error) {
 	return func() error {
+		if p.beforeDispatch != nil {
+			p.beforeDispatch()
+		}
 		if p.state != "idle" {
-			return errors.New("busy")
+			return provider.ErrReviewTargetBusy
 		}
 		return nil
 	}, func() {}, nil

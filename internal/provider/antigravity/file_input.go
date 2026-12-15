@@ -3,9 +3,12 @@ package antigravity
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
 // FileTerminalTarget is an explicit one-shot target, not permission to resume
@@ -39,7 +42,7 @@ func (p *Adapter) fileTerminalSnapshot(target *FileTerminalTarget) (antigravityS
 		return antigravitySnapshot{}, err
 	}
 	if snapshot.AgentState != "idle" || snapshot.ConfirmationPending {
-		return snapshot, errors.New("请等待 AG 空闲并结束审批后再发送")
+		return snapshot, fmt.Errorf("%w：请等待 AG 空闲并结束审批后再发送", provider.ErrReviewTargetBusy)
 	}
 	return snapshot, nil
 }

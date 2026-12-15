@@ -5,12 +5,22 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/reviewtool"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
+
+func isAntigravitySessionKey(key string) bool {
+	ref, err := provider.DecodeKey(key)
+	return err == nil && ref.Provider == provider.Antigravity
+}
+
+func isReviewFeedbackParent(key string) bool {
+	return isCodexSessionKey(key) || isAntigravitySessionKey(key)
+}
 
 // Only a registered reviewer gets a capability. On resume the runtime token
 // may differ, so resolve the persisted child rather than a directory or title.
@@ -36,7 +46,7 @@ func (a *App) reviewToolForLaunch(kind provider.ID, ref *provider.SessionRef, di
 			}
 		}
 	}
-	if (kind != provider.Codex && kind != provider.Antigravity) || expected.Provider != string(kind) || !isCodexSessionKey(expected.ParentID) || !strings.EqualFold(filepath.Clean(dir), filepath.Clean(expected.Dir)) {
+	if (kind != provider.Codex && kind != provider.Antigravity) || expected.Provider != string(kind) || !isReviewFeedbackParent(expected.ParentID) || !strings.EqualFold(filepath.Clean(dir), filepath.Clean(expected.Dir)) {
 		return nil
 	}
 	return func(ctx context.Context, child string, req reviewtool.Request, check func() error) reviewtool.Result {
@@ -54,6 +64,7 @@ type reviewDispatch struct {
 	file                 InstructionFile
 	instruction          string
 	resendOf             string
+	dispatched           bool
 }
 
 var errReviewVersion = errors.New("审核报告尚未交付或版本已变化，请先保存完整报告并发布匹配的 report.ready.json")
@@ -131,7 +142,7 @@ func (a *App) submitReviewFeedback(d *reviewDispatch, req reviewtool.Request) re
 	if req.Feedback != "" || req.Instruction != "" {
 		d.instruction = "请按文件中的报告位置读取原始审核报告，结合补充意见和处理要求，在当前会话反馈核对结果。"
 	}
-	item, err := a.sendFileInstruction("", false, d)
+	item, err := a.sendFileInstruction("", isAntigravitySessionKey(d.expected.ParentID), d)
 	if err != nil {
 		if item.Stage == "canceled" {
 			r := failed(err)
@@ -143,12 +154,54 @@ func (a *App) submitReviewFeedback(d *reviewDispatch, req reviewtool.Request) re
 		}
 		return failed(err)
 	}
+	if d.dispatched && item.Stage == "submitted" && isAntigravitySessionKey(d.expected.ParentID) {
+		item = a.waitAntigravityReviewReceipt(d.ctx, item)
+	}
 	status := item.Stage
 	if status == "dispatching" {
 		status = "unknown"
 		item.Message = "前次接收结果未确认，禁止自动重发"
+	} else if status == "submitted" && d.dispatched {
+		item.Message = "输入已写入原 AG 会话，接收待核验；请查看原会话，禁止自动重发"
 	}
 	return reviewtool.Result{Status: status, TargetName: d.expected.ParentName, TaskID: item.ID, Message: item.Message}
+}
+
+func (a *App) waitAntigravityReviewReceipt(ctx context.Context, item state.FileTask) state.FileTask {
+	updated, err := a.reconcileAntigravityFileTask(item)
+	if err == nil && updated.Stage == "accepted" {
+		return updated
+	}
+	timeout := a.review.agReceiptTimeout
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	interval := a.review.agReceiptInterval
+	if interval <= 0 {
+		interval = 150 * time.Millisecond
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return item
+		case <-deadline.C:
+			if latest, err := a.reconcileAntigravityFileTask(item); err == nil && latest.Stage == "accepted" {
+				return latest
+			}
+			return item
+		case <-ticker.C:
+			if latest, err := a.reconcileAntigravityFileTask(item); err == nil && latest.Stage == "accepted" {
+				return latest
+			}
+		}
+	}
 }
 
 // Under the same cross-instance lock as the send. A fresh model call ID,
@@ -166,6 +219,11 @@ func (a *App) prepareReviewDispatch(d *reviewDispatch) (state.FileTask, error) {
 		if old.Target != d.expected.ParentID || old.Hash != d.file.Hash || !strings.EqualFold(old.Path, d.file.Path) {
 			continue
 		}
+		if old.Stage == "submitted" && isAntigravitySessionKey(old.Target) {
+			if reconciled, recErr := a.reconcileAntigravityFileTask(old); recErr == nil {
+				old = reconciled
+			}
+		}
 		switch old.Stage {
 		case "accepted":
 			if old.ID == d.resendOf {
@@ -175,6 +233,9 @@ func (a *App) prepareReviewDispatch(d *reviewDispatch) (state.FileTask, error) {
 			}
 			old.Stage = "already_sent"
 			old.Message = "同一份反馈已被原会话接收，未重复发送"
+			return old, nil
+		case "submitted":
+			old.Message = "同一份反馈已写入原 AG 会话，接收尚待核验，请先核对原会话，未重复发送"
 			return old, nil
 		case "unknown", "dispatching":
 			return old, nil

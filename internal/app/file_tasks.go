@@ -309,6 +309,9 @@ func (a *App) sendFileInstruction(id string, inputReady bool, review *reviewDisp
 				return errors.New("任务状态已变化，未重复发送")
 			}
 			attempted = true
+			if review != nil {
+				review.dispatched = true
+			}
 			return nil
 		}
 		stage, note, turn, receipt := "accepted", "目标会话已接收；执行结果请查看原会话", "", ""
@@ -385,23 +388,40 @@ func (a *App) ListFileInstructions(key string) ([]state.FileTask, error) {
 			continue
 		}
 		if item.Stage == "submitted" && ref.Provider == provider.Antigravity {
-			p, _ := a.providers.Lookup(ref.Provider)
-			if native, ok := p.(fileTerminalProvider); ok {
-				if receipt := native.FileInstructionReceipt(ref.ID, item.Text); receipt != "" {
-					_, err = a.transitionFileTask(item, "submitted", "accepted", "目标 AG 会话已记录该指令；处理结果请查看原会话", receipt, "native-transcript")
-					if err != nil {
-						return nil, err
-					}
-					item, err = a.fileTask(item.ID)
-					if err != nil {
-						return nil, err
-					}
-				}
+			item, err = a.reconcileAntigravityFileTask(item)
+			if err != nil {
+				return nil, err
 			}
 		}
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+func (a *App) reconcileAntigravityFileTask(item state.FileTask) (state.FileTask, error) {
+	if item.Stage != "submitted" {
+		return item, nil
+	}
+	ref, err := provider.DecodeKey(item.Target)
+	if err != nil || ref.Provider != provider.Antigravity {
+		return item, nil
+	}
+	p, err := a.providers.Lookup(ref.Provider)
+	if err != nil {
+		return item, nil
+	}
+	native, ok := p.(fileTerminalProvider)
+	if !ok {
+		return item, nil
+	}
+	receipt := native.FileInstructionReceipt(ref.ID, item.Text)
+	if receipt == "" {
+		return item, nil
+	}
+	if _, err := a.transitionFileTask(item, "submitted", "accepted", "目标 AG 会话已记录该指令；处理结果请查看原会话", receipt, "native-transcript"); err != nil {
+		return item, err
+	}
+	return a.fileTask(item.ID)
 }
 
 // File journal changes from other application instances need the same push as

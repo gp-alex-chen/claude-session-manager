@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/notify"
@@ -56,10 +57,12 @@ type adoptionTracker struct {
 }
 
 type reviewCoordinator struct {
-	deleteMu     sync.Mutex
-	closeTasks   sync.Map
-	workflowMu   sync.Mutex
-	feedbackWake chan struct{}
+	deleteMu          sync.Mutex
+	closeTasks        sync.Map
+	workflowMu        sync.Mutex
+	feedbackWake      chan struct{}
+	agReceiptTimeout  time.Duration
+	agReceiptInterval time.Duration
 }
 
 type fileTaskCoordinator struct {
