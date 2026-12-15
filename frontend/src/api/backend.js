@@ -6,7 +6,7 @@ export {
   LoadReviewState, ListReviewModels, SaveReviewRule, DeleteReviewRule, StartReviewSession, SaveReviewContinuationFile,
   GetReviewHandoff, ChooseReviewArtifact, GetReviewFeedbackView, CaptureReviewReport, QueueReviewFeedback, CancelReviewFeedback,
   GetReviewDeleteInfo, DeleteNativeReview, CheckReviewDeletion,
-  ReferenceCodexSession,
+  ReferenceCodexSession, ExportSessionReference,
   GetAgents, GetOpenSessions, GetOpenSessionRefs, GetShell, ShellInstalled, SetShell, NotifyBeep, SetCompletionBadge, SetTaskbarStatus, SetNotificationAttention,
   DebugLog, ListSessions, ListHiddenSessions, ListSessionsForProviders, ListHiddenSessionsForProviders, RefreshSessionsForProviders, RenameSession, DeleteSession,
   UnhideSession, AdoptSession, BeginSessionRestore, RestoreSession, EndSessionRestore, StartSession, StartNew, StartNewAgent, ListAgentProviders, OpenFolder, OpenTerminalPath, TermWrite, TermResize, TermKill,

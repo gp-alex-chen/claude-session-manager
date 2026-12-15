@@ -116,3 +116,58 @@ func TestReviewResumeRequiresFreshNativeIdentityAndDirectory(t *testing.T) {
 		})
 	}
 }
+
+type pagedConversationHistory struct {
+	pages map[string]ReferencePage
+}
+
+func (h pagedConversationHistory) ListSessions(context.Context) ([]provider.Session, error) {
+	return nil, nil
+}
+func (h pagedConversationHistory) ReadConversation(_ context.Context, _ string, cursor string) (ReferencePage, error) {
+	return h.pages[cursor], nil
+}
+
+func TestCodexConversationTranscriptPaginatesInChronologicalOrderAndGuardsCursorLoop(t *testing.T) {
+	c2 := "page-2"
+	cLoop := "page-2"
+	h := pagedConversationHistory{pages: map[string]ReferencePage{
+		"": {
+			Messages: []ReferenceText{
+				{Role: "user", Text: "第二轮提问", TurnID: "t2"},
+				{Role: "assistant", Text: "第二轮答复", TurnID: "t2"},
+			},
+			NextCursor: &c2,
+		},
+		"page-2": {
+			Messages: []ReferenceText{
+				{Role: "user", Text: "第一轮提问", TurnID: "t1"},
+				{Role: "assistant", Text: "第一轮答复", TurnID: "t1"},
+			},
+			NextCursor: &cLoop, // duplicate cursor must stop loop cleanly
+		},
+	}}
+	p := NewLive(New(h), nil, nil)
+	var reader provider.ConversationReader = p
+	got, err := reader.ReadConversationTranscript(context.Background(), telemetryID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []provider.ConversationMessage{
+		{Role: "user", Text: "第一轮提问"},
+		{Role: "assistant", Text: "第一轮答复"},
+		{Role: "user", Text: "第二轮提问"},
+		{Role: "assistant", Text: "第二轮答复"},
+	}
+	if len(got.Messages) != len(want) {
+		t.Fatalf("messages = %+v, want %+v", got.Messages, want)
+	}
+	for i := range want {
+		if got.Messages[i] != want[i] {
+			t.Fatalf("message[%d] = %+v, want %+v", i, got.Messages[i], want[i])
+		}
+	}
+	if _, err := p.ReadConversationTranscript(context.Background(), "bad-id", ""); err == nil {
+		t.Fatal("invalid codex UUID accepted")
+	}
+}

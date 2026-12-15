@@ -29,6 +29,9 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 		ReadText: func(ctx context.Context, id, dir string) (provider.ReviewText, error) {
 			return claudeprovider.ReadReviewText(ctx, a.lookPath, id, dir)
 		},
+		ReadTranscript: func(ctx context.Context, id, dir string) (provider.ConversationTranscript, error) {
+			return claudeprovider.ReadConversationTranscript(ctx, a.lookPath, id, dir)
+		},
 		GetQuota: func(ctx context.Context) (provider.QuotaSnapshot, error) {
 			return claudeprovider.ReadQuota(ctx, a.lookPath)
 		},

@@ -482,24 +482,31 @@ test('more action button and Shift+F10 open session context menu while review-co
   assert.equal(ctxRow.children[0].children[2].hidden, true);
 });
 
-test('Codex review-context rows are not draggable and omit reference-drag tooltips while normal Codex rows stay draggable', () => {
+test('normal Claude, Codex and Antigravity rows are draggable while review-context and temporary rows are not', () => {
   const listRoot = new FakeNode();
   renderSessionList({
     listRoot,
     list: [
+      { ...session('claude-normal'), provider: 'claude' },
       { ...session('codex-normal'), provider: 'codex' },
+      { ...session('ag-normal'), provider: 'antigravity' },
       { ...session('codex-ctx'), provider: 'codex', reviewContext: true },
+      { ...session('ag-temp'), provider: 'antigravity', temporary: true },
     ],
     state: createAppState(),
     agentController: { classifyAgent: () => 'idle' },
     el: iconTestElement,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
-  const [normalRow, ctxRow] = listRoot.children[0].children[1].children;
-  assert.equal(normalRow.draggable, true);
-  assert.match(normalRow.title, /拖到另一个 Codex 终端/);
-  assert.equal(ctxRow.draggable, false);
-  assert.doesNotMatch(ctxRow.title, /拖到另一个 Codex 终端/);
+  const [claudeRow, codexRow, agRow, ctxRow, tempRow] = listRoot.children[0].children[1].children;
+  for (const row of [claudeRow, codexRow, agRow]) {
+    assert.equal(row.draggable, true);
+    assert.match(row.title, /拖到任意已打开的终端/);
+  }
+  for (const row of [ctxRow, tempRow]) {
+    assert.equal(row.draggable, false);
+    assert.doesNotMatch(row.title, /拖到任意已打开的终端/);
+  }
 });
 
 test('compact session metadata relies on icon and review line instead of repeating provider or review text tags', () => {

@@ -141,7 +141,7 @@ export function createApplication(deps) {
   const terminalController = createTerminal({
     state,
     backend: { TermWrite: backend.TermWrite, TermResize: backend.TermResize, TermKill: backend.TermKill,
-      ReferenceCodexSession: backend.ReferenceCodexSession, OpenTerminalPath: backend.OpenTerminalPath },
+      ExportSessionReference: backend.ExportSessionReference, OpenTerminalPath: backend.OpenTerminalPath },
     TerminalCtor,
     FitAddonCtor,
     termOptions,

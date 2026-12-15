@@ -28,6 +28,12 @@ func TestClaudeHelperPreservesOperationDiagnosticsAndCancellation(t *testing.T) 
 	if _, err := ReadReviewText(context.Background(), lookup, renameFixtureID, "fixture"); err == nil || err.Error() != "读取 Claude 回复需要 Node.js" {
 		t.Fatal(err)
 	}
+	if _, err := ReadConversationTranscript(context.Background(), lookup, renameFixtureID, "fixture"); err == nil || err.Error() != "导出 Claude 会话需要 Node.js" {
+		t.Fatal(err)
+	}
+	if _, err := ReadConversationTranscript(context.Background(), lookup, "not-a-uuid", "fixture"); err == nil || !strings.Contains(err.Error(), "标识无效") {
+		t.Fatal(err)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -42,6 +48,9 @@ func TestClaudeHelperPreservesOperationDiagnosticsAndCancellation(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err := ReadReviewText(ctx, lookup, renameFixtureID, "fixture"); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "读取 Claude 最近回复失败") {
+		t.Fatal(err)
+	}
+	if _, err := ReadConversationTranscript(ctx, lookup, renameFixtureID, "fixture"); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "超时或取消") {
 		t.Fatal(err)
 	}
 }

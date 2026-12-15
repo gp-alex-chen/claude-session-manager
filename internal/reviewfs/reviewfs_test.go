@@ -235,3 +235,76 @@ func TestReportPublicationDoesNotReadRedirectedReceiptOrReport(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteRefWritesGitIgnoreRefreshesAndRejectsRedirects(t *testing.T) {
+	root := t.TempDir()
+	path, err := WriteRef(root, "codex-01900000-0000-7000-8000-000000000001.md", "first longer snapshot body\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath := filepath.Join(root, ".theone", "refs", "codex-01900000-0000-7000-8000-000000000001.md")
+	if path != wantPath {
+		t.Fatalf("path = %q, want %q", path, wantPath)
+	}
+	gitignore, err := os.ReadFile(filepath.Join(root, ".theone", "refs", ".gitignore"))
+	if err != nil || string(gitignore) != "*\n" {
+		t.Fatalf(".gitignore = %q, err = %v", string(gitignore), err)
+	}
+	// Refresh with shorter content must truncate cleanly without trailing bytes.
+	if _, err := WriteRef(root, "codex-01900000-0000-7000-8000-000000000001.md", "short\n"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "short\n" {
+		t.Fatalf("refreshed ref = %q, err = %v", string(got), err)
+	}
+	// Invalid names and .gitignore itself must be rejected.
+	for _, bad := range []string{"", ".", "..", "a/b.md", "a:b.md", ".gitignore", ".GITIGNORE"} {
+		if _, err := WriteRef(root, bad, "x"); err == nil {
+			t.Fatalf("unsafe ref name %q accepted", bad)
+		}
+	}
+	if _, err := WriteRef("relative-root", "ok.md", "x"); err == nil {
+		t.Fatal("relative root accepted")
+	}
+
+	// Junction at .theone or .theone/refs must be rejected without writing outside.
+	outside := t.TempDir()
+	junctionRoot := t.TempDir()
+	makeReviewJunction(t, filepath.Join(junctionRoot, ".theone"), outside)
+	if _, err := WriteRef(junctionRoot, "safe.md", "escape"); err == nil {
+		t.Fatal("junction at .theone accepted")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("wrote into redirected .theone: entries=%v err=%v", entries, err)
+	}
+
+	refsJunctionRoot := t.TempDir()
+	if err := os.Mkdir(filepath.Join(refsJunctionRoot, ".theone"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	makeReviewJunction(t, filepath.Join(refsJunctionRoot, ".theone", "refs"), outside)
+	if _, err := WriteRef(refsJunctionRoot, "safe.md", "escape"); err == nil {
+		t.Fatal("junction at .theone/refs accepted")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("wrote into redirected .theone/refs: entries=%v err=%v", entries, err)
+	}
+
+	// Symlink target file must not be followed or truncated.
+	outsideFile := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outsideFile, []byte("keep-intact"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	symPath := filepath.Join(root, ".theone", "refs", "symlink.md")
+	if err := os.Symlink(outsideFile, symPath); err != nil {
+		t.Skipf("Windows symlink creation unavailable: %v", err)
+	}
+	if _, err := WriteRef(root, "symlink.md", "overwrite"); err == nil {
+		t.Fatal("symlink ref file accepted")
+	}
+	outsideBody, err := os.ReadFile(outsideFile)
+	if err != nil || string(outsideBody) != "keep-intact" {
+		t.Fatalf("outside symlink target changed: %q err=%v", string(outsideBody), err)
+	}
+}

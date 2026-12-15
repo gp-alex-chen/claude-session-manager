@@ -48,6 +48,7 @@ type ptyRef struct {
 	mu            sync.Mutex
 	opMu          sync.Mutex // Write/Resize/Close are mutually exclusive at the call site.
 	pty           Pty
+	dir           string
 	closed        bool
 	resourceClose func()
 	closeErr      error
@@ -323,6 +324,17 @@ func (m *Manager) IsRunning(token string) bool {
 	r := m.terms[token]
 	m.mu.Unlock()
 	return r != nil && r.Alive()
+}
+
+// Dir returns the working directory of a currently alive terminal runtime.
+func (m *Manager) Dir(token string) (string, bool) {
+	m.mu.Lock()
+	r := m.terms[token]
+	m.mu.Unlock()
+	if r == nil || !r.Alive() {
+		return "", false
+	}
+	return r.dir, true
 }
 
 func (m *Manager) OpenIDs() []string {
@@ -669,7 +681,7 @@ func (m *Manager) startWithOptions(token, cmdLine, dir string, overrides []strin
 	if err != nil {
 		return err
 	}
-	r := &ptyRef{pty: pty, resourceClose: cleanup, readDone: make(chan struct{})}
+	r := &ptyRef{pty: pty, dir: dir, resourceClose: cleanup, readDone: make(chan struct{})}
 	var waiter exitWaiter
 	var waitCtx context.Context
 	if w, ok := pty.(exitWaiter); ok {

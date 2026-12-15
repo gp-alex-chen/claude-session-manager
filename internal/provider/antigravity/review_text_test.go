@@ -75,3 +75,44 @@ func TestAntigravityReviewTextReportsMissingAndEmptyHistory(t *testing.T) {
 		t.Fatal("invalid identity accepted")
 	}
 }
+
+func TestAntigravityConversationTranscriptExtractsChronologicalPlainText(t *testing.T) {
+	body := agReviewStep(0, "USER_INPUT", "USER_EXPLICIT", "DONE", "<USER_REQUEST>\n排查音频爆音问题\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nignore me\n</ADDITIONAL_METADATA>") +
+		agReviewStep(1, "PLANNER_RESPONSE", "MODEL", "DONE", "") + // tool-only step without visible content
+		agReviewStep(2, "GENERIC", "MODEL", "DONE", "tool stdout output") +
+		agReviewStep(3, "THOUGHT", "MODEL", "DONE", "hidden thinking") +
+		agReviewStep(4, "PLANNER_RESPONSE", "MODEL", "DONE", "初始版本") +
+		agReviewStep(4, "PLANNER_RESPONSE", "MODEL", "DONE", "根因是采样率不一致") + // same step_index overwrites
+		agReviewStep(5, "USER_INPUT", "USER_EXPLICIT", "DONE", "统一 48kHz 后已修复") +
+		agReviewStep(6, "PLANNER_RESPONSE", "MODEL", "ACTIVE", "streaming incomplete") +
+		agReviewStep(7, "PLANNER_RESPONSE", "MODEL", "DONE", "已记录踩坑步骤")
+	p, id := agReviewTextFixture(t, []byte(body))
+	var reader provider.ConversationReader = p
+	got, err := reader.ReadConversationTranscript(context.Background(), id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Truncated {
+		t.Fatal("unexpected truncation on small transcript")
+	}
+	want := []provider.ConversationMessage{
+		{Role: "user", Text: "排查音频爆音问题"},
+		{Role: "assistant", Text: "根因是采样率不一致"},
+		{Role: "user", Text: "统一 48kHz 后已修复"},
+		{Role: "assistant", Text: "已记录踩坑步骤"},
+	}
+	if len(got.Messages) != len(want) {
+		t.Fatalf("messages = %+v, want %+v", got.Messages, want)
+	}
+	for i := range want {
+		if got.Messages[i] != want[i] {
+			t.Fatalf("message[%d] = %+v, want %+v", i, got.Messages[i], want[i])
+		}
+	}
+	if _, err := p.ReadConversationTranscript(context.Background(), "01900000-0000-7000-8000-000000000009", ""); err == nil {
+		t.Fatal("missing transcript accepted")
+	}
+	if _, err := p.ReadConversationTranscript(context.Background(), "../bad", ""); err == nil {
+		t.Fatal("invalid id accepted")
+	}
+}

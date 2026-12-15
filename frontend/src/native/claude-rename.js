@@ -1,13 +1,18 @@
 import { renameSession, deleteSession } from '@anthropic-ai/claude-agent-sdk/core';
 import { getSessionMessages } from '@anthropic-ai/claude-agent-sdk';
-import { latestAssistantExcerpt } from './review-excerpt.js';
+import { exportConversationMessages, latestAssistantExcerpt } from './review-excerpt.js';
 
-// Official offline session APIs only; reading, rename and delete never create a query.
+// Official offline session APIs only; reading, export, rename and delete never create a query.
 async function main() {
   const { operation = 'rename', sessionId, title, dir } = JSON.parse(process.argv[2]);
   if (operation === 'read') {
     const messages = await getSessionMessages(sessionId, { dir });
     process.stdout.write(JSON.stringify(latestAssistantExcerpt(messages)) + '\n');
+    return;
+  }
+  if (operation === 'export') {
+    const messages = await getSessionMessages(sessionId, { dir });
+    process.stdout.write(JSON.stringify(exportConversationMessages(messages)) + '\n');
     return;
   }
   if (operation === 'delete') {

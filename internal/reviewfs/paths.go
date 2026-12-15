@@ -18,12 +18,93 @@ import (
 
 var reviewID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
+func validFileName(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		name == filepath.Base(name) && !strings.ContainsAny(name, "<>:\"/\\|?*\x00")
+}
+
 func Path(root, id, name string) (string, error) {
-	if !filepath.IsAbs(root) || !reviewID.MatchString(id) || name == "" || name == "." || name == ".." ||
-		name != filepath.Base(name) || strings.ContainsAny(name, "<>:\"/\\|?*\x00") {
+	if !filepath.IsAbs(root) || !reviewID.MatchString(id) || !validFileName(name) {
 		return "", errors.New("审核工作目录或材料名称无效")
 	}
 	return filepath.Join(root, ".theone", "reviews", id, name), nil
+}
+
+// RefPath returns the validated path for a session reference snapshot under
+// <root>/.theone/refs/<name>.
+func RefPath(root, name string) (string, error) {
+	if !filepath.IsAbs(root) || !validFileName(name) {
+		return "", errors.New("引用工作目录或文件名称无效")
+	}
+	return filepath.Join(root, ".theone", "refs", name), nil
+}
+
+const refsGitIgnoreBody = "*\n"
+
+// WriteRef writes (or refreshes) a session reference snapshot under
+// <root>/.theone/refs/<name> using checked relative handles and ensures
+// <root>/.theone/refs/.gitignore exists so target Git repositories stay clean.
+func WriteRef(root, name, body string) (string, error) {
+	if strings.EqualFold(name, ".gitignore") {
+		return "", errors.New("引用文件名称无效")
+	}
+	path, err := RefPath(root, name)
+	if err != nil {
+		return "", err
+	}
+	dir, err := OpenRefs(root, true)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	if err := ensureRefsGitIgnore(dir); err != nil {
+		return "", err
+	}
+	file, err := dir.OpenFileWritable(name)
+	if err != nil {
+		return "", err
+	}
+	writeErr := file.Truncate(0)
+	if writeErr == nil {
+		_, writeErr = file.Seek(0, io.SeekStart)
+	}
+	if writeErr == nil {
+		_, writeErr = file.WriteString(body)
+	}
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	closeErr := file.Close()
+	if writeErr != nil {
+		return "", fmt.Errorf("引用快照写入失败：%w", writeErr)
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return path, dir.CheckLocation()
+}
+
+func ensureRefsGitIgnore(dir *Dir) error {
+	file, err := dir.OpenFile(".gitignore", true)
+	if os.IsExist(err) {
+		existing, readErr := dir.OpenFile(".gitignore", false)
+		if readErr != nil {
+			return readErr
+		}
+		return existing.Close()
+	}
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.WriteString(refsGitIgnoreBody)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	closeErr := file.Close()
+	if writeErr != nil {
+		return fmt.Errorf("引用目录 .gitignore 写入失败：%w", writeErr)
+	}
+	return closeErr
 }
 
 // Ensure checks only application-owned descendants. A user-selected workspace

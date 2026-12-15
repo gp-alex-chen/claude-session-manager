@@ -433,16 +433,22 @@ export function createTerminalController(deps) {
       host: hostFactory(),
     };
     session.host.classList.add('term-host');
+    const referenceDropRejection = (drag) => {
+      if (session.exited || !session.visible) return '请将引用拖入已打开且运行中的终端';
+      const targetIdentity = state.newToReal.get(token) || token;
+      if (drag.id === targetIdentity) return '不能将当前会话引用到自身终端';
+      return '';
+    };
     session.host.addEventListener('dragover', (event) => {
       const drag = peekReferenceDrag();
       if (!drag) return;
-      const valid = session.provider === 'codex' && !session.exited && session.visible;
-      if (!valid) {
+      const reason = referenceDropRejection(drag);
+      if (reason) {
         if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
         session.host.classList.toggle('is-reference-drop-target', false);
         if (warnedInvalidDrag !== drag) {
           warnedInvalidDrag = drag;
-          setStatus?.('目前请将引用拖入已打开的 Codex 终端', 'warn');
+          setStatus?.(reason, 'warn');
         }
         return;
       }
@@ -464,22 +470,26 @@ export function createTerminalController(deps) {
       session.host.classList.toggle('is-reference-drop-target', false);
       const reference = takeReferenceDrag(event);
       if (!reference) return;
-      if (session.provider !== 'codex' || session.exited || !session.visible || !session.term) {
+      const reason = referenceDropRejection(reference) || (!session.term ? '请将引用拖入已打开且运行中的终端' : '');
+      if (reason) {
         if (warnedInvalidDrag !== drag) {
           warnedInvalidDrag = drag;
-          setStatus?.('目前请将引用拖入已打开的 Codex 终端', 'warn');
+          setStatus?.(reason, 'warn');
         }
         return;
       }
       const identity = state.newToReal.get(token) || token;
       const parent = session.host.parentNode;
+      setStatus?.('正在导出会话快照…');
       try {
-        const ref = await backend.ReferenceCodexSession(token, reference.id);
+        const ref = await backend.ExportSessionReference(token, reference.id, reference.dir || '', reference.name || '');
         if (state.terminals.get(token) !== session || session.exited || !session.visible
           || session.host.parentNode !== parent || (state.newToReal.get(token) || token) !== identity) return;
         session.term.paste(referenceText(ref));
         session.term.focus();
-        setStatus?.('会话引用已插入草稿；输入指令后发送即可读取或联系它', 'ok');
+        setStatus?.(ref?.truncated
+          ? '会话引用已插入草稿（长会话已保留首尾核心轮次）；补充指令后发送即可'
+          : '会话引用已插入草稿；补充指令后发送即可', 'ok');
       } catch (error) { setStatus?.('引用会话失败：' + error, 'warn'); }
     });
     session.host.addEventListener('contextmenu', (event) => {

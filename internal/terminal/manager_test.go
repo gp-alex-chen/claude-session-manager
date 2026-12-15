@@ -983,3 +983,50 @@ func TestKillCancelsProcessWaiterImmediatelyAndMarksKilled(t *testing.T) {
 	case <-time.After(40 * time.Millisecond):
 	}
 }
+
+func TestManagerDirTracksAliveWorkspaceDirectory(t *testing.T) {
+	p := &waitingFakePty{
+		fakePty:  fakePty{read: make(chan struct{})},
+		exitRes:  make(chan waitResult, 1),
+		waitDone: make(chan struct{}),
+	}
+	m := NewManagerWithStart(Callbacks{}, nil, func(string, string, int, int, []string) (Pty, error) { return p, nil })
+	m.drainQuiet = 5 * time.Millisecond
+	m.drainMax = 20 * time.Millisecond
+
+	if dir, ok := m.Dir("missing"); ok || dir != "" {
+		t.Fatalf("Dir(missing) = %q, %t", dir, ok)
+	}
+	wantDir := `D:\work\target-project`
+	if err := m.Start("live-token", "fixture", wantDir); err != nil {
+		t.Fatal(err)
+	}
+	if dir, ok := m.Dir("live-token"); !ok || dir != wantDir {
+		t.Fatalf("Dir(live-token) = %q, %t; want %q, true", dir, ok, wantDir)
+	}
+	// Natural exit must exclude the terminal from Dir immediately (including during drain).
+	p.exitRes <- waitResult{info: ExitInfo{Code: 0, HasCode: true}}
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, ok := m.Dir("live-token"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Dir remained true after natural exit")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	p2 := &fakePty{read: make(chan struct{})}
+	m2 := NewManagerWithStart(Callbacks{}, nil, func(string, string, int, int, []string) (Pty, error) { return p2, nil })
+	if err := m2.Start("kill-token", "fixture", wantDir); err != nil {
+		t.Fatal(err)
+	}
+	if dir, ok := m2.Dir("kill-token"); !ok || dir != wantDir {
+		t.Fatalf("Dir(kill-token) = %q, %t", dir, ok)
+	}
+	m2.Kill("kill-token")
+	if dir, ok := m2.Dir("kill-token"); ok || dir != "" {
+		t.Fatalf("Dir(kill-token) after Kill = %q, %t", dir, ok)
+	}
+}

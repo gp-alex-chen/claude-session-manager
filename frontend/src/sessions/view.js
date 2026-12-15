@@ -1,7 +1,7 @@
 import { leafOf } from '../utils.js';
 import { formatProjectUsage, formatProjectUsageTitle } from '../usage/format.js';
 import { paintProviderStatusIcon, renderProviderBadge } from './provider-icons.js';
-import { beginReferenceDrag, endReferenceDrag } from './reference-drag.js';
+import { beginReferenceDrag, endReferenceDrag, isDraggableReferenceProvider } from './reference-drag.js';
 import { sessionPresentation, projectNavigationStats, shouldFoldSession } from './presentation.js';
 import { orderProjectGroups } from './order.js';
 import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
@@ -341,9 +341,9 @@ function renderSessionRow({
   const nameRow = el('div', 's-name');
   const badge = el('span', 'badge idle', '●');
   badge.dataset.id = session.id;
-  item.draggable = provider === 'codex' && !session.reviewContext && !session.temporary && !session.deletionPending;
+  item.draggable = isDraggableReferenceProvider(provider) && !session.reviewContext && !session.temporary && !session.deletionPending;
   if (item.draggable) {
-    item.title += '\n拖到另一个 Codex 终端：引用此会话，允许读取并按指令发送消息';
+    item.title += '\n拖到任意已打开的终端：导出会话记录并插入引用到输入框';
     item.addEventListener('dragstart', event => beginReferenceDrag(session, event));
     item.addEventListener('dragend', endReferenceDrag);
   }

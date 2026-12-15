@@ -13,14 +13,15 @@ import (
 // Adapter delegates existing readers/watchers; those services retain ownership
 // of their caches and lifecycle. This adapter never owns application state.
 type Adapter struct {
-	History      func() ([]*session.Session, error)
-	FreshHistory func() ([]*session.Session, error)
-	DeleteNative func(context.Context, string, string) error
-	GetStatus    func(context.Context) []agent.AgentInfo
-	GetUsage     func(string, string) usage.Summary
-	RenameNative func(context.Context, string, string, string) error
-	GetQuota     func(context.Context) (provider.QuotaSnapshot, error)
-	ReadText     func(context.Context, string, string) (provider.ReviewText, error)
+	History        func() ([]*session.Session, error)
+	FreshHistory   func() ([]*session.Session, error)
+	DeleteNative   func(context.Context, string, string) error
+	GetStatus      func(context.Context) []agent.AgentInfo
+	GetUsage       func(string, string) usage.Summary
+	RenameNative   func(context.Context, string, string, string) error
+	GetQuota       func(context.Context) (provider.QuotaSnapshot, error)
+	ReadText       func(context.Context, string, string) (provider.ReviewText, error)
+	ReadTranscript func(context.Context, string, string) (provider.ConversationTranscript, error)
 }
 
 func (p *Adapter) ReadReviewText(ctx context.Context, id, dir string) (provider.ReviewText, error) {
@@ -28,6 +29,13 @@ func (p *Adapter) ReadReviewText(ctx context.Context, id, dir string) (provider.
 		return provider.ReviewText{}, errors.New("Claude 会话内容读取不可用")
 	}
 	return p.ReadText(ctx, id, dir)
+}
+
+func (p *Adapter) ReadConversationTranscript(ctx context.Context, id, dir string) (provider.ConversationTranscript, error) {
+	if p.ReadTranscript == nil {
+		return provider.ConversationTranscript{}, errors.New("Claude 会话导出不可用")
+	}
+	return p.ReadTranscript(ctx, id, dir)
 }
 
 func (p *Adapter) AccountQuota(ctx context.Context) (provider.QuotaSnapshot, error) {

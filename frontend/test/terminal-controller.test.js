@@ -157,7 +157,7 @@ function createFixture(options = {}) {
     backend: {
       TermWrite: (token, b64) => writes.push({ token, b64 }),
       TermResize: (token, cols, rows) => resizes.push({ token, cols, rows }),
-      ReferenceCodexSession: options.referenceSession,
+      ExportSessionReference: options.exportSessionReference ?? options.referenceSession,
       OpenTerminalPath: options.openTerminalPath,
       TermKill: (token) => {
         assert.equal(state.closedTokens.has(token), true);
@@ -328,24 +328,40 @@ test('OSC file links use their linked line label when the target has no fragment
   assert.deepEqual(calls, [[session.dir, uri + '#L316', 'open'], [session.dir, uri + '#L200', 'open']]);
 });
 
-function referenceDrag() {
+function referenceDrag(source = {
+  id: 'antigravity:01900000-0000-7000-8000-000000000001',
+  provider: 'antigravity',
+  dir: 'D:/work/audio',
+  name: '音频排查',
+}) {
   const values = new Map();
   const dataTransfer = { setData: (k, v) => values.set(k, v), getData: k => values.get(k) || '' };
-  beginReferenceDrag({ id: 'codex:01900000-0000-7000-8000-000000000001', provider: 'codex' }, { dataTransfer });
+  beginReferenceDrag(source, { dataTransfer });
   return { dataTransfer, preventDefault() {}, stopPropagation() {} };
 }
 
-test('dropping a session references the exact target terminal without submitting its draft', async () => {
+test('dropping any agent session exports a Markdown snapshot and pastes the 4-item reference without submitting draft', async () => {
   const calls = [];
-  const fixture = createFixture({ referenceSession: async (...args) => {
-    calls.push(args); return { reference: 'ref_' + 'a'.repeat(32), sessionId: '01900000-0000-7000-8000-000000000001', name: 'Referenced fixture' };
+  const snapshotPath = 'D:\\work\\docs\\.theone\\refs\\antigravity-01900000-0000-7000-8000-000000000001.md';
+  const fixture = createFixture({ exportSessionReference: async (...args) => {
+    calls.push(args);
+    return {
+      provider: 'antigravity',
+      agentName: 'Antigravity',
+      sessionId: '01900000-0000-7000-8000-000000000001',
+      name: '音频排查',
+      path: snapshotPath,
+      turnCount: 6,
+      truncated: false,
+    };
   } });
-  const session = openAndActivate(fixture, 'new-codex-target'); session.provider = 'codex';
+  // Cross-provider drop: Antigravity session dragged into a Claude terminal.
+  const session = openAndActivate(fixture, 'claude-target'); session.provider = 'claude';
   session.term.textarea.value = 'Existing draft';
   await session.host.emit('drop', referenceDrag());
-  assert.deepEqual(calls, [['new-codex-target', 'codex:01900000-0000-7000-8000-000000000001']]);
+  assert.deepEqual(calls, [['claude-target', 'antigravity:01900000-0000-7000-8000-000000000001', 'D:/work/audio', '音频排查']]);
   assert.equal(session.term.pastes.length, 1);
-  assert.equal(session.term.pastes[0], '[@Referenced fixture](thread://01900000-0000-7000-8000-000000000001) ');
+  assert.equal(session.term.pastes[0], `[引用 Antigravity「音频排查」(01900000-0000-7000-8000-000000000001) → ${snapshotPath}] `);
   assert.doesNotMatch(session.term.pastes[0], /[\r\n\x1b]/);
   assert.equal(session.term.textarea.value, 'Existing draft');
   assert.deepEqual(fixture.writes, []);
@@ -354,24 +370,43 @@ test('dropping a session references the exact target terminal without submitting
 test('a late reference cannot paste into a closed, moved, or switched terminal', async () => {
   for (const change of [s => { s.exited = true; }, s => { s.host.parentNode = {}; }, (s, f) => { f.state.newToReal.set(s.token, 'codex:new-identity'); }]) {
     let resolve;
-    const fixture = createFixture({ referenceSession: () => new Promise(done => { resolve = done; }) });
+    const fixture = createFixture({ exportSessionReference: () => new Promise(done => { resolve = done; }) });
     const session = openAndActivate(fixture, 'new-codex-late'); session.provider = 'codex';
     const pending = session.host.emit('drop', referenceDrag());
     change(session, fixture);
-    resolve({ reference: 'ref_' + 'a'.repeat(32), name: 'Fixture' });
+    resolve({
+      provider: 'antigravity',
+      agentName: 'Antigravity',
+      sessionId: '01900000-0000-7000-8000-000000000001',
+      name: 'Fixture',
+      path: 'D:\\work\\.theone\\refs\\antigravity-01900000-0000-7000-8000-000000000001.md',
+    });
     await pending;
     assert.deepEqual(session.term.pastes, []);
   }
 });
 
-test('unsupported terminals and failed grants never paste a misleading reference', async () => {
-  const fixture = createFixture({ referenceSession: async () => { throw Error('not authorized'); } });
-  const session = openAndActivate(fixture);
-  await session.host.emit('drop', referenceDrag());
+test('exited terminals, self-drops and failed exports never paste a misleading reference', async () => {
+  const fixture = createFixture({ exportSessionReference: async () => { throw Error('export failed'); } });
+  const session = openAndActivate(fixture, 'codex:01900000-0000-7000-8000-000000000001');
   session.provider = 'codex';
+  // Self-drop is rejected before backend call.
+  await session.host.emit('drop', referenceDrag({
+    id: 'codex:01900000-0000-7000-8000-000000000001',
+    provider: 'codex',
+    dir: 'D:/work/a',
+    name: 'Self',
+  }));
+  // Exited terminal is rejected before backend call.
+  session.exited = true;
+  await session.host.emit('drop', referenceDrag());
+  // Live non-self drop triggers backend failure and reports warning cleanly.
+  session.exited = false;
   await session.host.emit('drop', referenceDrag());
   assert.deepEqual(session.term.pastes, []);
-  assert.equal(fixture.statuses.length, 2);
+  assert.ok(fixture.statuses.some(s => s.kind === 'warn' && /自身终端/.test(s.message)));
+  assert.ok(fixture.statuses.some(s => s.kind === 'warn' && /运行中的终端/.test(s.message)));
+  assert.ok(fixture.statuses.some(s => s.kind === 'warn' && /引用会话失败/.test(s.message)));
 });
 
 test('closed data is ignored while unknown open data creates a terminal', () => {
@@ -804,7 +839,7 @@ test('reference dragleave ignores child transitions and invalid drag refuses dro
   const fixture = createFixture({
     referenceSession: async () => { refCalls += 1; },
   });
-  const claude = openAndActivate(fixture, 'claude-1');
+  const claude = openAndActivate(fixture, '00000000-0000-7000-8000-000000000001');
   claude.provider = 'claude';
   const child = {};
   claude.host.contains = (target) => target === child;
@@ -813,42 +848,46 @@ test('reference dragleave ignores child transitions and invalid drag refuses dro
     const store = new Map();
     return { dropEffect: '', setData: (k, v) => store.set(k, v), getData: (k) => store.get(k) || '' };
   };
-  const dt1 = makeTransfer();
-  beginReferenceDrag({ id: 'codex:00000000-0000-7000-8000-000000000001', provider: 'codex', dir: 'work', name: 'Ref' }, { dataTransfer: dt1 });
-  const over1 = { type: 'dragover', dataTransfer: dt1, preventDefault() { this.prevented = true; }, stopPropagation() {} };
-  claude.host.emit('dragover', over1);
-  assert.equal(over1.prevented, undefined, 'non-codex host must not preventDefault so browser refuses invalid drop');
-  assert.equal(dt1.dropEffect, 'none');
+  // Self-drop is refused without spamming repeated dragover warnings.
+  const dtSelf = makeTransfer();
+  beginReferenceDrag({ id: '00000000-0000-7000-8000-000000000001', provider: 'claude', dir: 'work', name: 'Self' }, { dataTransfer: dtSelf });
+  const overSelf1 = { type: 'dragover', dataTransfer: dtSelf, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  claude.host.emit('dragover', overSelf1);
+  assert.equal(overSelf1.prevented, undefined, 'self-drop host must not preventDefault so browser refuses invalid drop');
+  assert.equal(dtSelf.dropEffect, 'none');
   assert.equal(claude.host.classList.contains('is-reference-drop-target'), false);
   assert.equal(fixture.statuses.length, 1);
-  assert.match(fixture.statuses[0].message, /Codex 终端/);
+  assert.match(fixture.statuses[0].message, /自身终端/);
 
-  // Repeated dragover in the same drag must not spam duplicate warnings.
-  const over2 = { type: 'dragover', dataTransfer: dt1, preventDefault() { this.prevented = true; }, stopPropagation() {} };
-  claude.host.emit('dragover', over2);
+  const overSelf2 = { type: 'dragover', dataTransfer: dtSelf, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  claude.host.emit('dragover', overSelf2);
   assert.equal(fixture.statuses.length, 1);
 
-  const drop = { type: 'drop', dataTransfer: dt1, preventDefault() {}, stopPropagation() {} };
-  await claude.host.emit('drop', drop);
+  const dropSelf = { type: 'drop', dataTransfer: dtSelf, preventDefault() {}, stopPropagation() {} };
+  await claude.host.emit('drop', dropSelf);
   assert.equal(refCalls, 0);
 
-  // Starting a brand-new drag emits guidance once again.
+  // Exited terminal refuses drop and warns once per new drag.
+  claude.exited = true;
   const dtNext = makeTransfer();
   beginReferenceDrag({ id: 'codex:00000000-0000-7000-8000-000000000003', provider: 'codex', dir: 'work', name: 'RefNext' }, { dataTransfer: dtNext });
   claude.host.emit('dragover', { type: 'dragover', dataTransfer: dtNext, preventDefault() {}, stopPropagation() {} });
   assert.equal(fixture.statuses.length, 2);
+  assert.match(fixture.statuses[1].message, /运行中的终端/);
 
-  const codex = openAndActivate(fixture, 'codex-1');
-  codex.provider = 'codex';
-  codex.host.contains = (target) => target === child;
-  const dt2 = makeTransfer();
-  beginReferenceDrag({ id: 'codex:00000000-0000-7000-8000-000000000002', provider: 'codex', dir: 'work', name: 'Ref2' }, { dataTransfer: dt2 });
-  codex.host.emit('dragover', { type: 'dragover', dataTransfer: dt2, preventDefault() {}, stopPropagation() {} });
-  assert.equal(codex.host.classList.contains('is-reference-drop-target'), true);
-  codex.host.emit('dragleave', { relatedTarget: child });
-  assert.equal(codex.host.classList.contains('is-reference-drop-target'), true, 'moving across internal xterm children must not flicker');
-  codex.host.emit('dragleave', { relatedTarget: null });
-  assert.equal(codex.host.classList.contains('is-reference-drop-target'), false);
+  // Any live non-self terminal (including Claude receiving a Codex or Antigravity drag) accepts drop cleanly without flickering across internal xterm children.
+  claude.exited = false;
+  const dtCross = makeTransfer();
+  beginReferenceDrag({ id: 'codex:00000000-0000-7000-8000-000000000002', provider: 'codex', dir: 'work', name: 'Ref2' }, { dataTransfer: dtCross });
+  const overCross = { type: 'dragover', dataTransfer: dtCross, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  claude.host.emit('dragover', overCross);
+  assert.equal(overCross.prevented, true);
+  assert.equal(dtCross.dropEffect, 'copy');
+  assert.equal(claude.host.classList.contains('is-reference-drop-target'), true);
+  claude.host.emit('dragleave', { relatedTarget: child });
+  assert.equal(claude.host.classList.contains('is-reference-drop-target'), true, 'moving across internal xterm children must not flicker');
+  claude.host.emit('dragleave', { relatedTarget: null });
+  assert.equal(claude.host.classList.contains('is-reference-drop-target'), false);
 });
 
 test('terminal shows floating back-to-bottom button when scrolled up and tracks new output', () => {
