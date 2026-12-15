@@ -62,7 +62,7 @@ export function createSessionController(deps) {
     state, backend, terminalController, paneController, setStatus, onPair, nowFn,
     getLastLoaded: () => history.getRows(), getClaudeHistory: () => history.getClaudeHistory(),
     updateHistoryName: (...args) => history.updateHistoryName(...args),
-    renderHistory: () => history.renderCurrent(), renderNavigation, navigationSessions, syncActiveHighlight,
+    renderHistory: () => history.renderCurrent(), renderNavigation, syncActiveHighlight,
     removeHistorySession: id => history.removeSession(id),
     removeArchivedSession: id => archive.removeSession(id), syncArchiveView: () => archive.syncArchiveView(),
   });
@@ -183,7 +183,7 @@ export function createSessionController(deps) {
     return true;
   }
 
-  function refreshFoldState() {
+  function refreshFoldState(projectStats) {
     const rows = [...listRoot.querySelectorAll('.group .session-item')];
     for (const item of rows) {
       const id = item.dataset.id;
@@ -196,7 +196,7 @@ export function createSessionController(deps) {
       .map(item => item.dataset.reviewParentId));
     for (const item of rows) if (parents.has(item.dataset.id)) item.classList.remove('fold-hidden');
     updateNavigationPresentation({ listRoot, state, agentController,
-      projectStats: projectNavigationStats(navigationSessions(), state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
+      projectStats: projectStats ?? projectNavigationStats(navigationSessions(), state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
       historyIncomplete: history.hasWarnings() });
   }
 
@@ -291,7 +291,6 @@ export function createSessionController(deps) {
     const imported = importedDirectories();
     onProjects?.(visibleHistory(list).filter(item => imported.has(dirIdentity(item.dir))));
     agentController.refreshAgents();
-    paneController?.setSessionOptions?.(navigationSessions());
     if (antigravityTitleChanged) paneController?.refresh?.();
   }
 
@@ -325,7 +324,7 @@ export function createSessionController(deps) {
       .some(value => String(value || '').toLocaleLowerCase().includes(query));
   }
 
-  function renderNavigation() {
+  function renderNavigation({ syncPicker = true } = {}) {
     agentRing.close();
     navigationEmpty = false;
     const snapshot = navigationSessions();
@@ -368,7 +367,8 @@ export function createSessionController(deps) {
       openedButton.setAttribute('aria-pressed', String(openedOnly));
       openedButton.title = openedOnly ? '显示已导入项目的历史会话' : '只显示已打开的会话';
     }
-    refreshFoldState();
+    refreshFoldState(projectStats);
+    if (syncPicker) paneController?.setSessionOptions?.(snapshot);
     agentController.renderUnreadMarks();
     syncActiveHighlight();
     onVisibilityChange?.();
@@ -422,7 +422,6 @@ export function createSessionController(deps) {
     state.collapsedDirs.delete(dirIdentity(rec.dir));
     if (rec.provider === 'codex') identities.refreshObservations();
     renderNavigation();
-    paneController?.setSessionOptions?.(navigationSessions());
     showTerminal(token);
   }
 
@@ -600,9 +599,9 @@ export function createSessionController(deps) {
 
   searchInput?.addEventListener('input', () => {
     searchQuery = String(searchInput.value || '').trim().toLocaleLowerCase();
-    renderNavigation();
+    renderNavigation({ syncPicker: false });
   });
-  openedButton?.addEventListener('click', () => { openedOnly = !openedOnly; renderNavigation(); });
+  openedButton?.addEventListener('click', () => { openedOnly = !openedOnly; renderNavigation({ syncPicker: false }); });
   eyeButton.addEventListener('click', () => {
     state.eyeGlobalOff = !state.eyeGlobalOff;
     paintEye();

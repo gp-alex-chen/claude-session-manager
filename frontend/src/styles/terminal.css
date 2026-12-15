@@ -38,6 +38,7 @@
   width: var(--window-controls-width);
   height: 31px;
   color: var(--text-dim);
+  background: var(--bar-bg);
   user-select: none;
 }
 #window-controls button {

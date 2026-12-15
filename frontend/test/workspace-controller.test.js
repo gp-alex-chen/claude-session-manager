@@ -157,6 +157,42 @@ test('maximized startup clears stale corners without overriding another cursor o
   }
 });
 
+test('maximized startup guards the first edge move even if Wails enables resizing after startup', async () => {
+  const flags = { enableResize: false, defaultCursor: '' };
+  let maximized = true;
+  const { documentRef, controller } = fixture(undefined, { WindowIsMaximised: async () => maximized }, flags);
+  await Promise.resolve();
+  flags.enableResize = true;
+  documentRef.emit('mousemove', { clientY: 1 });
+  assert.equal(flags.enableResize, false);
+  maximized = false;
+  controller.onWindowResize();
+  await Promise.resolve();
+  documentRef.emit('mousemove', { clientY: 1 });
+  assert.equal(flags.enableResize, true);
+  controller.stop();
+  assert.equal(documentRef.listeners.size, 0);
+});
+
+test('window buttons keep edge moves and presses out of native resize without disabling the other edges', () => {
+  const flags = { enableResize: true, defaultCursor: 'auto', resizeEdge: 'ne-resize' };
+  const { documentRef, nodes, controller } = fixture(undefined, {}, flags);
+  const style = documentRef.documentElement.style;
+  style.cursor = flags.resizeEdge;
+  const controls = nodes['window-controls'];
+  for (const event of ['mousemove', 'mousedown']) {
+    let bubbles = true;
+    controls.emit(event, { clientY: 1, stopPropagation: () => { bubbles = false; } });
+    assert.equal(bubbles, false, event + ' must not reach the Wails window handler');
+    assert.equal(flags.resizeEdge, undefined);
+    assert.equal(style.cursor, 'auto');
+    assert.equal(flags.enableResize, true);
+    style.cursor = flags.resizeEdge = 'e-resize';
+  }
+  controller.stop();
+  assert.equal(controls.listeners.size, 0);
+});
+
 test('sidebar geometry survives shutdown, preference persistence and a fresh renderer', async () => {
   const saved = {};
   const backend = { LoadPreferences: async () => ({...saved}), SetPreference: async (k,v) => { saved[k]=v; } };

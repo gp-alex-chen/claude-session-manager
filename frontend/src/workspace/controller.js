@@ -127,25 +127,38 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
     refreshContext();
   }
 
-  function suspendWindowEdges(suspend) {
-    if (!suspend) {
-      if (suspendedResize) suspendedResize.enableResize = true;
-      suspendedResize = null;
-      return;
-    }
+  function clearResizeEdge(flags) {
+    if (!flags?.resizeEdge) return;
+    const style = documentRef.documentElement.style;
+    if (style.cursor === flags.resizeEdge) style.cursor = flags.defaultCursor ?? '';
+    flags.resizeEdge = undefined;
+  }
 
-    // Wails v2 checks resizeEdge on mousedown even when mousemove resizing is off.
+  function disableWindowResize() {
     const flags = documentRef.defaultView?.wails?.flags;
-    if (!flags) return;
-    if (flags.enableResize) {
+    if (flags?.enableResize) {
       suspendedResize = flags;
       flags.enableResize = false;
     }
-    if (flags.resizeEdge) {
-      const style = documentRef.documentElement.style;
-      if (style.cursor === flags.resizeEdge) style.cursor = flags.defaultCursor ?? '';
-      flags.resizeEdge = undefined;
+    clearResizeEdge(flags);
+  }
+
+  function suspendWindowEdges(suspend) {
+    if (suspend) {
+      disableWindowResize();
+      // Wails may enable resizing after startup. Guard before its window listener.
+      documentRef.addEventListener?.('mousemove', disableWindowResize);
+    } else {
+      documentRef.removeEventListener?.('mousemove', disableWindowResize);
+      if (suspendedResize) suspendedResize.enableResize = true;
+      suspendedResize = null;
     }
+  }
+
+  function guardWindowControls(event) {
+    // Keep native button clicks, but bypass Wails' window-level resize handlers.
+    clearResizeEdge(documentRef.defaultView?.wails?.flags);
+    event.stopPropagation();
   }
 
   async function refreshWindowState() {
@@ -195,7 +208,11 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
   function start() {
     if (started) return;
     started = true;
-    bind(nodes['window-controls'], 'mousedown', event => event.preventDefault());
+    bind(nodes['window-controls'], 'mousemove', guardWindowControls);
+    bind(nodes['window-controls'], 'mousedown', event => {
+      guardWindowControls(event);
+      event.preventDefault();
+    });
     bind(nodes['btn-window-minimize'], 'click', () => runtime.WindowMinimise());
     bind(nodes['btn-window-maximize'], 'click', toggleMaximize);
     bind(nodes['btn-window-close'], 'click', () => runtime.Quit());

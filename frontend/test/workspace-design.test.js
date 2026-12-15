@@ -12,6 +12,8 @@ test('the toolbar replaces the title bar and native controls stay outside the in
     assert.match(controls, new RegExp('<button id="btn-window-' + action + '"[^>]*aria-label='));
   }
   const styles = source('styles/terminal.css');
+  assert.match(styles, /(?:^|\n)#window-controls\s*\{[^}]*background:\s*var\(--bar-bg\)/,
+    'window icons need the toolbar surface even over a dark modal backdrop');
   assert.match(styles, /#workspace-toolbar\s*\{[^}]*--wails-draggable:\s*drag\b/);
   assert.match(styles, /#workspace-toolbar button[^{]*\.terminal-layout-control\s*\{[^}]*--wails-draggable:\s*no-drag\b/);
 });

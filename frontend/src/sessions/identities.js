@@ -5,7 +5,7 @@ import {dirIdentity} from './view.js';
 export function createSessionIdentities({
   state, backend, terminalController, paneController, setStatus, onPair, nowFn = Date.now,
   getLastLoaded, getClaudeHistory, updateHistoryName,
-  renderHistory, renderNavigation, navigationSessions, syncActiveHighlight,
+  renderHistory, renderNavigation, syncActiveHighlight,
   removeHistorySession, removeArchivedSession, syncArchiveView,
 }) {
   const pendingAdoptions = new Map();
@@ -174,7 +174,6 @@ export function createSessionIdentities({
     }
     if (changed) {
       renderNavigation();
-      paneController?.setSessionOptions?.(navigationSessions());
       paneController?.refresh?.();
     }
   }

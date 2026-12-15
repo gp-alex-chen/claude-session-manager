@@ -88,7 +88,7 @@ function identityFixture(backend = {}) {
   let history = [];
   const identities = createSessionIdentities({state, backend, terminalController: {disposeSession: token => events.push('dispose:' + token)},
     paneController: null, setStatus: message => events.push(message), getLastLoaded: () => history, getClaudeHistory: () => history,
-    renderHistory: () => events.push('render'), renderNavigation() {}, navigationSessions: () => [], syncActiveHighlight() {},
+    renderHistory: () => events.push('render'), renderNavigation() {}, syncActiveHighlight() {},
     removeHistorySession: id => events.push('history:' + id), removeArchivedSession: id => events.push('archive:' + id),
     syncArchiveView: () => events.push('archive-sync')});
   return {state, identities, events, setHistory: rows => {history = rows;}};

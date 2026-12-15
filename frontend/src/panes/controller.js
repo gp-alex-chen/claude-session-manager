@@ -187,8 +187,12 @@ export function createPaneController(deps) {
   function sessionOptionList() {
     const options = [];
     const assigned = new Set(state.panes.map((pane) => pane.token).filter(Boolean));
-    // Keep navigation order, then include new terminals not yet in history.
-    for (const token of new Set([...sessionOptions.keys(), ...state.terminals.keys()])) {
+    // Claude has no navigation row until its first saved turn. Keep new terminals
+    // newest first, then let the shared navigation order take over on pairing.
+    const pendingClaude = state.pendingNew
+      .filter(item => (item.provider || 'claude') === 'claude' && !sessionOptions.has(item.token))
+      .map(item => item.token).reverse();
+    for (const token of new Set([...pendingClaude, ...sessionOptions.keys(), ...state.terminals.keys()])) {
       const session = state.terminals.get(token);
       if (!session || (session.exited && !assigned.has(token))) continue;
       const item = sessionOptions.get(token);

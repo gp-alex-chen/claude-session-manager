@@ -38,6 +38,11 @@ export class FakeNode {
     this.children.push(child);
     return child;
   }
+  replaceChildren(...children) {
+    for (const child of this.children) child.parentNode = null;
+    this.children = [];
+    this.append(...children);
+  }
   addEventListener(name, callback) {
     this.listeners.set(name, callback);
     this.listenerCounts.set(name, (this.listenerCounts.get(name) || 0) + 1);

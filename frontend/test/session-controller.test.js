@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createAppState } from '../src/state/app-state.js';
+import { createPaneController } from '../src/panes/controller.js';
 import { createSessionController } from '../src/sessions/controller.js';
 import { FakeNode, session, clickProvider } from './fixtures/session-ui.js';
 
@@ -436,6 +437,59 @@ function makeFilterFixture(options = {}) {
 function visibleIDs(fixture) {
   return fixture.listRoot.children.flatMap((group) => (group.children[1]?.children || []).map((row) => row.dataset.id));
 }
+
+function pickerFixture(rows) {
+  const paneController = {};
+  let counter = 0;
+  const f = makeFilterFixture({
+    paneController,
+    StartNew: async () => 'pending-' + ++counter,
+    read: async ids => ({ sessions: rows.filter(row => ids.includes(row.provider)), succeededProviders: ids, warnings: [] }),
+  });
+  Object.assign(paneController, createPaneController({
+    state: f.state, terminalController: f.terminalController, documentRef: f.documentRef,
+    terminalRoot: new FakeNode(), statusBar: new FakeNode(), requestFrame: () => 1,
+  }));
+  paneController.initialize();
+  const selector = paneController.view.paneSelector('pane-0');
+  return { ...f, selector, choices: () => selector.children.flatMap(group => group.children.map(option => option.value)) };
+}
+
+test('opening newer history synchronizes picker order immediately even during a sidebar search', async () => {
+  const recent = { ...filterCodex, updatedAtMs: 2000 };
+  const older = { ...filterClaude, updatedAtMs: 1000 };
+  const f = pickerFixture([recent, older]);
+  await f.controller.initialize();
+  const reads = f.queries.length;
+  await f.controller.openFromList(older);
+  assert.deepEqual(f.choices(), [older.id]);
+  f.searchInput.value = 'Codex';
+  f.searchInput.dispatchEvent({type:'input'});
+  await f.controller.openFromList(recent);
+  assert.deepEqual(visibleIDs(f), [recent.id]);
+  assert.deepEqual(f.choices(), [recent.id, older.id]);
+  assert.equal(f.selector.value, recent.id);
+  f.searchInput.value = '';
+  f.searchInput.dispatchEvent({type:'input'});
+  assert.deepEqual(f.choices(), visibleIDs(f));
+  assert.equal(f.queries.length, reads);
+});
+
+test('unpaired Claude terminals are newest first in the picker until adoption supplies navigation order', async () => {
+  const rows = [{ ...filterClaude, updatedAtMs: 2000 }];
+  const f = pickerFixture(rows);
+  await f.controller.initialize();
+  await f.controller.openFromList(rows[0]);
+  await f.controller.startNew('work', 'claude');
+  await f.controller.startNew('work', 'claude');
+  assert.deepEqual(f.choices(), ['pending-2', 'pending-1', filterClaude.id]);
+  assert.deepEqual(visibleIDs(f), [filterClaude.id]);
+  rows.push({ ...filterClaude, id: 'paired', name: 'Paired', updatedAtMs: 1000 });
+  await f.controller.loadSessions();
+  assert.deepEqual(f.choices(), ['pending-2', filterClaude.id, 'pending-1']);
+  assert.equal(f.selector.value, 'pending-2');
+  assert.equal(f.state.newToReal.get('pending-1'), 'paired');
+});
 
 test('unimported history never adds project groups, archive counts, or project prefetches', async () => {
   const rows = [session('a', 'C:/projects/a'), session('b', 'C:/projects/b')];
