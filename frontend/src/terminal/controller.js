@@ -1,5 +1,9 @@
 import { b64ToBytes, bytesToB64 } from '../utils.js';
-import { normalizeTerminalFontSize } from './options.js';
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  TERMINAL_FONT_SIZE_STEP,
+  normalizeTerminalFontSize,
+} from './options.js';
 import { peekReferenceDrag, takeReferenceDrag, referenceText } from '../sessions/reference-drag.js';
 import { createPathLinkProvider, createTerminalLinkHandler } from './path-links.js';
 import { createPathMenu } from './path-menu.js';
@@ -21,6 +25,8 @@ export function createTerminalController(deps) {
     onBeforeClose,
     onExit,
     onDispose,
+    onShortcut,
+    workspaceRoot = null,
   } = deps;
 
   const requestFrame = deps.requestFrame || ((callback) => {
@@ -33,8 +39,9 @@ export function createTerminalController(deps) {
   const fontFitTargets = new Set();
   const legacyVisibility = deps.layoutManaged !== true;
   const pathMenu = documentRef?.body && typeof backend.OpenTerminalPath === 'function'
-    ? createPathMenu(documentRef, backend.OpenTerminalPath, setStatus)
+    ? createPathMenu(documentRef, backend.OpenTerminalPath, setStatus, (text) => clipboardWriter(text), workspaceRoot)
     : null;
+  let warnedInvalidDrag = null;
 
   const clipboardReader = deps.readClipboard || (() => {
     if (!navigatorRef?.clipboard?.readText) return Promise.reject(new Error('剪贴板不可用'));
@@ -81,6 +88,213 @@ export function createTerminalController(deps) {
     }
   }
 
+  async function copySelectionFromTerm(session) {
+    const selection = session.term?.getSelection?.() || '';
+    if (!selection) return false;
+    try {
+      await clipboardWriter(selection);
+      setStatus?.('已复制选中内容', 'ok');
+      return true;
+    } catch (error) {
+      setStatus?.('复制失败: ' + error, 'warn');
+      return false;
+    }
+  }
+
+  function stepFontSize(delta) {
+    return applyFontSize(delta === 0 ? DEFAULT_TERMINAL_FONT_SIZE : getFontSize() + delta);
+  }
+
+  function attachScrollOverlay(session) {
+    const term = session.term;
+    if (!term?.buffer?.active || typeof documentRef?.createElement !== 'function') return;
+    const track = documentRef.createElement('div');
+    track.className = 'term-scrollbar';
+    track.setAttribute?.('aria-hidden', 'true');
+    const thumb = documentRef.createElement('div');
+    thumb.className = 'term-scrollbar-thumb';
+    track.appendChild(thumb);
+    const backButton = documentRef.createElement('button');
+    backButton.type = 'button';
+    backButton.className = 'term-scroll-bottom';
+    backButton.textContent = '↓ 回到底部';
+    backButton.title = '滚回最新输出';
+    backButton.hidden = true;
+    session.host.appendChild(track);
+    session.host.appendChild(backButton);
+
+    let hideTimer = null;
+    let dragging = false;
+    let dragStartY = 0;
+    let dragStartLine = 0;
+    let hasNewOutput = false;
+    let pendingOutput = false;
+    const hasAsyncWriteHooks = typeof term.onWriteParsed === 'function';
+    const subscriptions = [];
+
+    const readMetrics = () => {
+      const active = term.buffer?.active;
+      const alternate = active?.type === 'alternate';
+      const baseY = alternate ? 0 : Number(active?.baseY || 0);
+      const viewportY = alternate ? 0 : Number(active?.viewportY || 0);
+      const rows = Math.max(1, Number(term.rows || 24));
+      return { alternate, baseY, viewportY, rows, atBottom: alternate || baseY <= 0 || viewportY >= baseY };
+    };
+
+    const thumbMetrics = (trackHeight, ratio) => {
+      const measured = thumb.getBoundingClientRect?.().height;
+      const thumbHeight = Number.isFinite(measured) && measured > 0
+        ? Math.min(trackHeight, measured)
+        : Math.min(trackHeight, Math.max(24, trackHeight * ratio));
+      return { thumbHeight, travel: Math.max(0, trackHeight - thumbHeight) };
+    };
+
+    const flashTrack = () => {
+      const { baseY } = readMetrics();
+      if (baseY <= 0) {
+        track.classList?.toggle('is-visible', false);
+        return;
+      }
+      track.classList?.toggle('is-visible', true);
+      if (hideTimer !== null) clearTimeout(hideTimer);
+      if (!dragging) {
+        hideTimer = setTimeout(() => {
+          hideTimer = null;
+          if (!dragging) track.classList?.toggle('is-visible', false);
+        }, 1200);
+      }
+    };
+
+    const sync = ({ reveal = false } = {}) => {
+      const { baseY, viewportY, rows, atBottom } = readMetrics();
+      if (atBottom) hasNewOutput = false;
+      backButton.hidden = atBottom;
+      backButton.classList?.toggle('has-new', !atBottom && hasNewOutput);
+      backButton.textContent = !atBottom && hasNewOutput ? '↓ 有新输出' : '↓ 回到底部';
+      if (baseY <= 0) {
+        track.hidden = true;
+        track.classList?.toggle('is-visible', false);
+        return;
+      }
+      track.hidden = false;
+      const total = baseY + rows;
+      const ratio = Math.max(0.08, Math.min(1, rows / total));
+      if (thumb.style) {
+        const trackHeight = Number(track.getBoundingClientRect?.().height || 0);
+        if (trackHeight > 0) {
+          const thumbHeight = Math.min(trackHeight, Math.max(24, trackHeight * ratio));
+          const travel = Math.max(0, trackHeight - thumbHeight);
+          thumb.style.height = thumbHeight.toFixed(1) + 'px';
+          thumb.style.top = (travel * (viewportY / baseY)).toFixed(1) + 'px';
+        } else {
+          const topRatio = (viewportY / baseY) * (1 - ratio);
+          thumb.style.height = (ratio * 100).toFixed(2) + '%';
+          thumb.style.top = (topRatio * 100).toFixed(2) + '%';
+        }
+      }
+      if (reveal) flashTrack();
+    };
+
+    const markOutput = () => {
+      if (hasAsyncWriteHooks) {
+        pendingOutput = true;
+        return;
+      }
+      const { atBottom } = readMetrics();
+      if (!atBottom) hasNewOutput = true;
+      sync();
+    };
+
+    backButton.addEventListener?.('click', (event) => {
+      event?.stopPropagation?.();
+      hasNewOutput = false;
+      pendingOutput = false;
+      term.scrollToBottom?.();
+      sync();
+      term.focus?.();
+    });
+
+    const onPointerMove = (event) => {
+      if (!dragging) return;
+      const rect = track.getBoundingClientRect?.();
+      const { baseY, rows } = readMetrics();
+      if (!rect || rect.height <= 0 || baseY <= 0) return;
+      const ratio = Math.max(0.08, Math.min(1, rows / (baseY + rows)));
+      const { travel } = thumbMetrics(rect.height, ratio);
+      if (travel <= 0) return;
+      const deltaRatio = (event.clientY - dragStartY) / travel;
+      const targetLine = Math.round(Math.max(0, Math.min(baseY, dragStartLine + deltaRatio * baseY)));
+      term.scrollToLine?.(targetLine);
+      sync({ reveal: true });
+    };
+    const onPointerUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      track.classList?.toggle('is-dragging', false);
+      documentRef.removeEventListener?.('pointermove', onPointerMove);
+      documentRef.removeEventListener?.('pointerup', onPointerUp);
+      documentRef.removeEventListener?.('pointercancel', onPointerUp);
+      flashTrack();
+    };
+    track.addEventListener?.('pointerdown', (event) => {
+      const rect = track.getBoundingClientRect?.();
+      const { baseY, viewportY, rows } = readMetrics();
+      if (!rect || rect.height <= 0 || baseY <= 0) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      const ratio = Math.max(0.08, Math.min(1, rows / (baseY + rows)));
+      const { thumbHeight, travel } = thumbMetrics(rect.height, ratio);
+      if (event.target === thumb) {
+        dragging = true;
+        dragStartY = event.clientY;
+        dragStartLine = viewportY;
+      } else {
+        const clickRatio = travel > 0
+          ? Math.max(0, Math.min(1, (event.clientY - rect.top - thumbHeight / 2) / travel))
+          : 0;
+        const targetLine = Math.round(clickRatio * baseY);
+        term.scrollToLine?.(targetLine);
+        dragging = true;
+        dragStartY = event.clientY;
+        dragStartLine = targetLine;
+      }
+      track.classList?.toggle('is-dragging', true);
+      documentRef.addEventListener?.('pointermove', onPointerMove);
+      documentRef.addEventListener?.('pointerup', onPointerUp);
+      documentRef.addEventListener?.('pointercancel', onPointerUp);
+      sync({ reveal: true });
+    });
+
+    const subscribe = (disposable) => {
+      if (disposable && typeof disposable.dispose === 'function') subscriptions.push(disposable);
+    };
+    subscribe(term.onScroll?.(() => sync({ reveal: true })));
+    subscribe(term.buffer?.onBufferChange?.(() => {
+      pendingOutput = false;
+      hasNewOutput = false;
+      sync();
+    }));
+    subscribe(term.onWriteParsed?.(() => {
+      const { atBottom } = readMetrics();
+      if (pendingOutput && !atBottom) hasNewOutput = true;
+      pendingOutput = false;
+      sync();
+    }));
+    session.scrollOverlay = {
+      sync,
+      markOutput,
+      dispose() {
+        if (hideTimer !== null) clearTimeout(hideTimer);
+        hideTimer = null;
+        if (dragging) onPointerUp();
+        while (subscriptions.length) {
+          try { subscriptions.pop()?.dispose?.(); } catch { /* ignore */ }
+        }
+      },
+    };
+    sync();
+  }
+
   async function handleContextMenu(session, event) {
     event.preventDefault();
     event.stopPropagation();
@@ -112,22 +326,41 @@ export function createTerminalController(deps) {
     };
     session.host.classList.add('term-host');
     session.host.addEventListener('dragover', (event) => {
-      if (!peekReferenceDrag() || session.provider !== 'codex' || session.exited || !session.visible) return;
+      const drag = peekReferenceDrag();
+      if (!drag) return;
+      const valid = session.provider === 'codex' && !session.exited && session.visible;
+      if (!valid) {
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+        session.host.classList.toggle('is-reference-drop-target', false);
+        if (warnedInvalidDrag !== drag) {
+          warnedInvalidDrag = drag;
+          setStatus?.('目前请将引用拖入已打开的 Codex 终端', 'warn');
+        }
+        return;
+      }
       event.preventDefault?.();
       event.stopPropagation?.();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
       session.host.classList.toggle('is-reference-drop-target', true);
     });
-    session.host.addEventListener('dragleave', () => session.host.classList.toggle('is-reference-drop-target', false));
+    session.host.addEventListener('dragleave', (event) => {
+      if (!session.host.contains?.(event?.relatedTarget)) {
+        session.host.classList.toggle('is-reference-drop-target', false);
+      }
+    });
     session.host.addEventListener('drop', async (event) => {
-      if (!peekReferenceDrag()) return;
+      const drag = peekReferenceDrag();
+      if (!drag) return;
       event.preventDefault?.();
       event.stopPropagation?.();
       session.host.classList.toggle('is-reference-drop-target', false);
       const reference = takeReferenceDrag(event);
       if (!reference) return;
       if (session.provider !== 'codex' || session.exited || !session.visible || !session.term) {
-        setStatus?.('目前请将引用拖入已打开的 Codex 终端', 'warn');
+        if (warnedInvalidDrag !== drag) {
+          warnedInvalidDrag = drag;
+          setStatus?.('目前请将引用拖入已打开的 Codex 终端', 'warn');
+        }
         return;
       }
       const identity = state.newToReal.get(token) || token;
@@ -188,7 +421,26 @@ export function createTerminalController(deps) {
     term.onData((data) => writeTerm(session, data));
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true;
+      if (onShortcut?.(event) === true) return false;
       const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && key === 'c') {
+        event.preventDefault();
+        event.stopPropagation?.();
+        void copySelectionFromTerm(session);
+        return false;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === 'Insert') {
+        event.preventDefault();
+        event.stopPropagation?.();
+        void copySelectionFromTerm(session);
+        return false;
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0')) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        stepFontSize(event.key === '0' ? 0 : event.key === '-' ? -TERMINAL_FONT_SIZE_STEP : TERMINAL_FONT_SIZE_STEP);
+        return false;
+      }
       if ((event.ctrlKey || event.metaKey) && key === 'v') {
         event.preventDefault();
         pasteIntoTerm(session);
@@ -208,7 +460,9 @@ export function createTerminalController(deps) {
     });
     term.onResize(() => {
       if (session.visible && !session.resizeSuppressed) syncResize(session);
+      session.scrollOverlay?.sync();
     });
+    attachScrollOverlay(session);
     return term;
   }
 
@@ -275,6 +529,7 @@ export function createTerminalController(deps) {
     const session = state.terminals.get(token);
     if (!session) return;
     pathMenu?.close(session);
+    session.scrollOverlay?.dispose?.();
     state.terminals.delete(token);
     onDispose?.(token);
     if (session.term) {
@@ -355,6 +610,7 @@ export function createTerminalController(deps) {
     if (!session) session = openTab(token, state.sessionNames.get(token) || '正在连接…');
     if (!session.term) makeTerminal(session);
     session.term.write(b64ToBytes(b64));
+    session.scrollOverlay?.markOutput();
   }
 
   function handleExit(token) {

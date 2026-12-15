@@ -342,14 +342,15 @@ test('session rows combine provider and status on the left without a duplicate r
   const rows = listRoot.children[0].children[1].children;
   for (const [index, provider] of ['Claude', 'Codex'].entries()) {
     const nameRow = rows[index].children[0];
-    assert.equal(nameRow.children.length, 3); // status, name, close
+    assert.equal(nameRow.children.length, 4); // status, name, more, close
     const source = nameRow.children[0];
     assert.equal(source.attributes.get('role'), 'img');
     assert.match(source.attributes.get('aria-label'), new RegExp(provider + ' · 未打开'));
     assert.match(source.innerHTML, /<svg aria-hidden="true" focusable="false"/);
     assert.match(source.innerHTML, /fill="currentColor"/);
     assert.equal(nameRow.children[1].textContent, provider.toLowerCase());
-    assert.equal(nameRow.children[2].textContent, '×');
+    assert.equal(nameRow.children[2].textContent, '⋯');
+    assert.equal(nameRow.children[3].textContent, '×');
   }
   assert.equal(rows[0].children[0].children[0].title, 'Claude · 未打开');
   assert.match(rows[1].children[0].children[0].title, /Codex.*临时终端，重启不自动恢复/);
@@ -396,4 +397,104 @@ test('hidden sessions show product icons without changing names or restore targe
     row.children[3].click();
   }
   assert.deepEqual(restored, list);
+});
+
+test('unopened session rows hide the close button while opened rows expose it', () => {
+  const listRoot = new FakeNode();
+  const state = createAppState();
+  state.terminals.set('open-1', { exited: false });
+  const agentController = { classifyAgent: (id) => id === 'open-1' ? 'open' : 'idle' };
+  renderSessionList({
+    listRoot,
+    list: [session('open-1'), session('closed-1')],
+    state, agentController, el: iconTestElement,
+    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
+  });
+  const [openRow, closedRow] = listRoot.children[0].children[1].children;
+  const openClose = openRow.children[0].children[3];
+  const closedClose = closedRow.children[0].children[3];
+  assert.equal(openClose.hidden, false);
+  assert.equal(openClose.tabIndex, 0);
+  assert.equal(closedClose.hidden, true);
+  assert.equal(closedClose.tabIndex, -1);
+
+  state.terminals.get('open-1').exited = true;
+  openRow.querySelector = (selector) => selector === '.s-close' ? openClose : null;
+  closedRow.querySelector = (selector) => selector === '.s-close' ? closedClose : null;
+  listRoot.querySelectorAll = (selector) => selector === '.session-item' ? [openRow, closedRow] : [];
+  updateNavigationPresentation({ listRoot, state, agentController, projectStats: new Map() });
+  assert.equal(openClose.hidden, true);
+  assert.equal(openClose.tabIndex, -1);
+});
+
+test('temporary Claude and Codex review sessions still open their context menu', () => {
+  const listRoot = new FakeNode();
+  const opened = [];
+  renderSessionList({
+    listRoot,
+    list: [
+      { ...session('new-codex-review'), provider: 'codex', temporary: true, reviewParentId: 'parent-1', reviewId: 'rev-1' },
+      { ...session('new-codex-plain'), provider: 'codex', temporary: true },
+    ],
+    state: createAppState(),
+    agentController: { classifyAgent: () => 'open' },
+    el: iconTestElement,
+    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {},
+    onContextMenu: (x, y, target) => opened.push({ x, y, target }),
+  });
+  const [reviewRow, plainRow] = listRoot.children[0].children[1].children;
+  reviewRow.listeners.get('contextmenu')({ clientX: 10, clientY: 20, preventDefault() {} });
+  plainRow.listeners.get('contextmenu')({ clientX: 10, clientY: 20, preventDefault() {} });
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].target.reviewId, 'rev-1');
+  assert.equal(opened[0].target.temporary, true);
+});
+
+test('more action button and Shift+F10 open session context menu while review-context rows stay non-interactive', () => {
+  const listRoot = new FakeNode();
+  const opened = [];
+  renderSessionList({
+    listRoot,
+    list: [
+      session('normal-1'),
+      { ...session('ctx-1'), reviewContext: true },
+    ],
+    state: createAppState(),
+    agentController: { classifyAgent: () => 'idle' },
+    el: iconTestElement,
+    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {},
+    onContextMenu: (x, y, target) => opened.push({ x, y, target }),
+  });
+  const [normalRow, ctxRow] = listRoot.children[0].children[1].children;
+  const moreBtn = normalRow.children[0].children[2];
+  assert.equal(moreBtn.hidden, false);
+  moreBtn.click();
+  normalRow.listeners.get('keydown')({ target: normalRow, key: 'F10', shiftKey: true, preventDefault() {} });
+  assert.equal(opened.length, 2);
+  assert.equal(opened[0].target.id, 'normal-1');
+  assert.equal(opened[1].target.id, 'normal-1');
+
+  assert.equal(ctxRow.tabIndex, -1);
+  assert.equal(ctxRow.attributes.get('role'), undefined);
+  assert.equal(ctxRow.children[0].children[2].hidden, true);
+});
+
+test('Codex review-context rows are not draggable and omit reference-drag tooltips while normal Codex rows stay draggable', () => {
+  const listRoot = new FakeNode();
+  renderSessionList({
+    listRoot,
+    list: [
+      { ...session('codex-normal'), provider: 'codex' },
+      { ...session('codex-ctx'), provider: 'codex', reviewContext: true },
+    ],
+    state: createAppState(),
+    agentController: { classifyAgent: () => 'idle' },
+    el: iconTestElement,
+    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
+  });
+  const [normalRow, ctxRow] = listRoot.children[0].children[1].children;
+  assert.equal(normalRow.draggable, true);
+  assert.match(normalRow.title, /拖到另一个 Codex 终端/);
+  assert.equal(ctxRow.draggable, false);
+  assert.doesNotMatch(ctxRow.title, /拖到另一个 Codex 终端/);
 });

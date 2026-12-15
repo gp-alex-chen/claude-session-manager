@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {attachModalBehavior, createButton, createField} from '../src/ui/modal.js';
+import {attachModalBehavior, createButton, createField, registerModalDismissal} from '../src/ui/modal.js';
 import {createReviewController} from '../src/reviews/controller.js';
 import {createFileInstructionController} from '../src/sessions/file-instructions.js';
 import {createAppState} from '../src/state/app-state.js';
@@ -13,6 +13,7 @@ function fixture() {
       tag, className, textContent, children: [], hidden: false, disabled: false, value: '', dataset: {},
       append(...nodes) {this.children.push(...nodes);},
       appendChild(node) {this.children.push(node);return node;},
+      contains(target) {return target === this || this.children.some(child => child.contains?.(target));},
       set innerHTML(value) {this.children = [];},
       get options() {return this.children;},
       setAttribute() {},
@@ -198,4 +199,103 @@ test('review and file controllers retain the draft, inert state and focus across
   assert.equal(q('#review-overlay').hidden, true);assert.equal(f.workspaceRoot.inert, false);
   assert.equal(f.documentRef.activeElement, f.trigger);
   controller.stop();child.stop();
+});
+
+test('document-level keyboard listening handles Escape and Tab even when focus drops to body or hidden details exist', () => {
+  const f = fixture();
+  const docTarget = f.el('document');
+  f.documentRef.addEventListener = docTarget.addEventListener.bind(docTarget);
+  f.documentRef.removeEventListener = docTarget.removeEventListener.bind(docTarget);
+  const v = f.view();
+  const hiddenDetails = f.el('details');
+  hiddenDetails.open = false;
+  const hiddenBtn = f.el('button');
+  hiddenBtn.closest = (sel) => sel.includes('details:not([open])') ? hiddenDetails : null;
+  hiddenDetails.append(hiddenBtn);
+  v.dialog.append(hiddenDetails);
+
+  v.modal.open(v.first);
+  // Clicking static dialog text drops focus onto body.
+  f.documentRef.activeElement = f.documentRef.body;
+  const tabEvent = docTarget.dispatch('keydown', {key: 'Tab'});
+  assert.equal(tabEvent.prevented, true);
+  assert.equal(f.documentRef.activeElement, v.first);
+  // Hidden button inside closed <details> must not be the last focusable node.
+  v.last.focus();
+  const wrapEvent = docTarget.dispatch('keydown', {key: 'Tab'});
+  assert.equal(wrapEvent.prevented, true);
+  assert.equal(f.documentRef.activeElement, v.first);
+  // Escape from body still dismisses the open modal.
+  f.documentRef.activeElement = f.documentRef.body;
+  const escEvent = docTarget.dispatch('keydown', {key: 'Escape'});
+  assert.equal(escEvent.prevented, true);
+  assert.equal(v.modal.isOpen(), false);
+  v.modal.destroy();
+  assert.equal(docTarget.listenerCount('keydown'), 0);
+});
+
+test('interior details summary retains native Tab traversal while outside focus is pulled into dialog', () => {
+  const f = fixture();
+  const docTarget = f.el('document');
+  f.documentRef.addEventListener = docTarget.addEventListener.bind(docTarget);
+  f.documentRef.removeEventListener = docTarget.removeEventListener.bind(docTarget);
+  const v = f.view({focusableSelector: 'button, input, textarea, select, summary'});
+  const details = f.el('details');
+  const summary = f.el('summary', '', '高级选项');
+  details.append(summary);
+  v.dialog.children.splice(1, 0, details);
+
+  v.modal.open(v.first);
+  summary.focus();
+  assert.equal(docTarget.dispatch('keydown', {key: 'Tab'}).prevented, false, 'Tab on summary inside dialog must keep native traversal');
+  assert.equal(f.documentRef.activeElement, summary);
+  assert.equal(docTarget.dispatch('keydown', {key: 'Tab', shiftKey: true}).prevented, false);
+  assert.equal(f.documentRef.activeElement, summary);
+
+  // Focus outside dialog is still captured back into dialog bounds.
+  f.documentRef.activeElement = f.documentRef.body;
+  assert.equal(docTarget.dispatch('keydown', {key: 'Tab'}).prevented, true);
+  assert.equal(f.documentRef.activeElement, v.first);
+  f.documentRef.activeElement = f.documentRef.body;
+  assert.equal(docTarget.dispatch('keydown', {key: 'Tab', shiftKey: true}).prevented, true);
+  assert.equal(f.documentRef.activeElement, v.last);
+  v.modal.destroy();
+});
+
+test('opening any modal invokes registered transient-menu dismissers and reverse-order stacked modals close one per Escape', () => {
+  const f = fixture();
+  const docTarget = f.el('document');
+  f.documentRef.addEventListener = docTarget.addEventListener.bind(docTarget);
+  f.documentRef.removeEventListener = docTarget.removeEventListener.bind(docTarget);
+  let dismissed = 0;
+  const unregister = registerModalDismissal(f.workspaceRoot, () => { dismissed += 1; });
+
+  // Register modalA first, modalB second, then open B first and A second (reverse registration order).
+  const modalA = f.view();
+  const modalB = f.view();
+  modalB.modal.open(modalB.first);
+  assert.equal(dismissed, 1);
+  modalA.modal.open(modalA.first);
+  assert.equal(dismissed, 2);
+  assert.equal(modalB.modal.isOpen(), true);
+  assert.equal(modalA.modal.isOpen(), true);
+
+  // One Escape event must close ONLY the topmost modalA, keeping modalB open and workspace inert.
+  const firstEsc = docTarget.dispatch('keydown', {key: 'Escape'});
+  assert.equal(firstEsc.prevented, true);
+  assert.equal(modalA.modal.isOpen(), false);
+  assert.equal(modalB.modal.isOpen(), true);
+  assert.equal(f.workspaceRoot.inert, true);
+
+  // Second Escape closes modalB and releases workspace inert lock.
+  const secondEsc = docTarget.dispatch('keydown', {key: 'Escape'});
+  assert.equal(secondEsc.prevented, true);
+  assert.equal(modalB.modal.isOpen(), false);
+  assert.equal(f.workspaceRoot.inert, false);
+
+  unregister();
+  modalA.modal.open(modalA.first);
+  assert.equal(dismissed, 2, 'unregistered dismisser must not fire again');
+  modalA.modal.destroy();
+  modalB.modal.destroy();
 });

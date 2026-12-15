@@ -497,7 +497,8 @@ test('bootstrap quota follows actual terminal activation and clears on an empty 
   assert.equal(f.elements.get('account-quota').children[0].children[0].textContent, 'Claude · 订阅额度');
   f.app.state.activeToken = null;
   f.calls.factories.terminal.onActivate(null);
-  assert.equal(f.elements.get('account-quota').hidden, true);
+  assert.equal(f.elements.get('account-quota').hidden, false);
+  assert.equal(f.elements.get('account-quota').children[0].children[0].textContent, '订阅额度 · 跟随会话');
   f.app.stop();
 });
 
@@ -633,7 +634,8 @@ test('quota popup selection is wired through application persistence and a fresh
     const select = root.children[1].children.find(node => node.className === 'quota-source-field').children[1];
     assert.equal(select.value, 'codex');
     select.value = 'auto'; select.listeners.get('change')();
-    assert.equal(root.hidden, true);
+    assert.equal(root.hidden, false);
+    assert.equal(root.children[0].children[0].textContent, '订阅额度 · 跟随会话');
   } finally { restarted.app.stop(); }
   await restarted.app.flushPreferences();
   assert.equal(saved['quota-source'], 'auto');
@@ -811,5 +813,117 @@ test('a retired startup rejection does not report errors in the restarted worksp
   rejectOld(Error('retired initialization failed'));
   await old;
   assert.deepEqual(errors, []);
+  f.app.stop();
+});
+
+test('workspace global shortcuts toggle sidebar, focus search, switch panes, open settings, and zoom terminal font', async () => {
+  const docListeners = new Map();
+  const f = makeFixture();
+  f.documentRef.addEventListener = (name, fn) => {
+    if (!docListeners.has(name)) docListeners.set(name, new Set());
+    docListeners.get(name).add(fn);
+  };
+  f.documentRef.removeEventListener = (name, fn) => {
+    docListeners.get(name)?.delete(fn);
+    if (docListeners.get(name)?.size === 0) docListeners.delete(name);
+  };
+  let searchFocused = 0, settingsToggled = 0, sidebarToggled = 0, sidebarExpanded = 0;
+  const focusedPanes = [];
+  const appliedFontSizes = [];
+  f.elements.get('session-search').focus = () => { searchFocused += 1; };
+  f.app.controllers.workspace.toggleSidebar = () => { sidebarToggled += 1; };
+  f.app.controllers.workspace.setSidebarCollapsed = (val) => { if (!val) sidebarExpanded += 1; };
+  f.app.controllers.settings.toggle = () => { settingsToggled += 1; };
+  f.app.controllers.panes.getVisiblePaneIds = () => ['pane-0', 'pane-1'];
+  f.app.controllers.panes.focusPane = (id) => { focusedPanes.push(id); };
+  f.app.controllers.terminal.getFontSize = () => 14;
+  f.app.controllers.terminal.applyFontSize = (size) => { appliedFontSizes.push(size); return size; };
+
+  await f.app.start();
+  const dispatchKey = (key, extras = {}) => {
+    const event = { key, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, preventDefault() { this.prevented = true; }, ...extras };
+    for (const fn of docListeners.get('keydown') || []) fn(event);
+    return event;
+  };
+
+  assert.equal(dispatchKey('B', { ctrlKey: true, shiftKey: true }).prevented, true);
+  assert.equal(sidebarToggled, 1);
+  assert.equal(dispatchKey('K', { ctrlKey: true, shiftKey: true }).prevented, true);
+  assert.equal(sidebarExpanded, 1);
+  assert.equal(searchFocused, 1);
+  assert.equal(dispatchKey(',', { ctrlKey: true }).prevented, true);
+  assert.equal(settingsToggled, 1);
+  assert.equal(dispatchKey('2', { altKey: true }).prevented, true);
+  assert.deepEqual(focusedPanes, ['pane-1']);
+  assert.equal(dispatchKey('=', { ctrlKey: true }).prevented, true);
+  assert.equal(dispatchKey('-', { ctrlKey: true }).prevented, true);
+  assert.equal(dispatchKey('0', { ctrlKey: true }).prevented, true);
+  assert.deepEqual(appliedFontSizes, [15, 13, 14]);
+
+  // Shortcuts must pause while a modal marks the workspace inert.
+  f.elements.get('app').inert = true;
+  dispatchKey('B', { ctrlKey: true, shiftKey: true });
+  assert.equal(sidebarToggled, 1);
+
+  f.app.stop();
+  assert.equal(docListeners.size, 0);
+});
+
+test('bootstrap wires terminal onShortcut, dismisses transient menus when modals open, and blocks toast switching during inert modals', async () => {
+  const docListeners = new Map();
+  const f = makeFixture();
+  f.documentRef.addEventListener = (name, fn) => {
+    if (!docListeners.has(name)) docListeners.set(name, new Set());
+    docListeners.get(name).add(fn);
+  };
+  f.documentRef.removeEventListener = (name, fn) => {
+    docListeners.get(name)?.delete(fn);
+    if (docListeners.get(name)?.size === 0) docListeners.delete(name);
+  };
+  const dismissed = [];
+  const focusedPanes = [];
+  const shownSessions = [];
+  f.app.controllers.session.dismissTransientMenus = () => dismissed.push('session');
+  f.app.controllers.terminal.closePathMenu = () => dismissed.push('path');
+  f.app.controllers.panes.view = { closeLayoutMenu: () => dismissed.push('layout') };
+  f.app.controllers.panes.getVisiblePaneIds = () => ['pane-0', 'pane-1'];
+  f.app.controllers.panes.focusPane = (id) => focusedPanes.push(id);
+  f.app.controllers.panes.showSession = (token) => shownSessions.push(token);
+  f.app.controllers.settings.toggle = () => dismissed.push('settings-toggle');
+  f.app.controllers.settings.isOpen = () => false;
+
+  await f.app.start();
+
+  // F02: terminal controller receives onShortcut and intercepts Alt+2 before xterm.
+  assert.equal(typeof f.calls.factories.terminal.onShortcut, 'function');
+  const alt2 = { key: '2', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  assert.equal(f.calls.factories.terminal.onShortcut(alt2), true);
+  assert.equal(alt2.prevented, true);
+  assert.deepEqual(focusedPanes, ['pane-1']);
+
+  // Alt+3 when only 2 panes are visible is ignored (does not switch pane).
+  const alt3 = { key: '3', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() { this.prevented = true; } };
+  assert.equal(f.calls.factories.terminal.onShortcut(alt3), false);
+  assert.deepEqual(focusedPanes, ['pane-1']);
+
+  // F01: Ctrl+, dismisses transient menus before toggling settings.
+  const ctrlComma = { key: ',', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, preventDefault() { this.prevented = true; } };
+  assert.equal(f.calls.factories.terminal.onShortcut(ctrlComma), true);
+  assert.ok(dismissed.includes('session'));
+  assert.ok(dismissed.includes('path'));
+  assert.ok(dismissed.includes('layout'));
+  assert.equal(dismissed.at(-1), 'settings-toggle');
+
+  // F03: clicking a toast while a modal marks workspace inert must NOT switch active terminal.
+  f.app.state.terminals.set('sess-1', { exited: false });
+  f.elements.get('app').inert = true;
+  f.calls.factories.agent.onToastSelect('sess-1');
+  assert.deepEqual(shownSessions, []);
+
+  // Once the modal closes, toast selection jumps to the session normally.
+  f.elements.get('app').inert = false;
+  f.calls.factories.agent.onToastSelect('sess-1');
+  assert.deepEqual(shownSessions, ['sess-1']);
+
   f.app.stop();
 });

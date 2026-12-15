@@ -123,11 +123,11 @@ export function createPaneController(deps) {
     terminalRoot,
     statusBar,
     el,
-    onLayout: (mode) => setLayout(mode),
+    onLayout: (mode) => setLayout(mode, { focusOptions: { focus: true, resize: false } }),
     onPaneFocus: (paneId, options) => focusPane(paneId, options),
     onSessionChange: (paneId, token) => {
       if (!token) {
-        clearPane(paneId);
+        clearPane(paneId, { collapse: false });
         return;
       }
       showSession(token, { paneId, focus: true, swap: true });
@@ -396,6 +396,7 @@ export function createPaneController(deps) {
       terminalController.focusSession?.(pane.token, focusOptions);
     } else {
       onFocus?.(null);
+      if (options.focus !== false) view.paneRoot(selectedId)?.focus?.({ preventScroll: true });
       setStatus?.('空窗格 — 从左侧选择会话', '');
     }
     return pane.token || null;
@@ -460,11 +461,12 @@ export function createPaneController(deps) {
     if (token) terminalController.unmountSession?.(token, view.hostPool);
 
     const nextMode = layoutAfterPaneClear(state.layoutMode, paneId);
-    if (token && options.collapse !== false && nextMode !== state.layoutMode) {
+    const canCollapse = Boolean(token || state.layoutMode !== 'single');
+    if (canCollapse && options.collapse !== false && nextMode !== state.layoutMode) {
       setLayout(nextMode, {
-        excludeTokens: [token],
+        excludeTokens: token ? [token] : [],
         focusOptions: options.focus === false ? { focus: false, resize: false } : {},
-        focusedToken,
+        focusedToken: token && focusedToken === token ? null : focusedToken,
       });
       return true;
     }
@@ -496,11 +498,23 @@ export function createPaneController(deps) {
         : (options.excludeTokens || []),
     );
     const oldTokens = assignedTokensInFillOrder(state);
-    const candidates = uniqueTokens([
+    const preferredToken = options.focusedToken !== undefined
+      ? options.focusedToken
+      : (paneById(state, state.focusedPaneId)?.token || null);
+    let candidates = uniqueTokens([
       ...oldTokens,
       ...runningUnassignedTokens(excludedTokens),
     ]).filter((token) => !excludedTokens.has(token));
     const ids = visiblePaneIds(normalized);
+    if (
+      preferredToken
+      && !excludedTokens.has(preferredToken)
+      && ids.length < visibleIds().length
+      && candidates.includes(preferredToken)
+      && !candidates.slice(0, ids.length).includes(preferredToken)
+    ) {
+      candidates = [preferredToken, ...candidates.filter((token) => token !== preferredToken)];
+    }
     const fillOrder = paneFillOrder(normalized);
     const nextTokens = fillOrder.map((id, index) => ({ id, token: candidates[index] || null }));
     const nextAssigned = new Set(nextTokens.map(({ token }) => token).filter(Boolean));
@@ -515,8 +529,8 @@ export function createPaneController(deps) {
     });
     state.layoutMode = normalized;
     currentMode = normalized;
-    const focusedPane = options.focusedToken
-      ? state.panes.find((pane) => pane.token === options.focusedToken && ids.includes(pane.id))
+    const focusedPane = preferredToken
+      ? state.panes.find((pane) => pane.token === preferredToken && ids.includes(pane.id))
       : null;
     if (focusedPane) state.focusedPaneId = focusedPane.id;
     else if (!ids.includes(state.focusedPaneId)) state.focusedPaneId = ids[0];

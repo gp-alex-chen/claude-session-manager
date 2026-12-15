@@ -48,6 +48,7 @@ export function createPaneView(deps) {
     const paneNumber = Number(paneId.slice(-1)) + 1;
     const root = el('section', 'terminal-pane-slot');
     root.dataset.paneId = paneId;
+    root.tabIndex = -1;
     root.setAttribute?.('aria-label', '终端窗格 ' + paneNumber);
 
     const header = el('div', 'terminal-pane-header');
@@ -57,9 +58,11 @@ export function createPaneView(deps) {
     const identity = el('div', 'terminal-pane-identity');
     const title = el('span', 'terminal-pane-title');
     const context = el('span', 'terminal-pane-context');
+    const caret = el('span', 'terminal-pane-caret', '▾');
     title.setAttribute?.('aria-hidden', 'true');
     context.setAttribute?.('aria-hidden', 'true');
-    identity.append(title, context, selector);
+    caret.setAttribute?.('aria-hidden', 'true');
+    identity.append(title, context, caret, selector);
     selector.dataset.paneId = paneId;
     selector.setAttribute?.('aria-label', '终端窗格 ' + paneNumber + '会话');
     const stateGroup = el('div', 'terminal-pane-state');
@@ -92,8 +95,9 @@ export function createPaneView(deps) {
     const empty = el('div', 'terminal-pane-empty');
     empty.append(el('strong', '', '终端工作区'), el('span', '', '选择左侧会话，或从项目行的 + 新建。'));
     body.appendChild(empty);
-    root.append(header, usageDetails, body);
+    root.append(header, body);
     terminalRoot.appendChild(root);
+    terminalRoot.appendChild(usageDetails);
     panes.set(paneId, {
       id: paneId,
       root,
@@ -112,6 +116,13 @@ export function createPaneView(deps) {
       note,
     });
 
+    const syncPaneSelection = (event) => {
+      if (event?.target === clear || clear.contains?.(event?.target)
+        || event?.target === usageSummary || usageSummary.contains?.(event?.target)) return;
+      onPaneFocus?.(paneId, { focus: false, resize: false });
+    };
+    root.addEventListener?.('pointerdown', syncPaneSelection);
+    root.addEventListener?.('focusin', syncPaneSelection);
     body.addEventListener?.('click', () => onPaneFocus?.(paneId));
     providerIcon.title = '按住拖到其他窗格：交换会话，空窗格则移入';
     providerIcon.addEventListener?.('dragstart', (event) => onSessionDragStart?.(paneId, event));
@@ -332,9 +343,11 @@ export function createPaneView(deps) {
           ? '查看 ' + selected.label + ' token 用量'
           : '查看窗格 ' + (Number(pane.id.slice(-1)) + 1) + ' token 用量',
       );
-      pane.clear.disabled = !paneStateItem.token;
+      const isSingle = terminalRoot.dataset.layoutMode === 'single';
+      pane.clear.disabled = !paneStateItem.token && isSingle;
       pane.clear.title = pane.clear.disabled ? '当前窗格为空'
-        : clearAction + (selected?.disabled ? '（会话已退出）' : '（会话保持打开）');
+        : !paneStateItem.token ? '收起空窗格'
+          : clearAction + (selected?.disabled ? '（会话已退出）' : '（会话保持打开）');
       pane.clear.setAttribute('aria-label', pane.clear.title);
     }
   }
@@ -413,7 +426,13 @@ export function createPaneView(deps) {
     }));
   }
 
+  function closeLayoutMenu() {
+    setHidden(layoutMenu, true);
+    layoutButton.setAttribute?.('aria-expanded', 'false');
+  }
+
   return {
+    closeLayoutMenu,
     hostPool,
     divider,
     layoutButton,

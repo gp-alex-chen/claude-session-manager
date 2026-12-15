@@ -89,6 +89,7 @@ function fixture(options = {}) {
     showToast: (message) => toasts.push(message),
     clampProgress,
     noticeNode: options.noticeNode,
+    onNoticeClick: options.onNoticeClick,
     storage: options.storage,
     nowFn: options.nowFn,
     setTimeoutFn: options.setTimeoutFn,
@@ -451,16 +452,16 @@ test('progress is clamped and download state renders a percentage', () => {
   });
 });
 
-test('failure unlocks retry and restart reports a toast', async () => {
+test('failure preserves release info for direct retry and restart reports a toast', async () => {
   const fixtureData = fixture({
     check: async () => ({ hasUpdate: true, latest: '2.0.0' }),
   });
   await fixtureData.controller.check();
   fixtureData.controller.handleState('下载失败');
   assert.equal(fixtureData.controller.getSnapshot().busy, false);
-  assert.equal(fixtureData.controller.getSnapshot().mode, 'idle');
+  assert.equal(fixtureData.controller.getSnapshot().mode, 'ready');
   assert.equal(fixtureData.actionButton.disabled, false);
-  assert.equal(fixtureData.warningNode.hidden, true);
+  assert.equal(fixtureData.actionButton.textContent, '重试更新');
   assert.match(fixtureData.statusNode.textContent, /下载失败/);
   fixtureData.controller.handleState('重启中');
   assert.deepEqual(fixtureData.toasts, ['✅ 更新完成，正在重启…']);
@@ -485,18 +486,36 @@ test('restart phase stays applying and disabled until the process exits', async 
   await applying;
 });
 
-test('UpdateToLatest rejection clears ready info and restores retry', async () => {
+test('UpdateToLatest rejection preserves ready info for direct retry and clickable notice opens update view', async () => {
+  let noticeClicks = 0;
+  const noticeNode = new FakeNode();
+  noticeNode.hidden = true;
   const fixtureData = fixture({
+    noticeNode,
+    onNoticeClick: () => { noticeClicks += 1; },
+    setTimeoutFn: () => 1,
+    clearTimeoutFn: () => {},
+    storage: { getItem: () => '2026-12-15', setItem() {} },
+    nowFn: () => new Date(2026, 11, 15, 12, 0, 0),
     check: async () => ({ hasUpdate: true, latest: '2.0.0', current: '1.0.0' }),
     apply: async () => { throw new Error('download failed'); },
   });
-  await fixtureData.controller.check();
-  await fixtureData.actionButton.listeners.get('click')();
-  assert.equal(fixtureData.controller.getSnapshot().mode, 'idle');
-  assert.equal(fixtureData.controller.getSnapshot().busy, false);
-  assert.equal(fixtureData.controller.getSnapshot().info, null);
-  assert.equal(fixtureData.actionButton.disabled, false);
-  assert.match(fixtureData.statusNode.textContent, /download failed/);
+  try {
+    fixtureData.controller.start();
+    await fixtureData.controller.check();
+    await fixtureData.actionButton.listeners.get('click')();
+    assert.equal(fixtureData.controller.getSnapshot().mode, 'ready');
+    assert.equal(fixtureData.controller.getSnapshot().busy, false);
+    assert.equal(fixtureData.controller.getSnapshot().info.latest, '2.0.0');
+    assert.equal(fixtureData.actionButton.disabled, false);
+    assert.equal(fixtureData.actionButton.textContent, '重试更新');
+    assert.match(fixtureData.statusNode.textContent, /download failed/);
+    assert.equal(noticeNode.hidden, false);
+    noticeNode.listeners.get('click')({ stopPropagation() {} });
+    assert.equal(noticeClicks, 1);
+  } finally {
+    fixtureData.controller.stop();
+  }
 });
 
 test('checking and applying suppress duplicate requests', async () => {

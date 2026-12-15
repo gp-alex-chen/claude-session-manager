@@ -259,3 +259,13 @@ test('success timeout cannot clear a later warning and stop releases timers and 
   f.controller.start();f.nodes['btn-sidebar-toggle'].emit('click');
   assert.equal(f.nodes.sidebar.hidden,true);
 });
+
+test('clicking a persistent warning status clears it immediately', () => {
+  const f = fixture();
+  f.controller.setStatus('归档失败', 'warn');
+  assert.equal(f.nodes['status-message'].textContent, '归档失败');
+  assert.match(f.nodes['status-message'].title, /点击关闭/);
+  f.nodes['status-message'].emit('click');
+  assert.equal(f.nodes['status-message'].textContent, '');
+  assert.equal(f.nodes['status-message'].className, '');
+});

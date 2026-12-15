@@ -82,3 +82,26 @@ test('terminal output scrolling keeps the ring open while scrolling its project 
   f.listeners.get('scroll')({target:new f.Node('terminal-viewport')});assert.equal(f.root().hidden,false);
   f.listeners.get('scroll')({target:f.documentRef.body});assert.equal(f.root().hidden,true);
 });
+
+test('rebindAnchor transfers aria state, position, and Escape focus restoration to a replacement trigger', () => {
+  const f=fixture();f.ring.open('work',providers,{currentTarget:f.anchor});
+  const replacement=new f.Node('button');
+  replacement.getBoundingClientRect=()=>({left:300,right:324,top:260,bottom:284});
+  f.documentRef.body.appendChild(replacement);
+
+  assert.equal(f.ring.rebindAnchor(replacement),true);
+  assert.equal(f.anchor.attributes.get('aria-expanded'),'false');
+  assert.equal(replacement.attributes.get('aria-expanded'),'true');
+  assert.equal(replacement.attributes.get('aria-controls'),'agent-ring');
+  assert.equal(f.root().style.left,'232px');
+  assert.equal(f.root().style.top,'192px');
+
+  f.key('Escape');
+  assert.equal(f.root().hidden,true);
+  assert.equal(f.documentRef.activeElement,replacement);
+  assert.equal(replacement.attributes.get('aria-expanded'),'false');
+
+  f.ring.open('work',providers,{currentTarget:replacement});
+  assert.equal(f.ring.rebindAnchor(null),false);
+  assert.equal(f.root().hidden,true);
+});

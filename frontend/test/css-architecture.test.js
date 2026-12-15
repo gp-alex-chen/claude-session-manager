@@ -121,6 +121,17 @@ test('review flow uses the sender brand color and includes a quiet interval in t
   }
 });
 
+test('active session cards use a full border and surface lift without a left stripe that crosses review links', () => {
+  const sidebar = read('sidebar.css');
+  const active = splitBlock(sidebar, '\\.session-item\\.active');
+  assert.doesNotMatch(active, /inset\s+\d+px\s+0\s+0|border-left/);
+  assert.match(active, /border-color:\s*color-mix\([^;]+--accent/);
+  assert.match(active, /background:\s*color-mix\([^;]+--panel-2[^;]+--panel-3/);
+  const lightActive = splitBlock(sidebar, 'html\\[data-theme="light"\\] \\.session-item\\.active,\\s*html\\[data-theme="light"\\] \\.session-item\\.active:hover');
+  assert.match(lightActive, /background:\s*var\(--panel-2\)/);
+  assert.match(lightActive, /border-color:\s*color-mix\([^;]+--accent/);
+});
+
 test('the app animation switch is authoritative over system reduced-motion preferences', () => {
   const styles = fs.readdirSync(stylesDir).filter((name) => name.endsWith('.css'));
   const systemOverrides = styles.filter((name) => /prefers-reduced-motion/.test(read(name)));
@@ -146,6 +157,11 @@ test('terminal styles preserve pane layout, resizable tracks, and reachable term
   const menu = splitBlock(terminal, '\\.terminal-layout-menu');
   assert.match(menu, /top:\s*calc\(100%\s*\+/);
   assert.match(menu, /bottom:\s*auto/);
+  const menuZ = Number(menu.match(/z-index:\s*(\d+)/)?.[1]);
+  const dividerZ = Number(splitBlock(terminal, '#terminal \\.terminal-pane-divider').match(/z-index:\s*(\d+)/)?.[1]);
+  assert.ok(menuZ > dividerZ, 'layout menu z-index must stay above pane dividers');
+  assert.match(terminal, /\.term-scroll-bottom/);
+  assert.match(terminal, /\.term-scrollbar/);
   assert.match(terminal, /#terminal\[data-layout-mode="split-main-left-3"\] \[data-pane-id="pane-0"\]\s*\{\s*grid-area:\s*1 \/ 1 \/ 4 \/ 2;/);
   assert.match(terminal, /#terminal\[data-layout-mode="split-main-left-3"\] \[data-pane-id="pane-1"\]\s*\{\s*grid-area:\s*1 \/ 3;/);
   assert.match(terminal, /#terminal\[data-layout-mode="split-main-left-3"\] \[data-pane-id="pane-2"\]\s*\{\s*grid-area:\s*3 \/ 3;/);
@@ -176,8 +192,8 @@ test('compact CLI layout uses a single top row for status and keeps terminal ins
   assert.match(splitBlock(terminal, '\\.term-host'), /inset:\s*3px\s+2px\s+3px\s+4px/);
   assert.doesNotMatch(terminal, /\.terminal-pane-footer\b/);
   const popover = splitBlock(terminal, '#terminal \\.terminal-pane-usage-details');
-  assert.match(popover, /top:\s*calc\(var\(--terminal-pane-header-height\)/);
-  assert.match(popover, /max-height:\s*calc\(100%\s*-\s*var\(--terminal-pane-header-height\)/);
+  assert.match(popover, /position:\s*fixed/);
+  assert.match(popover, /max-height:\s*calc\(100vh/);
 });
 
 test('complete selectors are owned by one CSS module', () => {
@@ -238,7 +254,7 @@ test('token usage popover is pane-local and has a bounded visible surface', () =
   const html = fs.readFileSync(path.join(sourceDir, 'index.html'), 'utf8');
   assert.match(terminal, /terminal-pane-usage-summary/);
   const details = splitBlock(terminal, '#terminal \\.terminal-pane-usage-details');
-  assert.match(details, /position:\s*absolute/);
+  assert.match(details, /position:\s*fixed/);
   assert.match(details, /max-height:\s*[^;]+/);
   assert.match(terminal, /\.terminal-pane-usage-details\[hidden\]\s*\{[^}]*display:\s*none/);
   const shown = splitBlock(terminal, '#terminal \\.terminal-pane-usage-details:not\\(\\[hidden\\]\\)');
@@ -246,4 +262,27 @@ test('token usage popover is pane-local and has a bounded visible surface', () =
   assert.match(shown, /transform:\s*translateY\(0\) scale\(1\)/, 'visible usage details must not rely on motion being enabled');
   assert.doesNotMatch(html, /id="usage-summary"|id="usage-details"/);
   assert.match(html, /id="status-message"/);
+});
+
+test('Batch 3 overlays, toast stack, context menu, and sidebar density keep safe layering and focus cues', () => {
+  const menus = read('menus.css');
+  const sidebar = read('sidebar.css');
+  const settingsZ = Number(splitBlock(menus, '#settings-menu\\.settings-overlay').match(/z-index:\s*(\d+)/)?.[1]);
+  const reviewOverlayZ = Number(splitBlock(menus, '\\.review-overlay').match(/z-index:\s*(\d+)/)?.[1]);
+  const agentRingZ = Number(splitBlock(menus, '\\.agent-ring').match(/z-index:\s*(\d+)/)?.[1]);
+  const ctxZ = Number(splitBlock(menus, '#ctx-menu,\\s*\\.terminal-path-menu').match(/z-index:\s*(\d+)/)?.[1]);
+  assert.ok(settingsZ > ctxZ, 'settings overlay must stay above context menu');
+  assert.ok(settingsZ > agentRingZ, 'settings overlay must stay above agent ring');
+  assert.ok(reviewOverlayZ > ctxZ, 'review overlay must stay above context menu');
+  assert.ok(reviewOverlayZ > agentRingZ, 'review overlay must stay above agent ring');
+  assert.match(menus, /#toast-stack\s*\{/);
+  assert.match(menus, /\.toast-item\s*\{/);
+  assert.match(menus, /\.terminal-path-preview\s*\{/);
+  const ringLabel = splitBlock(menus, '\\.agent-ring-label');
+  assert.match(ringLabel, /z-index:\s*[2-9]/);
+  const item = splitBlock(sidebar, '\\.session-item');
+  const maxHeight = Number(item.match(/max-height:\s*(\d+)px/)?.[1]);
+  assert.ok(maxHeight >= 140, 'session card max-height must accommodate wrapped titles and metadata');
+  assert.match(sidebar, /\.s-more\[hidden\]/);
+  assert.match(sidebar, /#session-search-control:focus-within/);
 });

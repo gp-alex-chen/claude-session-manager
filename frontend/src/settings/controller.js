@@ -1,5 +1,6 @@
 import { formatVersion } from '../utils.js';
 import { createNotificationSettings } from '../notifications/settings.js';
+import { attachModalBehavior } from '../ui/modal.js';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
@@ -19,6 +20,7 @@ export function createSettingsController(deps) {
     settingsDialog,
     settingsClose,
     settingsVersion,
+    workspaceRoot,
     categoryButtons = [],
     panels = {},
     documentRef,
@@ -33,6 +35,17 @@ export function createSettingsController(deps) {
   let activeCategory = 'appearance';
   const categoryHandlers = new Map();
   const notificationSettings = createNotificationSettings({ backend, el, onSaved: deps.onNotificationSaved });
+  const modal = workspaceRoot
+    ? attachModalBehavior({
+      overlay: settingsMenu,
+      dialog: settingsDialog,
+      documentRef,
+      workspaceRoot,
+      focusableSelector: 'button, input, textarea, select',
+      onRequestClose: () => close(),
+      keyboardTarget: documentRef,
+    })
+    : null;
 
   function isOpen() {
     return !settingsMenu.hidden;
@@ -84,6 +97,11 @@ export function createSettingsController(deps) {
   function hide(restoreFocus = false) {
     notificationSettings.stop();
     buildGeneration += 1;
+    if (modal) {
+      modal.close({ restoreFocus });
+      settingsMenu.setAttribute('aria-hidden', 'true');
+      return;
+    }
     settingsMenu.hidden = true;
     settingsMenu.setAttribute('aria-hidden', 'true');
     if (restoreFocus) settingsButton.focus?.();
@@ -94,11 +112,23 @@ export function createSettingsController(deps) {
     hide(true);
   }
 
-  function show() {
-    settingsMenu.hidden = false;
-    settingsMenu.setAttribute('aria-hidden', 'false');
+  function show(category) {
+    if (category && panels[category]) activeCategory = category;
+    if (modal) {
+      const activeButton = categoryButtons.find((button) => button.dataset.category === activeCategory) || settingsClose;
+      modal.open(activeButton);
+      settingsMenu.setAttribute('aria-hidden', 'false');
+    } else {
+      settingsMenu.hidden = false;
+      settingsMenu.setAttribute('aria-hidden', 'false');
+    }
     setCategory(activeCategory);
     void build();
+  }
+
+  function toggle(category) {
+    if (isOpen()) close();
+    else show(category);
   }
 
   function onSettingsClick(event) {
@@ -261,6 +291,9 @@ export function createSettingsController(deps) {
       const setShellSelection = (selected) => {
         for (const [name, button] of shellButtons) setPressed(button, name === selected);
       };
+      const shellFeedback = el('div', 'settings-note settings-shell-feedback');
+      shellFeedback.setAttribute?.('role', 'status');
+      shellFeedback.hidden = true;
       for (const [key, text, description] of [
         ['cmd', 'cmd.exe', 'Windows 自带，claude 退出后终端随之结束。'],
         ['pwsh', 'PowerShell 7', '需要 pwsh 在 PATH 中，claude 退出后停留在提示符。'],
@@ -279,22 +312,31 @@ export function createSettingsController(deps) {
           try {
             await backend.SetShell(key);
           } catch (error) {
-            setStatus('切换 Shell 失败: ' + error, 'warn');
+            const msg = '切换 Shell 失败: ' + error;
+            shellFeedback.textContent = msg;
+            shellFeedback.className = 'settings-note settings-shell-feedback is-error';
+            shellFeedback.hidden = false;
+            setStatus(msg, 'warn');
             return;
           }
           if (generation !== buildGeneration) return;
           setShellSelection(key);
-          setStatus('底层 Shell 已切换: ' + (key === 'pwsh' ? 'pwsh' : 'cmd') + '（新启动/恢复的会话生效）', 'ok');
+          const okMsg = '底层 Shell 已切换: ' + (key === 'pwsh' ? 'pwsh' : 'cmd') + '（新启动/恢复的会话生效）';
+          shellFeedback.textContent = okMsg;
+          shellFeedback.className = 'settings-note settings-shell-feedback is-ok';
+          shellFeedback.hidden = false;
+          setStatus(okMsg, 'ok');
         });
         shellButtons.set(key, item);
         shellGrid.appendChild(item);
       }
       panel.appendChild(shellGrid);
+      panel.appendChild(shellFeedback);
       if (!installed) {
         const message = shell === 'pwsh'
           ? '当前配置为 pwsh，但未检测到 pwsh；新启动的会话将以 cmd 兜底。'
           : 'pwsh 当前不可用；请安装 PowerShell 7 并确保它在 PATH 中。';
-        panel.appendChild(el('div', 'settings-note', message));
+        panel.appendChild(el('div', 'settings-note is-warn', message));
       }
       return true;
     });
@@ -320,7 +362,7 @@ export function createSettingsController(deps) {
     started = true;
     settingsButton.addEventListener('click', onSettingsClick);
     themeButton?.addEventListener('click', toggleTheme);
-    settingsMenu.addEventListener('click', onOverlayClick);
+    if (!modal) settingsMenu.addEventListener('click', onOverlayClick);
     settingsDialog.addEventListener('click', onDialogClick);
     settingsClose?.addEventListener('click', close);
     for (const button of categoryButtons) {
@@ -331,7 +373,7 @@ export function createSettingsController(deps) {
       categoryHandlers.set(button, handler);
       button.addEventListener('click', handler);
     }
-    documentRef.addEventListener('keydown', onEscape);
+    if (!modal) documentRef.addEventListener('keydown', onEscape);
     setCategory(activeCategory);
   }
 
@@ -340,14 +382,14 @@ export function createSettingsController(deps) {
     started = false;
     settingsButton.removeEventListener?.('click', onSettingsClick);
     themeButton?.removeEventListener?.('click', toggleTheme);
-    settingsMenu.removeEventListener?.('click', onOverlayClick);
+    if (!modal) settingsMenu.removeEventListener?.('click', onOverlayClick);
     settingsDialog.removeEventListener?.('click', onDialogClick);
     settingsClose?.removeEventListener?.('click', close);
     for (const [button, handler] of categoryHandlers) {
       button.removeEventListener?.('click', handler);
     }
     categoryHandlers.clear();
-    documentRef.removeEventListener?.('keydown', onEscape);
+    if (!modal) documentRef.removeEventListener?.('keydown', onEscape);
     hide();
   }
 
@@ -375,8 +417,10 @@ export function createSettingsController(deps) {
     build,
     close,
     initialize,
+    isOpen,
     open: show,
     start,
     stop,
+    toggle,
   };
 }

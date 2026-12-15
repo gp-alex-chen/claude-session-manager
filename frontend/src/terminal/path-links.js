@@ -97,7 +97,7 @@ export function createTerminalLinkHandler(activatePath, view, term) {
       let url;
       try { url = new URL(uri); } catch { return; }
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
-      if (view?.confirm(`Do you want to navigate to ${uri}?\n\nWARNING: This link could potentially be dangerous`)) {
+      if (view?.confirm(`是否在浏览器中打开外部链接？\n${uri}\n\n提示：请确认该链接来源可信。`)) {
         view.open(url.href, '_blank', 'noopener,noreferrer');
       }
     },

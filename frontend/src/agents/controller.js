@@ -21,6 +21,7 @@ export function createAgentController(deps) {
     onAgents,
     onTaskCompleted,
     onUnreadChange,
+    onToastSelect,
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval,
     setTimeoutFn = setTimeout,
@@ -58,19 +59,75 @@ export function createAgentController(deps) {
     return 'bg';
   }
 
-  function showToast(text) {
-    if (!documentRef) return;
-    let toast = documentRef.getElementById('toast');
-    if (!toast) {
-      toast = documentRef.createElement('div');
-      toast.className = 'toast';
-      toast.id = 'toast';
-      documentRef.body.appendChild(toast);
+  function showToast(text, options = {}) {
+    if (!documentRef?.body) return;
+    let stack = documentRef.getElementById?.('toast-stack');
+    if (!stack) {
+      stack = documentRef.createElement('div');
+      stack.id = 'toast-stack';
+      stack.className = 'toast-stack';
+      stack.setAttribute?.('role', 'region');
+      stack.setAttribute?.('aria-label', '通知提示');
+      documentRef.body.appendChild(stack);
     }
-    toast.textContent = text;
-    toast.classList.add('show');
-    clearTimeoutFn(toast._tm);
-    toast._tm = setTimeoutFn(() => toast.classList.remove('show'), 2800);
+    const item = documentRef.createElement('div');
+    item.className = 'toast-item';
+    item.setAttribute?.('role', 'status');
+    item.setAttribute?.('aria-live', 'polite');
+
+    const body = documentRef.createElement(options.sessionId && onToastSelect ? 'button' : 'span');
+    body.className = 'toast-body';
+    if (body.tagName === 'BUTTON' || options.sessionId && onToastSelect) body.type = 'button';
+    body.textContent = text;
+    body.title = options.sessionId && onToastSelect ? text + '（点击跳转到会话）' : text;
+
+    const dismissButton = documentRef.createElement('button');
+    dismissButton.type = 'button';
+    dismissButton.className = 'toast-close';
+    dismissButton.textContent = '×';
+    dismissButton.setAttribute?.('aria-label', '关闭提示');
+
+    let timer = null;
+    let removed = false;
+    const dismiss = () => {
+      if (removed) return;
+      removed = true;
+      if (timer !== null) clearTimeoutFn(timer);
+      timer = null;
+      item.classList?.remove('show');
+      item.remove?.();
+    };
+    const arm = () => {
+      if (removed) return;
+      if (timer !== null) clearTimeoutFn(timer);
+      timer = setTimeoutFn(dismiss, 3600);
+    };
+    const pause = () => {
+      if (timer !== null) clearTimeoutFn(timer);
+      timer = null;
+    };
+
+    if (options.sessionId && onToastSelect) {
+      item.classList?.add('is-actionable');
+      body.addEventListener?.('click', () => {
+        dismiss();
+        onToastSelect(options.sessionId);
+      });
+    }
+    dismissButton.addEventListener?.('click', (event) => {
+      event?.stopPropagation?.();
+      dismiss();
+    });
+    item.addEventListener?.('pointerenter', pause);
+    item.addEventListener?.('pointerleave', arm);
+    item.appendChild(body);
+    item.appendChild(dismissButton);
+    stack.appendChild(item);
+    while ((stack.children?.length || 0) > 3) {
+      stack.children[0]?.remove?.();
+    }
+    item.classList?.add('show');
+    arm();
   }
 
   function hasTaskbarAttention() {
@@ -176,7 +233,7 @@ export function createAgentController(deps) {
     }
 
     const label = wasWorking ? '任务完成' : '会话结束';
-    showToast('✅ ' + label + '：' + name);
+    showToast('✅ ' + label + '：' + name, { sessionId: id });
     setStatus(label + ': ' + name, 'ok');
     Promise.resolve(NotifyBeep?.()).catch(() => {});
     renderUnreadMarks();

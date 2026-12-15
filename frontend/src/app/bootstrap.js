@@ -1,9 +1,11 @@
 import {createEventBus} from './events.js';
+import { registerModalDismissal } from '../ui/modal.js';
 import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { createAppState } from '../state/app-state.js';
 import { createTermOptions, THEMES } from '../themes/catalog.js';
 import { createAgentController } from '../agents/controller.js';
 import { playReviewReturn, disposeReviewConnections } from '../reviews/flow.js';
+import { DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_STEP } from '../terminal/options.js';
 import { createTerminalController } from '../terminal/controller.js';
 import { createSessionController } from '../sessions/controller.js';
 import { createSettingsController } from '../settings/controller.js';
@@ -130,6 +132,11 @@ export function createApplication(deps) {
     onAgents: list => emitChange('agents:updated', list),
     onTaskCompleted: completionController.complete,
     onUnreadChange: () => emitChange('unread:changed'),
+    onToastSelect: (id) => {
+      if (nodes.app.inert || settingsController?.isOpen?.()) return;
+      const token = resolveLiveSessionToken(state, id);
+      if (token) paneController?.showSession?.(token, { focus: true });
+    },
   });
   const terminalController = createTerminal({
     state,
@@ -154,6 +161,8 @@ export function createApplication(deps) {
     onBeforeClose: completionController.dismiss,
     onExit: token => emitChange('terminal:exited', token),
     onDispose: token => emitChange('terminal:disposed', token),
+    onShortcut: event => handleWorkspaceShortcut(event),
+    workspaceRoot: nodes.app,
   });
   paneController = createPanes({
     state,
@@ -258,6 +267,7 @@ export function createApplication(deps) {
     showToast: (message) => agentController.showToast(message),
     clampProgress,
     noticeNode: nodes['update-notice'],
+    onNoticeClick: () => settingsController?.open?.('update'),
     storage: preferences,
   });
   const settingsController = createSettings({
@@ -282,6 +292,7 @@ export function createApplication(deps) {
     settingsClose: nodes['settings-close'],
     settingsNav: nodes['settings-nav'],
     settingsVersion: nodes['settings-version'],
+    workspaceRoot: nodes.app,
     categoryButtons: [
       nodes['settings-tab-appearance'],
       nodes['settings-tab-terminal'],
@@ -307,8 +318,68 @@ export function createApplication(deps) {
     completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController, reviewFeedback: reviewFeedbackController, fileInstruction: fileInstructionController };
   const subscriptions = [];
   let resizeHandler = null;
+  let keydownHandler = null;
+  let unregisterModalDismissal = null;
   let readyPromise = null;
   constructed = true;
+
+  function dismissTransientMenus() {
+    sessionController?.dismissTransientMenus?.();
+    terminalController?.closePathMenu?.();
+    paneController?.view?.closeLayoutMenu?.();
+    usageView?.close?.();
+    quotaView?.close?.();
+  }
+
+  function handleWorkspaceShortcut(event) {
+    if (!started || event?.defaultPrevented) return false;
+    const mod = Boolean(event.ctrlKey || event.metaKey);
+    const key = String(event.key || '').toLowerCase();
+    if (mod && !event.altKey && !event.shiftKey && key === ',') {
+      if (nodes.app.inert && !settingsController.isOpen?.()) return false;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (!settingsController.isOpen?.()) dismissTransientMenus();
+      settingsController.toggle?.();
+      return true;
+    }
+    if (nodes.app.inert || settingsController.isOpen?.()) return false;
+    if (mod && event.shiftKey && !event.altKey && key === 'b') {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      workspaceController.toggleSidebar?.();
+      return true;
+    }
+    if (mod && event.shiftKey && !event.altKey && key === 'k') {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      workspaceController.setSidebarCollapsed?.(false);
+      nodes['session-search'].focus?.();
+      nodes['session-search'].select?.();
+      return true;
+    }
+    if (event.altKey && !mod && !event.shiftKey && ['1', '2', '3', '4'].includes(key)) {
+      const paneId = 'pane-' + (Number(key) - 1);
+      const visible = paneController.getVisiblePaneIds?.() || [];
+      if (visible.includes(paneId)) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        paneController.focusPane?.(paneId, { focus: true });
+        return true;
+      }
+      return false;
+    }
+    if (mod && !event.altKey && (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0')) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      const currentSize = terminalController.getFontSize?.() ?? DEFAULT_TERMINAL_FONT_SIZE;
+      terminalController.applyFontSize?.(
+        event.key === '0' ? DEFAULT_TERMINAL_FONT_SIZE : currentSize + (event.key === '-' ? -TERMINAL_FONT_SIZE_STEP : TERMINAL_FONT_SIZE_STEP),
+      );
+      return true;
+    }
+    return false;
+  }
 
   function emitChange(topic, payload) {
     // Existing standalone callers may use callbacks before the first start.
@@ -419,6 +490,12 @@ export function createApplication(deps) {
       else terminalController.resizeActive();
     };
     windowRef.addEventListener('resize', resizeHandler);
+    unregisterModalDismissal = registerModalDismissal(nodes.app, dismissTransientMenus);
+    keydownHandler = (event) => {
+      if (!current()) return;
+      handleWorkspaceShortcut(event);
+    };
+    documentRef.addEventListener?.('keydown', keydownHandler);
     subscribe('agents:update', list => agentController.applyAgents(list));
     subscribe('quota:changed', event => emitChange('quota:changed', event));
     subscribe('usage:changed', events => {
@@ -469,6 +546,10 @@ export function createApplication(deps) {
     nodes.terminal.inert = false;
     if (resizeHandler) windowRef.removeEventListener?.('resize', resizeHandler);
     resizeHandler = null;
+    if (keydownHandler) documentRef.removeEventListener?.('keydown', keydownHandler);
+    keydownHandler = null;
+    unregisterModalDismissal?.();
+    unregisterModalDismissal = null;
     while (subscriptions.length) {
       const { name, cancel } = subscriptions.pop();
       if (typeof cancel === 'function') cancel();

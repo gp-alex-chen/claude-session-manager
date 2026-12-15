@@ -9,6 +9,7 @@ export function createUpdateController(deps) {
     showToast,
     clampProgress,
     noticeNode,
+    onNoticeClick,
     storage,
     nowFn = () => new Date(),
     setTimeoutFn = setTimeout,
@@ -125,7 +126,7 @@ export function createUpdateController(deps) {
     const isDownloading = isApplying && state.phase === '下载中';
 
     actionButton.textContent = isReady
-      ? '更新并重启'
+      ? (state.statusText && state.statusText.includes('失败') ? '重试更新' : '更新并重启')
       : state.mode === 'checking'
         ? '正在检查…'
         : isApplying
@@ -288,11 +289,17 @@ export function createUpdateController(deps) {
     }, millisecondsUntilNextLocalDay(nowFn()));
   }
 
+  function handleNoticeClick(event) {
+    event?.stopPropagation?.();
+    onNoticeClick?.();
+  }
+
   function start() {
     if (dailyCheckStarted) return;
     dailyCheckStarted = true;
     dailyCheckGeneration += 1;
     const generation = dailyCheckGeneration;
+    if (noticeNode && onNoticeClick) noticeNode.addEventListener?.('click', handleNoticeClick);
     void checkDaily();
     scheduleDailyCheck(generation);
   }
@@ -300,6 +307,7 @@ export function createUpdateController(deps) {
   function stop() {
     dailyCheckStarted = false;
     dailyCheckGeneration += 1;
+    if (noticeNode && onNoticeClick) noticeNode.removeEventListener?.('click', handleNoticeClick);
     if (dailyCheckTask && state.busy) restoreSnapshot(dailyCheckTask.previousSnapshot);
     dailyCheckTask = null;
     if (dailyCheckTimer !== null) clearTimeoutFn(dailyCheckTimer);
@@ -319,12 +327,13 @@ export function createUpdateController(deps) {
       setStatus('✅ 更新完成', 'ok');
       reset();
     } catch (error) {
-      state.mode = 'idle';
+      const keepReady = Boolean(state.info && state.info.hasUpdate);
+      state.mode = keepReady ? 'ready' : 'idle';
       state.busy = false;
       state.phase = '';
-      state.info = null;
+      if (!keepReady) state.info = null;
       state.statusText = '更新失败：' + messageFor(error);
-      setNotice(null);
+      setNotice(keepReady ? state.info : null);
       setStatus('❌ 更新失败: ' + messageFor(error), 'warn');
       render();
     }
@@ -333,11 +342,12 @@ export function createUpdateController(deps) {
   function handleState(phase) {
     state.phase = phase || '';
     if (phase === '下载失败' || phase === '更新失败' || phase === '检查失败') {
-      state.mode = 'idle';
+      const keepReady = phase !== '检查失败' && Boolean(state.info && state.info.hasUpdate);
+      state.mode = keepReady ? 'ready' : 'idle';
       state.busy = false;
-      state.info = null;
+      if (!keepReady) state.info = null;
       state.statusText = phase;
-      setNotice(null);
+      setNotice(keepReady ? state.info : null);
       setStatus('❌ ' + phase, 'warn');
     } else if (phase === '重启中') {
       state.mode = 'applying';

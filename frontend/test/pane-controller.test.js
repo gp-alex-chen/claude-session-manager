@@ -135,6 +135,7 @@ function makeFixture(options = {}) {
     state,
     controller,
     terminalRoot,
+    statusBar,
     documentRef,
     mounts,
     unmounts,
@@ -422,7 +423,8 @@ test('pane headers combine identity, status, usage, and clear without a footer o
     'terminal-pane-usage-summary',
     'terminal-pane-clear',
   ]);
-  assert.deepEqual(firstRoot.children.map(child => child.className), ['terminal-pane-header', 'terminal-pane-usage-details', 'terminal-pane-body']);
+  assert.deepEqual(firstRoot.children.map(child => child.className), ['terminal-pane-header', 'terminal-pane-body']);
+  assert.ok(fixture.terminalRoot.children.some(child => child.className === 'terminal-pane-usage-details'));
   assert.equal(firstHeader.children[0].hidden, true);
   assert.match(firstRoot.getAttribute('aria-label'), /当前焦点/);
   assert.equal(fixture.controller.view.paneRoot('pane-1').children[0].children[0].getAttribute('aria-hidden'), 'true');
@@ -828,9 +830,42 @@ test('pane picker groups by project, preserves navigation order and swaps sessio
   assert.deepEqual(state.panes.slice(0, 2).map(pane => pane.token), ['b', 'a']);
   selector.value = '';
   selector.dispatchEvent({ type: 'change' });
-  assert.equal(state.layoutMode, 'single');
-  assert.equal(selector.value, 'a');
-  assert.equal(controller.view.paneSelector('pane-1').value, '');
+  assert.equal(state.layoutMode, 'split-cols-2');
+  assert.equal(selector.value, '');
+  assert.equal(controller.view.paneSelector('pane-1').value, 'a');
+});
+
+test('shrinking layout to single keeps the focused pane session and empty split panes can collapse directly', () => {
+  const f = makeFixture();
+  f.controller.setLayout('split-cols-2');
+  f.controller.focusPane('pane-1');
+  assert.equal(f.state.activeToken, 'b');
+
+  // Triggering layout menu downgrade from right pane preserves 'b' instead of dropping it for 'a'.
+  const singleOption = f.statusBar.children[0].children[1].children.find(node => node.dataset.layoutMode === 'single');
+  singleOption.click();
+  assert.equal(f.state.layoutMode, 'single');
+  assert.equal(f.state.panes[0].token, 'b');
+  assert.equal(f.state.activeToken, 'b');
+
+  // Removing a split session leaves an empty pane whose collapse button stays enabled.
+  f.controller.setLayout('split-cols-2');
+  f.controller.removeSession(f.state.panes[1].token);
+  const emptySurface = f.controller.view.paneSurfaces()[1];
+  assert.equal(emptySurface.clear.disabled, false);
+  assert.match(emptySurface.clear.title, /收起空窗格/);
+  emptySurface.clear.click();
+  assert.equal(f.state.layoutMode, 'single');
+});
+
+test('pointerdown on an unfocused pane syncs focusedPaneId immediately without waiting for body click', () => {
+  const f = makeFixture();
+  f.controller.setLayout('split-cols-2');
+  assert.equal(f.state.focusedPaneId, 'pane-0');
+  const pane1Root = f.controller.view.paneRoot('pane-1');
+  pane1Root.dispatchEvent({ type: 'pointerdown', target: f.controller.view.paneBody('pane-1') });
+  assert.equal(f.state.focusedPaneId, 'pane-1');
+  assert.equal(pane1Root.classList.contains('is-focused'), true);
 });
 
 test('the picker has only its placeholder when no session is open', () => {
@@ -860,4 +895,23 @@ test('an exited assigned session keeps its pane label and disabled selector opti
   const { clear } = fixture.controller.view.paneSurfaces()[0];
   assert.equal(clear.title, '移出当前窗格（会话已退出）');
   assert.equal(clear.getAttribute('aria-label'), clear.title);
+});
+
+test('focusing an empty pane moves DOM focus onto that pane slot so keyboard input leaves the previous terminal', () => {
+  const fixture = makeFixture();
+  fixture.controller.initialize();
+  fixture.controller.setLayout('split-cols-2');
+  fixture.controller.removeSession('b');
+  const pane1Root = fixture.controller.view.paneRoot('pane-1');
+  let focused = 0;
+  pane1Root.focus = () => { focused += 1; };
+  assert.equal(pane1Root.tabIndex, -1);
+
+  fixture.controller.focusPane('pane-1');
+  assert.equal(fixture.state.focusedPaneId, 'pane-1');
+  assert.equal(fixture.state.activeToken, null);
+  assert.equal(focused, 1);
+
+  fixture.controller.focusPane('pane-1', { focus: false });
+  assert.equal(focused, 1, 'focus: false must not steal DOM focus');
 });

@@ -37,6 +37,7 @@ export function createNotificationSettings({ backend, el, onSaved, setIntervalFn
     panel.appendChild(el('p', 'settings-note', '每个数组元素是一个参数，保留空格和空字符串，不经过 Shell 解释。例如：["D:\\\\scripts\\\\notify.py", "--channel", "my channel"]。'));
     const dir = field('workingDir', '工作目录（留空使用 TheOne 所在目录）');
     const timeout = field('timeoutSeconds', '执行超时（1–120 秒）', 'input', 'number'); timeout.min = '1'; timeout.max = '120'; timeout.step = '1';
+    panel.appendChild(el('h3', 'settings-section-title', '触发事件'));
     const eventFields = EVENTS.map(([key, title]) => [key, field(key, title, 'input', 'checkbox')]);
     const testEvent = field('testEvent', '测试事件', 'select');
     for (const [value, text] of EVENTS) { const option = el('option', '', text); option.value = value; testEvent.appendChild(option); }
@@ -88,14 +89,19 @@ export function createNotificationSettings({ backend, el, onSaved, setIntervalFn
         if (testing) await backend.TestNotification(selectedTest);
         if (!live()) return;
         message.textContent = testing ? '测试事件已排队，执行结果见下方。' : '配置已保存。';
+        message.className = 'settings-note is-ok';
         await refresh();
       } catch (error) {
         if (live()) {
           if (String(error).includes('配置已保存，但旧通知程序清除失败：')) {
             onSaved?.();
             message.textContent = String(error);
+            message.className = 'settings-note is-warn';
             await refresh();
-          } else message.textContent = '操作失败：' + error;
+          } else {
+            message.textContent = '操作失败：' + error;
+            message.className = 'settings-note is-error';
+          }
         }
       }
       finally { busy = false; if (live()) updateButtons(); }
@@ -108,10 +114,10 @@ export function createNotificationSettings({ backend, el, onSaved, setIntervalFn
       args.value = JSON.stringify(config.args || [], null, 2); dir.value = config.workingDir || '';
       timeout.value = String(config.timeoutSeconds);
       for (const [key, input] of eventFields) input.checked = (config.events || []).includes(key);
-      ready = true; message.textContent = '修改后保存即可生效。'; updateButtons();
+      ready = true; message.textContent = '修改后保存即可生效。'; message.className = 'settings-note'; updateButtons();
       await refresh();
       if (live()) timer = setIntervalFn(refresh, 1000);
-    } catch (error) { if (live()) message.textContent = '无法读取配置：' + error; }
+    } catch (error) { if (live()) { message.textContent = '无法读取配置：' + error; message.className = 'settings-note is-error'; } }
   }
   return { mount, stop };
 }

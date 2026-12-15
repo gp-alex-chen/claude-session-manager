@@ -46,7 +46,7 @@ function makeFixture(options = {}) {
     innerWidth: 1000,
     innerHeight: 800,
     prompt: options.prompt || (() => 'Renamed'),
-    confirm: () => options.confirmResult ?? true,
+    confirm: options.confirm || (() => options.confirmResult ?? true),
     addEventListener: (name, handler) => windowListeners.set(name, handler),
     removeEventListener: (name, handler) => { if (windowListeners.get(name) === handler) windowListeners.delete(name); },
   };
@@ -325,13 +325,13 @@ test('project counts do not shrink with search or opened-only navigation', async
   f.state.terminals.set('one', { exited: false });
   await publishHistory(f, [session('one'), session('two')]);
   const count = () => f.listRoot.children[0].children[0].children.find(child => child.className === 'group-count').textContent;
-  assert.equal(count(), '1/2 打开');
+  assert.equal(count(), '1/2');
   f.searchInput.value = 'one';
   f.searchInput.listeners.get('input')();
   assert.equal(f.listRoot.children[0].children[1].children.length, 1);
-  assert.equal(count(), '1/2 打开');
+  assert.equal(count(), '1/2');
   f.openedButton.click();
-  assert.equal(count(), '1/2 打开');
+  assert.equal(count(), '1/2');
 });
 
 test('history failure stays local and retry keeps live terminals without repeating restoration', async () => {
@@ -444,6 +444,7 @@ function pickerFixture(rows) {
   let counter = 0;
   const f = makeFilterFixture({
     paneController,
+    nowFn: () => 3000 + counter,
     StartNew: async () => 'pending-' + ++counter,
     read: async ids => ({ sessions: rows.filter(row => ids.includes(row.provider)), succeededProviders: ids, warnings: [] }),
   });
@@ -484,7 +485,7 @@ test('unpaired Claude terminals are newest first in the picker until adoption su
   await f.controller.startNew('work', 'claude');
   await f.controller.startNew('work', 'claude');
   assert.deepEqual(f.choices(), ['pending-2', 'pending-1', filterClaude.id]);
-  assert.deepEqual(visibleIDs(f), [filterClaude.id]);
+  assert.deepEqual(visibleIDs(f), ['pending-2', 'pending-1', filterClaude.id]);
   rows.push({ ...filterClaude, id: 'paired', name: 'Paired', updatedAtMs: 1000 });
   await f.controller.loadSessions();
   assert.deepEqual(f.choices(), ['pending-2', filterClaude.id, 'pending-1']);
@@ -2071,7 +2072,7 @@ test('startNew only records pending state after successful backend start', async
 
   const created = makeFixture({ StartNew: async () => 'new-success' });
   await created.controller.startNew('work');
-  assert.deepEqual(created.state.pendingNew, [{ token: 'new-success', dir: 'work' }]);
+  assert.deepEqual(created.state.pendingNew, [{ token: 'new-success', dir: 'work', provider: 'claude', name: '新会话 1 · work', updatedAtMs: 0 }]);
   assert.equal(created.state.terminals.get('new-success').dir, 'work');
   assert.deepEqual(created.terminalController.activations, ['new-success']);
 });
@@ -2715,4 +2716,171 @@ test('non-favorited project with an opened Antigravity session ranks ahead of pr
  await f.controller.initialize();
  const groupDirs=f.listRoot.children.filter(node=>node.className==='group').map(node=>node.children[0].dataset.dir);
  assert.deepEqual(groupDirs,['c:/work/fav','c:/work/agy-open','c:/work/codex-only']);
+});
+
+test('new Claude sessions appear immediately as temporary sidebar cards and archive uses bottom-left copy with ok status', async () => {
+  const confirms = [];
+  const f = makeFilterFixture({
+    nowFn: () => 5000,
+    StartNew: async () => 'new-claude-1',
+    confirm: (msg) => { confirms.push(msg); return true; },
+    read: async (ids) => ({ sessions: [filterClaude], succeededProviders: ids, warnings: [] }),
+  });
+  await f.controller.initialize();
+  await f.controller.startNew('work', 'claude');
+  assert.deepEqual(visibleIDs(f), ['new-claude-1', filterClaude.id]);
+  f.controller.closeRealSession('new-claude-1');
+  assert.deepEqual(visibleIDs(f), [filterClaude.id]);
+
+  await f.controller.openFromList(filterClaude);
+  const row = f.listRoot.children[0].children[1].children[0];
+  row.listeners.get('contextmenu')({ clientX: 20, clientY: 20, preventDefault() {} });
+  const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+  const archiveItem = menu.children.find(node => node.textContent.includes('归档'));
+  await archiveItem.click();
+  assert.match(confirms[0], /左下角「归档」/);
+  assert.match(confirms[0], /Claude/);
+  assert.match(confirms[0], /关闭/);
+  assert.equal(f.statuses.at(-1).kind, 'ok');
+});
+
+test('context menu renders button menuitems, clamps inside viewport, supports keyboard navigation and Escape restore', async () => {
+  const docListeners = new Map();
+  const f = makeFilterFixture({
+    read: async (ids) => ({ sessions: [filterClaude], succeededProviders: ids, warnings: [] }),
+  });
+  f.documentRef.addEventListener = (name, fn) => {
+    if (!docListeners.has(name)) docListeners.set(name, new Set());
+    docListeners.get(name).add(fn);
+  };
+  f.documentRef.removeEventListener = (name, fn) => { docListeners.get(name)?.delete(fn); };
+  await f.controller.initialize();
+  const row = f.listRoot.children[0].children[1].children[0];
+  let rowFocused = 0;
+  row.focus = () => { rowFocused += 1; f.documentRef.activeElement = row; };
+  row.focus();
+  row.listeners.get('contextmenu')({ clientX: 980, clientY: 790, preventDefault() {} });
+  const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+  assert.equal(menu.style.display, 'block');
+  assert.ok(menu.children.every(item => item.type === 'button' && item.attributes.get('role') === 'menuitem'));
+  assert.ok(parseInt(menu.style.left, 10) <= 1000 - 210 - 8);
+  assert.ok(parseInt(menu.style.top, 10) <= 800 - 44 - 8);
+
+  const focusedItems = [];
+  for (const item of menu.children) item.focus = () => { focusedItems.push(item.textContent); f.documentRef.activeElement = item; };
+  f.documentRef.activeElement = menu.children[0];
+  for (const fn of docListeners.get('keydown') || []) fn({ key: 'ArrowDown', preventDefault() {}, stopPropagation() {} });
+  assert.equal(focusedItems.at(-1), menu.children[1].textContent);
+
+  for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(menu.style.display, 'none');
+  assert.equal(rowFocused, 2);
+});
+
+function enableTreeQueries(root) {
+  const all = (node) => [node, ...(node.children || []).flatMap(all)];
+  const matches = (node, selector) => selector.split(/\s+/).every((part) => {
+    const cls = part.startsWith('.') ? part.slice(1) : part;
+    return part === '.group' ? true : (node.className || '').split(/\s+/).includes(cls) || node.classList?.contains(cls);
+  });
+  const wire = (node) => {
+    node.querySelectorAll = (sel) => {
+      const target = sel.trim().split(/\s+/).at(-1);
+      const cls = target.startsWith('.') ? target.slice(1) : target;
+      const found = all(node).slice(1).filter((child) => (child.className || '').split(/\s+/).includes(cls) || child.classList?.contains(cls));
+      found.forEach(wire);
+      return found;
+    };
+    node.querySelector = (sel) => node.querySelectorAll(sel)[0] || null;
+  };
+  wire(root);
+  return root;
+}
+
+test('new Claude session inside a collapsed project stays visible until eyeGlobalOff is turned on and leaves one row after pairing', async () => {
+  const f = makeFilterFixture({
+    nowFn: () => 5000,
+    StartNew: async () => 'new-claude-collapsed',
+    read: async (ids) => ({ sessions: [filterClaude], succeededProviders: ids, warnings: [] }),
+  });
+  enableTreeQueries(f.listRoot);
+  await f.controller.initialize();
+  const groupDir = 'work';
+  f.state.collapsedDirs.add(groupDir);
+  f.state.eyeGlobalOff = false;
+  f.controller.refreshFoldState();
+
+  await f.controller.startNew(groupDir, 'claude');
+  const findRow = (id) => f.listRoot.querySelectorAll('.session-item').find(node => node.dataset.id === id);
+  const newRow = findRow('new-claude-collapsed');
+  assert.ok(newRow, 'temporary Claude row must be rendered');
+  assert.equal(newRow.classList.contains('fold-hidden'), false, 'live temporary row must stay visible in collapsed project when eye is on');
+  assert.equal(newRow.tabIndex, 0);
+  assert.equal(newRow.inert, false);
+  const closeBtn = newRow.querySelector('.s-close');
+  assert.equal(closeBtn.hidden, false);
+  assert.equal(closeBtn.tabIndex, 0);
+
+  // refreshFoldState must preserve visibility while eyeGlobalOff is false.
+  f.controller.refreshFoldState();
+  assert.equal(newRow.classList.contains('fold-hidden'), false);
+
+  // Turning eyeGlobalOff on hides all rows under collapsed projects.
+  f.state.eyeGlobalOff = true;
+  f.controller.refreshFoldState();
+  assert.equal(newRow.classList.contains('fold-hidden'), true);
+  assert.equal(newRow.tabIndex, -1);
+});
+
+test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and context menu obeys workspaceRoot.inert', async () => {
+  const docListeners = new Map();
+  const f = makeFilterFixture({
+    ListAgentProviders: async () => [
+      { id: 'claude', name: 'Claude', hasHistory: true },
+      { id: 'codex', name: 'Codex', hasHistory: true },
+    ],
+    read: async (ids) => ({ sessions: [filterClaude], succeededProviders: ids, warnings: [] }),
+  });
+  enableTreeQueries(f.listRoot);
+  f.documentRef.addEventListener = (name, fn) => {
+    if (!docListeners.has(name)) docListeners.set(name, new Set());
+    docListeners.get(name).add(fn);
+  };
+  f.documentRef.removeEventListener = (name, fn) => { docListeners.get(name)?.delete(fn); };
+  await f.controller.initialize();
+
+  // Open Agent Ring from the first .plus button (with real currentTarget).
+  const oldPlus = f.listRoot.querySelectorAll('.group-head')[0].querySelector('.plus');
+  oldPlus.listeners.get('click')({ currentTarget: oldPlus, stopPropagation() {} });
+  const ring = f.documentRef.body.children.find(node => node.id === 'agent-ring');
+  assert.equal(ring.hidden, false);
+  assert.equal(oldPlus.attributes.get('aria-expanded'), 'true');
+
+  // Re-render navigation (replaces DOM nodes): ring must rebind to the new .plus trigger.
+  await f.controller.loadSessions();
+  const newPlus = f.listRoot.querySelectorAll('.group-head')[0].querySelector('.plus');
+  assert.notEqual(newPlus, oldPlus);
+  assert.equal(ring.hidden, false);
+  assert.equal(newPlus.attributes.get('aria-expanded'), 'true');
+  assert.equal(newPlus.attributes.get('aria-controls'), 'agent-ring');
+  let newPlusFocused = 0;
+  newPlus.focus = () => { newPlusFocused += 1; f.documentRef.activeElement = newPlus; };
+  ring.listeners.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(ring.hidden, true);
+  assert.equal(newPlusFocused, 1, 'Escape must restore focus to the replacement .plus button');
+
+  // Context menu must refuse to open or handle keys when a modal marks workspaceRoot inert.
+  const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+  const row = f.listRoot.querySelectorAll('.session-item')[0];
+  f.workspaceRoot.inert = true;
+  row.listeners.get('contextmenu')({ clientX: 20, clientY: 20, preventDefault() {} });
+  assert.notEqual(menu.style.display, 'block');
+
+  // If inert turns true after opening, keydown closes the menu without moving focus into menu items.
+  f.workspaceRoot.inert = false;
+  row.listeners.get('contextmenu')({ clientX: 20, clientY: 20, preventDefault() {} });
+  assert.equal(menu.style.display, 'block');
+  f.workspaceRoot.inert = true;
+  for (const fn of docListeners.get('keydown') || []) fn({ key: 'End', preventDefault() {}, stopPropagation() {} });
+  assert.equal(menu.style.display, 'none');
 });

@@ -264,3 +264,67 @@ test('feedback close and reopen discard old delivery work and do not arm an old 
   f.controller.close();await f.controller.open({reviewId: 'new'});finish(original);await old;
   assert.equal(f.q('#review-report-preview').textContent, 'new report');assert.equal(f.hasTimer(), false);f.controller.stop();
 });
+
+test('missing initial report shows friendly empty message when auto-capture fails and disables footer close while busy', async () => {
+  let finishSend;
+  const f = fixture({
+    GetReviewFeedbackView: async () => ({
+      review: {id: 'review', parentId: 'codex:parent', parentName: 'A', dir: 'project'},
+      report: null, feedback: [], canAutoSend: true,
+    }),
+    CaptureReviewReport: async () => { throw Error('no report output yet'); },
+  });
+  await f.controller.open({reviewId: 'review'});
+  const status = f.q('.review-feedback-dialog').children.find(node => node.textContent.includes('尚无已保存的报告'));
+  assert.ok(status, 'auto-capture error on initial empty report must show friendly message');
+  f.controller.stop();
+
+  const f2 = fixture({
+    QueueReviewFeedback: () => new Promise(resolve => { finishSend = resolve; }),
+  });
+  await f2.controller.open({reviewId: 'review'});
+  const footerCancel = f2.q('.review-footer').children[0];
+  assert.equal(footerCancel.disabled, false);
+  const sending = f2.q('#review-feedback-send').click();
+  assert.equal(footerCancel.disabled, true);
+  finishSend({id: 'delivery', stage: 'queued'});
+  await sending;
+  assert.equal(footerCancel.disabled, false);
+  f2.controller.stop();
+});
+
+test('non-empty auto-capture errors surface exact backend error and reopening clears stale meta on load failure', async () => {
+  const f = fixture({
+    GetReviewFeedbackView: async () => ({
+      review: {id: 'review', parentId: 'codex:parent', parentName: 'A', dir: 'project'},
+      report: null, feedback: [], canAutoSend: true,
+    }),
+    CaptureReviewReport: async () => { throw Error('报告必须是普通 UTF-8 文件，且最多64 KiB'); },
+  });
+  await f.controller.open({reviewId: 'review'});
+  const status1 = f.q('.review-feedback-dialog').children.find(node => node.className === 'review-note');
+  assert.match(status1.textContent, /报告必须是普通 UTF-8 文件，且最多64 KiB/);
+  assert.doesNotMatch(status1.textContent, /尚无已保存的报告/);
+  f.controller.stop();
+
+  const f2 = fixture({
+    GetReviewFeedbackView: async (id) => {
+      if (id === 'first') {
+        return {
+          review: {id: 'first', parentId: 'codex:first', parentName: '旧目标', dir: 'project-old'},
+          report: {id: 'rep-1', body: '旧报告', hash: 'h1'}, feedback: [], canAutoSend: true,
+        };
+      }
+      throw Error('读取第二份审核失败');
+    },
+  });
+  await f2.controller.open({reviewId: 'first'});
+  assert.match(f2.q('.review-parent').textContent, /旧目标/);
+  f2.controller.close();
+  await f2.controller.open({reviewId: 'second'});
+  const status2 = f2.q('.review-feedback-dialog').children.find(node => node.className === 'review-note');
+  assert.equal(f2.q('.review-parent').textContent, '', 'stale meta text must clear when reopening fails');
+  assert.equal(f2.q('.review-parent').title, '', 'stale meta title must clear when reopening fails');
+  assert.match(status2.textContent, /读取第二份审核失败/);
+  f2.controller.stop();
+});

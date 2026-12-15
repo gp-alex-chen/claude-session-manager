@@ -154,7 +154,33 @@ export function createUsageView({
   let started = false;
   const clickHandlers = new Map();
 
-  function setOpen(paneId, next) {
+  function positionDetails(surface) {
+    const details = surface?.usageDetails;
+    const summary = surface?.usageSummary;
+    if (!details?.style || typeof summary?.getBoundingClientRect !== 'function') return;
+    const rect = summary.getBoundingClientRect();
+    const viewportW = Number(windowRef?.innerWidth) || 1200;
+    const viewportH = Number(windowRef?.innerHeight) || 800;
+    const margin = 8;
+    const width = Math.min(390, Math.max(220, viewportW - margin * 2));
+    const left = Math.max(margin, Math.min(viewportW - width - margin, rect.right - width));
+    const spaceBelow = viewportH - rect.bottom - margin - 4;
+    const spaceAbove = rect.top - margin - 4;
+    const placeAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(140, Math.min(viewportH - margin * 2, placeAbove ? spaceAbove : spaceBelow));
+    details.style.left = Math.round(left) + 'px';
+    details.style.right = 'auto';
+    details.style.maxHeight = Math.round(maxHeight) + 'px';
+    if (placeAbove) {
+      details.style.top = 'auto';
+      details.style.bottom = Math.round(viewportH - rect.top + 4) + 'px';
+    } else {
+      details.style.top = Math.round(rect.bottom + 4) + 'px';
+      details.style.bottom = 'auto';
+    }
+  }
+
+  function setOpen(paneId, next, { restoreFocus = false } = {}) {
     const surface = surfaceById.get(paneId);
     if (!surface) return;
     if (next && surface.usageSummary.disabled) return;
@@ -167,11 +193,13 @@ export function createUsageView({
       }
     }
     const open = Boolean(next);
+    if (open) positionDetails(surface);
     surface.usageDetails.hidden = !open;
     surface.usageDetails.setAttribute?.('aria-hidden', String(!open));
     surface.usageSummary.setAttribute?.('aria-expanded', String(open));
     openPaneId = open ? paneId : null;
     openToken = open ? tokenByPane.get(paneId) || null : null;
+    if (!open && restoreFocus) surface.usageSummary.focus?.();
   }
 
   function toggle(paneId, event) {
@@ -180,7 +208,14 @@ export function createUsageView({
   }
 
   function onKeyDown(event) {
-    if (event.key === 'Escape' && openPaneId) setOpen(openPaneId, false);
+    if (event.key === 'Escape' && openPaneId) {
+      event.stopPropagation?.();
+      setOpen(openPaneId, false, { restoreFocus: true });
+    }
+  }
+
+  function onResize() {
+    if (openPaneId) positionDetails(surfaceById.get(openPaneId));
   }
 
   function onDocumentClick(event) {
@@ -228,6 +263,7 @@ export function createUsageView({
       surface.usageSummary.addEventListener?.('click', handler);
     }
     windowRef?.addEventListener?.('keydown', onKeyDown);
+    windowRef?.addEventListener?.('resize', onResize);
     documentRef?.addEventListener?.('click', onDocumentClick);
   }
 
@@ -239,6 +275,7 @@ export function createUsageView({
     }
     clickHandlers.clear();
     windowRef?.removeEventListener?.('keydown', onKeyDown);
+    windowRef?.removeEventListener?.('resize', onResize);
     documentRef?.removeEventListener?.('click', onDocumentClick);
     if (openPaneId) setOpen(openPaneId, false);
   }
@@ -248,5 +285,8 @@ export function createUsageView({
     surface.usageDetails.hidden = true;
     surface.usageDetails.setAttribute?.('aria-hidden', 'true');
   }
-  return { render, start, stop };
+  function close() {
+    if (openPaneId) setOpen(openPaneId, false);
+  }
+  return { close, render, start, stop };
 }

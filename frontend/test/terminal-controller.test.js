@@ -263,13 +263,18 @@ test('plain left click shows only the two path actions and opens only after a ch
   session.term.pathLinkProvider.provideLinks(1, ([link]) => link.activate(click, link.text));
   const { body } = fixture.documentRef;
   const [menu] = body.children;
-  assert.deepEqual(menu.children.map((button) => button.textContent), ['直接打开', '打开文件夹']);
+  assert.deepEqual(menu.children.map((button) => button.textContent), [label, '直接打开', '打开文件夹', '复制路径']);
   assert.equal(menu.style.left, '650px');
   assert.equal(menu.style.top, '540px');
   assert.equal(calls.length, 0);
-  await menu.children[1].emit('click', {});
+  await menu.children[2].emit('click', {});
   assert.deepEqual(calls, [[session.dir, label, 'folder']]);
   assert.equal(body.children.length, 0);
+
+  session.term.pathLinkProvider.provideLinks(1, ([link]) => link.activate(click, link.text));
+  await body.children[0].children[3].emit('click', {});
+  assert.deepEqual(fixture.clipboardWrites, [label]);
+  assert.equal(calls.length, 1);
 });
 
 test('native file links use the same path menu and dismiss when the terminal is unmounted', async () => {
@@ -289,7 +294,7 @@ test('native file links use the same path menu and dismiss when the terminal is 
   handler.activate(click, 'https://example.com/ignored');
   assert.equal(body.children.length, 0);
   handler.activate(click, uri);
-  await body.children[0].children[0].emit('click', {});
+  await body.children[0].children[1].emit('click', {});
   assert.deepEqual(calls, [[session.dir, uri, 'open']]);
   handler.activate(click, uri);
   fixture.documentRef.emit('keydown', { key: 'Escape', preventDefault() {} });
@@ -316,9 +321,9 @@ test('OSC file links use their linked line label when the target has no fragment
   const handler = session.term.options.linkHandler;
   handler.activate(click, uri, range);
   assert.equal(calls.length, 0);
-  await body.children[0].children[0].emit('click', {});
+  await body.children[0].children[1].emit('click', {});
   handler.activate(click, uri + '#L200', range);
-  await body.children[0].children[0].emit('click', {});
+  await body.children[0].children[1].emit('click', {});
   assert.deepEqual(calls, [[session.dir, uri + '#L316', 'open'], [session.dir, uri + '#L200', 'open']]);
 });
 
@@ -747,4 +752,342 @@ test('contextmenu copy and keyboard paste failures are contained', async () => {
   assert.deepEqual(pasteFixture.statuses.at(-1), {
     message: '粘贴失败: Error: paste denied', kind: 'warn',
   });
+});
+
+
+test('terminal supports Ctrl+Shift+C / Ctrl+Insert copy and Ctrl+=/-/0 font scaling without browser zoom', async () => {
+  const fixture = createFixture();
+  const session = openAndActivate(fixture, 'session-1');
+  session.term.selection = 'copied log line';
+  const key = (k, extras = {}) => ({
+    type: 'keydown', key: k, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false,
+    preventDefault() { this.prevented = true; }, ...extras,
+  });
+
+  const copy1 = key('C', { ctrlKey: true, shiftKey: true });
+  assert.equal(session.term.emitKey(copy1), false);
+  assert.equal(copy1.prevented, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(fixture.clipboardWrites, ['copied log line']);
+  assert.equal(fixture.writes.length, 0);
+
+  session.term.selection = 'second copy';
+  const copy2 = key('Insert', { ctrlKey: true });
+  assert.equal(session.term.emitKey(copy2), false);
+  assert.equal(copy2.prevented, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(fixture.clipboardWrites, ['copied log line', 'second copy']);
+
+  session.term.selection = '';
+  const emptyCopy = key('c', { ctrlKey: true, shiftKey: true });
+  assert.equal(session.term.emitKey(emptyCopy), false);
+  assert.equal(fixture.writes.length, 0);
+
+  const zoomIn = key('=', { ctrlKey: true });
+  assert.equal(session.term.emitKey(zoomIn), false);
+  assert.equal(zoomIn.prevented, true);
+  assert.equal(fixture.controller.getFontSize(), 15);
+
+  const zoomOut = key('-', { ctrlKey: true });
+  assert.equal(session.term.emitKey(zoomOut), false);
+  assert.equal(fixture.controller.getFontSize(), 14);
+
+  fixture.controller.applyFontSize(18, false);
+  const zoomReset = key('0', { ctrlKey: true });
+  assert.equal(session.term.emitKey(zoomReset), false);
+  assert.equal(fixture.controller.getFontSize(), 14);
+});
+
+test('reference dragleave ignores child transitions and invalid drag refuses drop with single warning per drag', async () => {
+  let refCalls = 0;
+  const fixture = createFixture({
+    referenceSession: async () => { refCalls += 1; },
+  });
+  const claude = openAndActivate(fixture, 'claude-1');
+  claude.provider = 'claude';
+  const child = {};
+  claude.host.contains = (target) => target === child;
+
+  const makeTransfer = () => {
+    const store = new Map();
+    return { dropEffect: '', setData: (k, v) => store.set(k, v), getData: (k) => store.get(k) || '' };
+  };
+  const dt1 = makeTransfer();
+  beginReferenceDrag({ id: 'codex:00000000-0000-7000-8000-000000000001', provider: 'codex', dir: 'work', name: 'Ref' }, { dataTransfer: dt1 });
+  const over1 = { type: 'dragover', dataTransfer: dt1, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  claude.host.emit('dragover', over1);
+  assert.equal(over1.prevented, undefined, 'non-codex host must not preventDefault so browser refuses invalid drop');
+  assert.equal(dt1.dropEffect, 'none');
+  assert.equal(claude.host.classList.contains('is-reference-drop-target'), false);
+  assert.equal(fixture.statuses.length, 1);
+  assert.match(fixture.statuses[0].message, /Codex 终端/);
+
+  // Repeated dragover in the same drag must not spam duplicate warnings.
+  const over2 = { type: 'dragover', dataTransfer: dt1, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  claude.host.emit('dragover', over2);
+  assert.equal(fixture.statuses.length, 1);
+
+  const drop = { type: 'drop', dataTransfer: dt1, preventDefault() {}, stopPropagation() {} };
+  await claude.host.emit('drop', drop);
+  assert.equal(refCalls, 0);
+
+  // Starting a brand-new drag emits guidance once again.
+  const dtNext = makeTransfer();
+  beginReferenceDrag({ id: 'codex:00000000-0000-7000-8000-000000000003', provider: 'codex', dir: 'work', name: 'RefNext' }, { dataTransfer: dtNext });
+  claude.host.emit('dragover', { type: 'dragover', dataTransfer: dtNext, preventDefault() {}, stopPropagation() {} });
+  assert.equal(fixture.statuses.length, 2);
+
+  const codex = openAndActivate(fixture, 'codex-1');
+  codex.provider = 'codex';
+  codex.host.contains = (target) => target === child;
+  const dt2 = makeTransfer();
+  beginReferenceDrag({ id: 'codex:00000000-0000-7000-8000-000000000002', provider: 'codex', dir: 'work', name: 'Ref2' }, { dataTransfer: dt2 });
+  codex.host.emit('dragover', { type: 'dragover', dataTransfer: dt2, preventDefault() {}, stopPropagation() {} });
+  assert.equal(codex.host.classList.contains('is-reference-drop-target'), true);
+  codex.host.emit('dragleave', { relatedTarget: child });
+  assert.equal(codex.host.classList.contains('is-reference-drop-target'), true, 'moving across internal xterm children must not flicker');
+  codex.host.emit('dragleave', { relatedTarget: null });
+  assert.equal(codex.host.classList.contains('is-reference-drop-target'), false);
+});
+
+test('terminal shows floating back-to-bottom button when scrolled up and tracks new output', () => {
+  const makeNode = (tag) => {
+    const listeners = new Map();
+    const classes = new FakeClassList();
+    return {
+      tag, className: '', textContent: '', hidden: false, style: {}, children: [],
+      classList: classes,
+      setAttribute() {},
+      appendChild(child) { this.children.push(child); return child; },
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      click() { listeners.get('click')?.({ preventDefault() {}, stopPropagation() {} }); },
+    };
+  };
+  let scrollHandler = null;
+  class ScrollFakeTerm extends FakeTerm {
+    constructor(options) {
+      super(options);
+      this.buffer = { active: { baseY: 120, viewportY: 120 } };
+      this.scrolledToBottom = 0;
+    }
+    onScroll(fn) { scrollHandler = fn; }
+    scrollToBottom() {
+      this.scrolledToBottom += 1;
+      this.buffer.active.viewportY = this.buffer.active.baseY;
+      scrollHandler?.();
+    }
+  }
+  const state = createAppState();
+  const controller = createTerminalController({
+    state,
+    backend: { TermWrite() {}, TermResize() {}, TermKill() {} },
+    TerminalCtor: ScrollFakeTerm,
+    FitAddonCtor: FakeFit,
+    termOptions: createTermOptions(),
+    themes: THEMES,
+    documentRef: { documentElement: { style: { setProperty() {} } }, createElement: makeNode },
+    hostFactory: () => new FakeHost(),
+    appendHost() {},
+  });
+  const session = controller.openTab('scroll-1', 'Scroll');
+  controller.activate('scroll-1');
+  const backBtn = session.host.children.find(node => node.className === 'term-scroll-bottom');
+  assert.ok(backBtn, 'back-to-bottom button should be mounted inside term-host');
+  assert.equal(backBtn.hidden, true);
+
+  session.term.buffer.active.viewportY = 40;
+  scrollHandler();
+  assert.equal(backBtn.hidden, false);
+  assert.equal(backBtn.classList.contains('has-new'), false);
+
+  controller.handleData('scroll-1', bytesToB64(new TextEncoder().encode('new line\n')));
+  assert.equal(backBtn.classList.contains('has-new'), true);
+
+  backBtn.click();
+  assert.equal(session.term.scrolledToBottom, 1);
+  assert.equal(backBtn.hidden, true);
+  assert.equal(backBtn.classList.contains('has-new'), false);
+});
+
+test('overlay scrollbar thumb drag uses travel = trackHeight - thumbHeight and cleans up on pointercancel', () => {
+  const docListeners = new Map();
+  const makeNode = (tag) => {
+    const listeners = new Map();
+    const node = {
+      tag, className: '', textContent: '', hidden: false, style: {}, children: [],
+      classList: new FakeClassList(),
+      setAttribute() {},
+      appendChild(child) { this.children.push(child); return child; },
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      emit(type, ev) { return listeners.get(type)?.(ev); },
+      getBoundingClientRect() {
+        if (this.className === 'term-scrollbar-thumb') {
+          return { top: parseFloat(this.style.top) || 0, height: parseFloat(this.style.height) || 0 };
+        }
+        return { top: 0, height: 706 };
+      },
+    };
+    return node;
+  };
+  let scrollHandler = null;
+  class RatioFakeTerm extends FakeTerm {
+    constructor(options) {
+      super(options);
+      this.rows = 34;
+      this.buffer = { active: { type: 'normal', baseY: 34, viewportY: 0 } };
+    }
+    onScroll(fn) { scrollHandler = fn; }
+    scrollToLine(line) {
+      this.buffer.active.viewportY = Math.max(0, Math.min(this.buffer.active.baseY, line));
+      scrollHandler?.();
+    }
+  }
+  const state = createAppState();
+  const documentRef = {
+    documentElement: { style: { setProperty() {} } },
+    createElement: makeNode,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
+  };
+  const controller = createTerminalController({
+    state,
+    backend: { TermWrite() {}, TermResize() {}, TermKill() {} },
+    TerminalCtor: RatioFakeTerm,
+    FitAddonCtor: FakeFit,
+    termOptions: createTermOptions(),
+    themes: THEMES,
+    documentRef,
+    hostFactory: () => new FakeHost(),
+    appendHost() {},
+  });
+  const session = controller.openTab('ratio-1', 'Ratio');
+  controller.activate('ratio-1');
+  session.term.rows = 34;
+  const track = session.host.children.find(node => node.className === 'term-scrollbar');
+  const thumb = track.children[0];
+  scrollHandler();
+
+  // Short history: rows=34, baseY=34 -> thumbHeight = 353px, travel = 353px.
+  // Dragging 353px down from viewportY=0 must reach exact baseY=34 (not 17).
+  track.emit('pointerdown', { button: 0, target: thumb, clientY: 100, preventDefault() {}, stopPropagation() {} });
+  assert.equal(track.classList.contains('is-dragging'), true);
+  for (const fn of docListeners.get('pointermove') || []) fn({ clientY: 100 + 176.5 });
+  assert.equal(session.term.buffer.active.viewportY, 17);
+  for (const fn of docListeners.get('pointermove') || []) fn({ clientY: 100 + 353 });
+  assert.equal(session.term.buffer.active.viewportY, 34);
+
+  // pointercancel must stop dragging and detach document listeners cleanly.
+  for (const fn of [...(docListeners.get('pointercancel') || [])]) fn({});
+  assert.equal(track.classList.contains('is-dragging'), false);
+  assert.equal(docListeners.get('pointermove')?.size || 0, 0);
+  assert.equal(docListeners.get('pointercancel')?.size || 0, 0);
+
+  // Deep scrollback with min-height clamp (24px): trackHeight=200, ratio=0.08 -> 16px clamps to 24px, travel=176.
+  track.getBoundingClientRect = () => ({ top: 0, height: 200 });
+  session.term.rows = 24;
+  session.term.buffer.active.baseY = 5000;
+  session.term.buffer.active.viewportY = 0;
+  scrollHandler();
+  assert.equal(thumb.style.height, '24.0px');
+  track.emit('pointerdown', { button: 0, target: thumb, clientY: 50, preventDefault() {}, stopPropagation() {} });
+  for (const fn of docListeners.get('pointermove') || []) fn({ clientY: 50 + 176 });
+  assert.equal(session.term.buffer.active.viewportY, 5000);
+  for (const fn of [...(docListeners.get('pointerup') || [])]) fn({});
+});
+
+test('real xterm 5.5.0 intercepts Alt+2 via onShortcut with zero TermWrite bytes and hides/restores scrollbar across ESC[?1049h/l', async (t) => {
+  globalThis.self ??= globalThis;
+  const { createRequire } = await import('node:module');
+  const { Terminal } = createRequire(import.meta.url)('@xterm/xterm');
+
+  class HeadlessRealXterm extends Terminal {
+    constructor(options) {
+      super({ ...options, cols: 80, rows: 10, scrollback: 200 });
+    }
+    loadAddon() {}
+    open() {}
+    focus() {}
+  }
+
+  const makeNode = (tag) => ({
+    tag, className: '', textContent: '', hidden: false, style: {}, children: [],
+    classList: new FakeClassList(),
+    setAttribute() {},
+    appendChild(child) { this.children.push(child); return child; },
+    addEventListener() {},
+    getBoundingClientRect: () => ({ top: 0, height: 300 }),
+  });
+
+  const writes = [];
+  const shortcuts = [];
+  const state = createAppState();
+  const controller = createTerminalController({
+    state,
+    backend: {
+      TermWrite: (token, b64) => writes.push({ token, b64 }),
+      TermResize() {},
+      TermKill() {},
+    },
+    TerminalCtor: HeadlessRealXterm,
+    FitAddonCtor: FakeFit,
+    termOptions: createTermOptions(),
+    themes: THEMES,
+    onShortcut: (ev) => {
+      if (ev.altKey && ev.key === '2') {
+        shortcuts.push('Alt+2');
+        ev.preventDefault?.();
+        return true;
+      }
+      return false;
+    },
+    documentRef: { documentElement: { style: { setProperty() {} } }, createElement: makeNode },
+    hostFactory: () => new FakeHost(),
+    appendHost() {},
+  });
+
+  const session = controller.openTab('real-xterm-1', 'Real');
+  t.after(() => controller.disposeSession('real-xterm-1'));
+  controller.activate('real-xterm-1');
+  const backBtn = session.host.children.find(node => node.className === 'term-scroll-bottom');
+  const track = session.host.children.find(node => node.className === 'term-scrollbar');
+
+  // F02: Alt+2 passes through real xterm _core._keyDown and is blocked before any TermWrite occurs.
+  const alt2 = {
+    type: 'keydown', key: '2', code: 'Digit2', keyCode: 50,
+    altKey: true, ctrlKey: false, shiftKey: false, metaKey: false,
+    preventDefault() { this.prevented = true; }, stopPropagation() {},
+  };
+  session.term._core._keyDown(alt2);
+  assert.deepEqual(shortcuts, ['Alt+2']);
+  assert.equal(alt2.prevented, true);
+  assert.equal(writes.length, 0, 'Alt+2 shortcut must never leak ESC+2 into PTY');
+
+  // F08: Write scrollback in normal buffer, scroll up, then enter and exit alternate screen buffer.
+  let lines = '';
+  for (let i = 1; i <= 30; i++) lines += `line ${i}\r\n`;
+  controller.handleData('real-xterm-1', bytesToB64(new TextEncoder().encode(lines)));
+  await new Promise((resolve) => session.term.write('', resolve));
+  assert.ok(session.term.buffer.active.baseY > 0);
+
+  session.term._core.buffer.ydisp = 0;
+  session.term._core._onScroll.fire(0);
+  assert.equal(backBtn.hidden, false);
+  assert.equal(track.hidden, false);
+
+  // Enter alternate screen buffer (ESC[?1049h): both back-to-bottom pill and overlay scrollbar must hide.
+  controller.handleData('real-xterm-1', bytesToB64(new TextEncoder().encode('\x1b[?1049hFull-screen TUI')));
+  await new Promise((resolve) => session.term.write('', resolve));
+  assert.equal(session.term.buffer.active.type, 'alternate');
+  assert.equal(backBtn.hidden, true);
+  assert.equal(track.hidden, true);
+
+  // Exit alternate screen buffer (ESC[?1049l): scrolled-up normal buffer restores both controls.
+  controller.handleData('real-xterm-1', bytesToB64(new TextEncoder().encode('\x1b[?1049l')));
+  await new Promise((resolve) => session.term.write('', resolve));
+  assert.equal(session.term.buffer.active.type, 'normal');
+  assert.equal(backBtn.hidden, false);
+  assert.equal(track.hidden, false);
 });

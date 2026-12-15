@@ -61,6 +61,26 @@ export function createAgentRing({ documentRef, windowRef, el, onSelect }) {
     documentRef.body.appendChild(root);
   }
 
+  function positionFor(trigger, fallbackEvent = {}) {
+    const rect = trigger?.getBoundingClientRect?.();
+    const x = rect ? (rect.left + rect.right) / 2 : fallbackEvent.clientX ?? SIZE / 2 + 8;
+    const y = rect ? (rect.top + rect.bottom) / 2 : fallbackEvent.clientY ?? SIZE / 2 + 8;
+    const clamp = (value, length) => Math.max(8, Math.min(value - SIZE / 2, length - SIZE - 8));
+    root.style.left = clamp(x, windowRef.innerWidth) + 'px';
+    root.style.top = clamp(y, windowRef.innerHeight) + 'px';
+  }
+
+  function rebindAnchor(nextAnchor) {
+    if (!root || root.hidden) return false;
+    if (!nextAnchor) { close(); return false; }
+    if (anchor && anchor !== nextAnchor) anchor.setAttribute?.('aria-expanded', 'false');
+    anchor = nextAnchor;
+    anchor.setAttribute?.('aria-expanded', 'true');
+    anchor.setAttribute?.('aria-controls', root.id);
+    positionFor(anchor);
+    return true;
+  }
+
   function open(dir, providers, event = {}) {
     if (!providers.length) return;
     const trigger = event.currentTarget || null;
@@ -97,12 +117,7 @@ export function createAgentRing({ documentRef, windowRef, el, onSelect }) {
       root.appendChild(button);
       return button;
     });
-    const rect = trigger?.getBoundingClientRect?.();
-    const x = rect ? (rect.left + rect.right) / 2 : event.clientX ?? SIZE / 2 + 8;
-    const y = rect ? (rect.top + rect.bottom) / 2 : event.clientY ?? SIZE / 2 + 8;
-    const clamp = (value, length) => Math.max(8, Math.min(value - SIZE / 2, length - SIZE - 8));
-    root.style.left = clamp(x, windowRef.innerWidth) + 'px';
-    root.style.top = clamp(y, windowRef.innerHeight) + 'px';
+    positionFor(trigger, event);
     root.hidden = false;
     anchor?.setAttribute('aria-expanded', 'true');anchor?.setAttribute('aria-controls', root.id);
     documentRef.addEventListener('pointerdown', onOutsidePointer);
@@ -111,5 +126,5 @@ export function createAgentRing({ documentRef, windowRef, el, onSelect }) {
     activate(0, true);
   }
 
-  return { open, close, stop: dismiss };
+  return { open, close, stop: dismiss, rebindAnchor, getDirectory: () => (root && !root.hidden ? directory : '') };
 }

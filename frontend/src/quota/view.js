@@ -79,7 +79,8 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
   const resets = el('div', 'quota-reset-credits'); resets.setAttribute('aria-live', 'polite');
   let confirmation = null; let resetIdentity = ''; let renderedProvider = null; let footerObserver = null;
   const refresh = el('button', 'quota-refresh', '刷新额度'); refresh.type = 'button';
-  panel.append(sourceField, sourceNote, meter, content, resets, refresh); root.append(button, panel); root.hidden = true;
+  const legend = el('p', 'quota-ring-legend', '彩色弧为已用 · 刻度为均匀参考 · 中心为剩余');
+  panel.append(sourceField, sourceNote, meter, legend, content, resets, refresh); root.append(button, panel); root.hidden = true;
   function fitPanel() {
     const footerTop = root.parentElement?.getBoundingClientRect?.().top;
     const sidebarTop = documentRef.getElementById?.('sidebar')?.getBoundingClientRect?.().top || 0;
@@ -111,8 +112,30 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     if (renderedProvider !== provider) confirmation = null;
     renderedProvider = provider;
     sourceSelect.value = source;
-    root.hidden = !provider;
-    if (!provider) { syncPaceTimer(false); close(); return; }
+    root.hidden = false;
+    root.classList?.toggle('quota-empty', !provider);
+    if (!provider) {
+      syncPaceTimer(false);
+      root.classList?.toggle('quota-stale', false);
+      button.setAttribute('aria-busy', 'false');
+      label.textContent = '订阅额度 · 跟随会话';
+      summary.replaceChildren();
+      meter.replaceChildren();
+      legend.hidden = true;
+      sourceNote.textContent = '跟随当前活动会话自动显示对应订阅额度，也可在此固定切换来源。';
+      content.replaceChildren(
+        el('div', 'quota-details-title', '订阅额度'),
+        el('p', 'quota-message', '当前未打开会话。可在上方选择固定来源，或打开左侧会话自动跟随。'),
+      );
+      refresh.hidden = true;
+      resets.hidden = true;
+      button.title = '订阅额度 · 跟随当前会话（点击切换来源）';
+      button.setAttribute('aria-label', button.title);
+      fitPanel();
+      return;
+    }
+    refresh.hidden = false;
+    legend.hidden = false;
     const name = provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude' : provider === 'antigravity' ? 'Antigravity' : provider;
     sourceNote.textContent = provider === 'antigravity'
       ? '收到新的 Antigravity 额度回调后自动刷新。可在终端运行 /usage 获取新额度。'
@@ -133,7 +156,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
       const outerRadius = tracks.length <= 2 ? 25 : Math.max(20, tracks.length * 6 + 4) + (tracks.length - 1) * 5;
       const size = outerRadius * 2 + 6;
       const center = size / 2;
-      const pixels = Math.round(size * 36 / 56);
+      const pixels = Math.round(size * 52 / 56);
       const chart = svgEl('svg', { viewBox: `0 0 ${size} ${size}`, width: pixels, height: pixels,
         class: tracks.length > 2 ? 'quota-many-layers' : '', 'data-quota-group': group.id || '' });
       const groupDescriptions = [];
@@ -181,7 +204,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
       const period = [group.label, window.label || '额度'].filter(Boolean).join(' · ');
       caption.append(el('span', '', period), el('span', '', `剩余 ${remaining}%`));
       const track = el('span', 'quota-summary-track');
-      const fill = el('span', 'quota-summary-fill');
+      const fill = el('span', 'quota-summary-fill' + (remaining <= 5 ? ' is-danger' : remaining <= 20 ? ' is-warn' : ''));
       fill.setAttribute('style', `width: ${remaining}%`);
       track.append(fill); row.append(caption, track);
       return row;
@@ -237,6 +260,20 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     if (Number.isInteger(summary?.availableCount) && summary.availableCount >= 0) {
       rows.push(el('p', 'quota-credit-count', `可用 ${summary.availableCount} 张`));
     } else if (!input.resetLoading) rows.push(el('p', 'quota-message', '当前账户或 CLI 尚未提供重置卡信息。'));
+    let confirmationBox = null;
+    const makeConfirmationBox = () => {
+      if (!confirmation || token !== confirmation.token || input.resetLoading || input.resetUsing) return null;
+      const chosen = confirmation;
+      const box = el('div', 'quota-credit-confirmation');
+      box.append(el('p', '', `确认使用 1 张重置卡？${chosen.text}。将请求重置符合条件的额度窗口。`));
+      const confirmBtn = action('确认使用', 'quota-credit-confirm', () => {
+        confirmation = null; onConsume?.(chosen.token, chosen.id); render(lastRender);
+      });
+      const cancelBtn = action('取消', 'quota-credit-cancel', () => { confirmation = null; render(lastRender); });
+      box.append(confirmBtn, cancelBtn);
+      confirmationBox = { box, cancelBtn };
+      return box;
+    };
     if (detail?.pending) {
       rows.push(action('核对上次使用结果', 'quota-credit-retry', () => onConsume?.(token, detail.pendingCreditId || '')));
     } else if (summary) {
@@ -254,6 +291,10 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
           confirmation = { token, id: credit.id, text: credit.title || 'Codex 额度重置卡' }; render(lastRender);
         }));
         else if (!eligible) row.append(el('small', '', '当前不可使用'));
+        if (confirmation && confirmation.id === credit.id) {
+          const box = makeConfirmationBox();
+          if (box) row.append(box);
+        }
         rows.push(row);
       }
       if (summary.availableCount > credits.length && credits.length) rows.push(el('p', 'quota-message', '仅展示服务返回的部分卡片，可用总数以账户返回值为准。'));
@@ -264,16 +305,15 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
         }));
       }
     }
-    if (confirmation && token === confirmation.token && !input.resetLoading && !input.resetUsing) {
-      const chosen = confirmation;
-      const box = el('div', 'quota-credit-confirmation');
-      box.append(el('p', '', `确认使用 1 张重置卡？${chosen.text}。将请求重置符合条件的额度窗口。`));
-      box.append(action('确认使用', 'quota-credit-confirm', () => {
-        confirmation = null; onConsume?.(chosen.token, chosen.id); render(lastRender);
-      }), action('取消', 'quota-credit-cancel', () => { confirmation = null; render(lastRender); }));
-      rows.push(box);
+    if (!confirmationBox && confirmation && token === confirmation.token && !input.resetLoading && !input.resetUsing) {
+      const box = makeConfirmationBox();
+      if (box) rows.push(box);
     }
     resets.replaceChildren(...rows);
+    if (confirmationBox) {
+      confirmationBox.box.scrollIntoView?.({ block: 'nearest' });
+      confirmationBox.cancelBtn.focus?.({ preventScroll: true });
+    }
   }
   function start() {
     if (started) return; started = true;

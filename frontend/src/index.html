@@ -12,7 +12,7 @@
       <div id="sidebar-header">
       <label id="session-search-control">
         <span aria-hidden="true">⌕</span>
-        <input id="session-search" type="search" placeholder="搜索项目或会话" aria-label="搜索项目或会话" autocomplete="off">
+        <input id="session-search" type="search" placeholder="搜索项目或会话" aria-label="搜索项目或会话" title="搜索项目或会话 (Ctrl+Shift+K)" autocomplete="off">
       </label>
         <div id="provider-filters" role="group" aria-label="会话来源筛选"></div>
       </div>
@@ -31,10 +31,10 @@
       <div id="sidebar-footer">
         <div id="account-quota" hidden></div>
         <div class="sidebar-footer-actions">
-          <button id="btn-settings" title="设置"><span class="gear" aria-hidden="true">⚙</span>设置</button>
+          <button id="btn-settings" title="设置 (Ctrl+,)"><span class="gear" aria-hidden="true">⚙</span>设置</button>
           <button id="btn-hidden" type="button">归档<span id="hidden-count"></span></button>
         </div>
-        <span id="update-notice" class="update-notice" role="status" aria-live="polite" aria-hidden="true" hidden></span>
+        <button id="update-notice" type="button" class="update-notice" aria-live="polite" aria-hidden="true" hidden></button>
       </div>
     </aside>
     <div id="sidebar-divider" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="360" aria-valuenow="242" tabindex="0"></div>

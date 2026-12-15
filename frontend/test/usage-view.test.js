@@ -244,7 +244,7 @@ test('view start and stop do not accumulate listeners', () => {
   fixture.view.start();
   assert.equal(fixture.surfaces[0].usageSummary.listeners.size, 1);
   assert.equal(fixture.surfaces[1].usageSummary.listeners.size, 1);
-  assert.equal(fixture.windowRef.listeners.size, 1);
+  assert.equal(fixture.windowRef.listeners.size, 2);
   assert.equal(fixture.documentRef.listeners.size, 1);
   fixture.view.stop();
   fixture.view.stop();
@@ -252,4 +252,29 @@ test('view start and stop do not accumulate listeners', () => {
   assert.equal(fixture.surfaces[1].usageSummary.listeners.size, 0);
   assert.equal(fixture.windowRef.listeners.size, 0);
   assert.equal(fixture.documentRef.listeners.size, 0);
+});
+
+test('opening usage details positions the popover within viewport bounds and Escape restores trigger focus', () => {
+  const fixture = makeFixture(['pane-0']);
+  fixture.windowRef.innerWidth = 900;
+  fixture.windowRef.innerHeight = 600;
+  const { usageSummary, usageDetails } = fixture.surfaces[0];
+  let focused = 0;
+  usageSummary.focus = () => { focused += 1; };
+  usageSummary.getBoundingClientRect = () => ({ left: 720, right: 860, top: 40, bottom: 68, width: 140, height: 28 });
+  usageDetails.style = {};
+  fixture.view.render({
+    panes: [{ id: 'pane-0', token: 'a' }],
+    usageByToken: new Map([['a', { summary: complete, loading: false, waiting: false, stale: false, error: null }]]),
+  });
+  fixture.view.start();
+  usageSummary.dispatch('click');
+  assert.equal(usageDetails.hidden, false);
+  assert.ok(usageDetails.style.top, 'popover should receive viewport-relative top coordinate');
+  assert.ok(usageDetails.style.left, 'popover should receive viewport-clamped left coordinate');
+  let stopped = false;
+  fixture.windowRef.dispatch('keydown', { key: 'Escape', stopPropagation() { stopped = true; } });
+  assert.equal(usageDetails.hidden, true);
+  assert.equal(stopped, true);
+  assert.equal(focused, 1);
 });

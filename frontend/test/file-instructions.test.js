@@ -247,3 +247,39 @@ test('file events during an in-flight history read coalesce into exactly one sub
   assert.equal(reads, 1);finish([]);await opening;
   assert.equal(reads, 2);assert.equal(f.q('.review-feedback-record').dataset.taskId, 'latest');assert.equal(f.hasTimer(), false);f.controller.stop();
 });
+
+test('ordinary file send allows retry when preparation fails before send or send returns canceled', async () => {
+  let prepareAttempts = 0;
+  let sendAttempts = 0;
+  const f = fixture({
+    PrepareFileInstruction: async (req) => {
+      prepareAttempts++;
+      if (prepareAttempts === 1) throw Error('文件已变化');
+      return {...req, id: 'task-' + prepareAttempts, stage: 'prepared'};
+    },
+    SendFileInstruction: async (id) => {
+      sendAttempts++;
+      if (sendAttempts === 1) return {id, stage: 'canceled', message: '目标忙碌，已取消发送'};
+      return {id, stage: 'accepted', message: '目标已接收'};
+    },
+  });
+  await f.controller.open({id: 'codex:one', provider: 'codex', name: 'Codex'}, {
+    file: {path: 'D:/work/report.md', hash: 'hash'},
+    instruction: '核对报告',
+  });
+  await f.q('#file-instruction-send').click();
+  assert.equal(prepareAttempts, 1);
+  assert.equal(sendAttempts, 0);
+  assert.equal(f.q('#file-instruction-send').hidden, false);
+  assert.equal(f.q('#file-instruction-send').disabled, false);
+
+  await f.q('#file-instruction-send').click();
+  assert.equal(sendAttempts, 1);
+  assert.equal(f.q('#file-instruction-send').hidden, false);
+  assert.equal(f.q('#file-instruction-send').disabled, false);
+
+  await f.q('#file-instruction-send').click();
+  assert.equal(sendAttempts, 2);
+  assert.equal(f.q('#file-instruction-send').hidden, true);
+  f.controller.stop();
+});

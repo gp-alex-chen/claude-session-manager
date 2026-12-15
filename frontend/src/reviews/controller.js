@@ -135,7 +135,7 @@ export function createReviewController({
       handoffGroup, handoffNote, reportNote, errorNode, footer);
     overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
-      focusableSelector: 'button, input, textarea, select', onRequestClose: close});
+      focusableSelector: 'button, input, textarea, select, summary', onRequestClose: close});
   }
 
   function availableReviews() {

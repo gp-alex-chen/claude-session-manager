@@ -33,7 +33,7 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
     nodes['sidebar-divider'].hidden = collapsed;
     nodes['sidebar-divider'].setAttribute('aria-valuenow', String(width));
     const label = collapsed ? '展开侧栏' : '收起侧栏';
-    nodes['btn-sidebar-toggle'].title = label;
+    nodes['btn-sidebar-toggle'].title = label + ' (Ctrl+Shift+B)';
     nodes['btn-sidebar-toggle'].setAttribute('aria-label', label);
     nodes['btn-sidebar-toggle'].setAttribute('aria-expanded', String(!collapsed));
   }
@@ -98,26 +98,36 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
     event.preventDefault?.();
   }
 
-  function toggleSidebar() {
+  function setSidebarCollapsed(next) {
+    const target = Boolean(next);
+    if (collapsed === target) return;
     finishDrag();
-    collapsed = !collapsed;
+    collapsed = target;
     storage?.setItem(COLLAPSED_KEY, String(collapsed));
     render();
     onResize?.();
   }
 
+  function toggleSidebar() {
+    setSidebarCollapsed(!collapsed);
+  }
+
+  function clearStatus() {
+    if (statusTimer !== null) clearTimeoutFn(statusTimer);
+    statusTimer = null;
+    nodes['status-message'].textContent = '';
+    nodes['status-message'].title = '';
+    nodes['status-message'].className = '';
+  }
+
   function setStatus(message, kind) {
     if (statusTimer !== null) clearTimeoutFn(statusTimer);
     statusTimer = null;
-    nodes['status-message'].textContent = String(message);
+    const text = String(message);
+    nodes['status-message'].textContent = text;
     nodes['status-message'].className = kind || '';
-    nodes['status-message'].title = String(message);
-    if (kind === 'ok' && started) statusTimer = setTimeoutFn(() => {
-      statusTimer = null;
-      nodes['status-message'].textContent = '';
-      nodes['status-message'].title = '';
-      nodes['status-message'].className = '';
-    }, 5000);
+    nodes['status-message'].title = kind === 'warn' && text ? text + '（点击关闭）' : text;
+    if (kind === 'ok' && started) statusTimer = setTimeoutFn(clearStatus, 5000);
   }
 
   function initialize() {
@@ -222,6 +232,9 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
     });
     void refreshWindowState();
     bind(nodes['btn-sidebar-toggle'], 'click', toggleSidebar);
+    bind(nodes['status-message'], 'click', () => {
+      if (nodes['status-message'].className === 'warn') clearStatus();
+    });
     bind(nodes['sidebar-divider'], 'pointerdown', startDrag);
     bind(nodes['sidebar-divider'], 'keydown', (event) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -243,5 +256,5 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
     statusTimer = null;
   }
 
-  return { initialize, start, stop, refreshContext, onWindowResize, setStatus, setWidth, toggleSidebar };
+  return { initialize, start, stop, refreshContext, onWindowResize, setStatus, setWidth, setSidebarCollapsed, toggleSidebar };
 }

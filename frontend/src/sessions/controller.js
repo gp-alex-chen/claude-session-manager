@@ -8,7 +8,7 @@ import { orderNavigationSessions, sessionTimestamp } from './order.js';
 import { leafOf } from '../utils.js';
 import { terminalForSession } from './pairing.js';
 import { dirIdentity, renderSessionList, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
-import { projectNavigationStats } from './presentation.js';
+import { projectNavigationStats, shouldFoldSession } from './presentation.js';
 import { reviewHierarchy, retainReviewParents } from '../reviews/hierarchy.js';
 import { createAgentRing } from './agent-ring.js';
 
@@ -147,8 +147,12 @@ export function createSessionController(deps) {
         || restore.isRestoring(item.id) || Boolean(terminalForSession(state, item.id))));
   }
 
+  let contextMenuFocus = null;
+  let contextMenuOpen = false;
   const contextMenu = documentRef.createElement('div');
   contextMenu.id = 'ctx-menu';
+  contextMenu.setAttribute?.('role', 'menu');
+  contextMenu.setAttribute?.('aria-label', '会话与项目操作');
   documentRef.body.appendChild(contextMenu);
   const agentRing = createAgentRing({ documentRef, windowRef, el, onSelect: startNew });
 
@@ -191,7 +195,9 @@ export function createSessionController(deps) {
       const id = item.dataset.id;
       const dir = dirIdentity(item.dataset.dir);
       const kind = agentController.classifyAgent(id);
-      const hidden = !searchQuery && !openedOnly && state.collapsedDirs.has(dir) && (state.eyeGlobalOff || kind === 'idle');
+      const hidden = shouldFoldSession({
+        state, id, dir, classification: kind, forceExpanded: Boolean(searchQuery || openedOnly),
+      });
       item.classList.toggle('fold-hidden', hidden);
     }
     const parents = new Set(rows.filter(item => item.dataset.reviewParentId && !item.classList.contains('fold-hidden'))
@@ -265,7 +271,7 @@ export function createSessionController(deps) {
   }
 
   function closeRealSession(id) {
-    const temporary = state.pendingNew.find((item) => item.token === id && item.provider && item.provider !== 'claude');
+    const temporary = state.pendingNew.find((item) => item.token === id);
     if (temporary) {
       state.pendingNew = state.pendingNew.filter((item) => item !== temporary);
       terminalController.closeTab(id);
@@ -304,14 +310,23 @@ export function createSessionController(deps) {
     const historyByID = new Map(rows.map(item => [item.id, item]));
     const historyIDs = new Set(rows.filter(item => !pendingTokens.has(item.id)).map(item => item.id));
     const native = identities.nativeRows(historyIDs);
-    const temporarySessions = state.pendingNew
-      .filter((item) => item.provider && item.provider !== 'claude')
+    const temporarySessions = [...state.pendingNew]
+      .reverse()
       .filter((item) => isOpened({ id: item.token, temporary: true }))
-      .map((item) => ({ id: item.token, dir: item.dir, name: item.name, provider: item.provider,
-        updatedAtMs: Math.max(sessionTimestamp(item), sessionTimestamp(historyByID.get(item.observedID))),
-        temporary: true, time: item.provider === 'antigravity'
-          ? (item.ambiguous ? '会话已切换 · 暂不恢复' : '退出时确认保存 · 下次启动恢复')
-          : item.identityKnown ? '等待 Codex 保存会话 · 暂不恢复' : '正在建立 Codex 会话' }));
+      .map((item) => {
+        const provider = item.provider || 'claude';
+        const name = item.name || state.terminals.get(item.token)?.labelText || '新会话';
+        return {
+          id: item.token, dir: item.dir, name, provider,
+          updatedAtMs: Math.max(sessionTimestamp(item), sessionTimestamp(historyByID.get(item.observedID))),
+          temporary: true,
+          time: provider === 'antigravity'
+            ? (item.ambiguous ? '会话已切换 · 暂不恢复' : '退出时确认保存 · 下次启动恢复')
+            : provider === 'claude'
+              ? '等待 Claude 首条消息 · 配对后保存'
+              : item.identityKnown ? '等待 Codex 保存会话 · 暂不恢复' : '正在建立 Codex 会话',
+        };
+      });
     const hierarchy = reviewHierarchy([...visibleHistory(rows).filter(item => !pendingTokens.has(item.id) && !observedAntigravity.has(item.id)), ...native, ...temporarySessions], state.reviewSessions, state, rows);
     return orderNavigationSessions(hierarchy, { isOpened });
   }
@@ -329,13 +344,13 @@ export function createSessionController(deps) {
   }
 
   function renderNavigation({ syncPicker = true } = {}) {
-    agentRing.close();
     navigationEmpty = false;
     const snapshot = navigationSessions();
     const projectStats = projectNavigationStats(snapshot, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) });
     const visibleList = retainReviewParents(snapshot, snapshot.filter(item => (!openedOnly || isOpened(item)) && matchesSearch(item)));
     const projectDirs = state.projects.filter(dir => (!searchQuery || dir.toLocaleLowerCase().includes(searchQuery))
       && (!openedOnly || visibleList.some(item => dirIdentity(item.dir) === dirIdentity(dir))));
+    const openRingDir = agentRing.getDirectory?.();
     if (!state.collapseAllDone && history.getRows().length) {
       state.collapseAllDone = true;
       for (const session of snapshot) state.collapsedDirs.add(dirIdentity(session.dir));
@@ -365,6 +380,14 @@ export function createSessionController(deps) {
       usageByProject: state.usageByProject,
       projectStats,
     });
+    if (openRingDir) {
+      const targetId = dirIdentity(openRingDir);
+      const nextPlus = [...(listRoot.querySelectorAll?.('.group-head') || [])]
+        .find((head) => dirIdentity(head.dataset?.dir || '') === targetId)
+        ?.querySelector?.('.plus') || null;
+      if (nextPlus) agentRing.rebindAnchor?.(nextPlus);
+      else agentRing.close();
+    }
     if (!listRoot.children.length) renderEmptyNavigation();
     if (openedButton) {
       openedButton.textContent = '已打开 ' + [...state.terminals.values()].filter(item => item && !item.exited).length;
@@ -394,7 +417,7 @@ export function createSessionController(deps) {
       terminalController.openTab(token, label);
       const terminal = state.terminals.get(token);
       if (terminal) { terminal.dir = dir; terminal.provider = provider; }
-      state.pendingNew.push(provider === 'claude' ? { token, dir } : { token, dir, provider, name: label, updatedAtMs: nowFn() });
+      state.pendingNew.push({ token, dir, provider, name: label, updatedAtMs: nowFn() });
       if (provider === 'codex') identities.refreshObservations();
       if (provider !== 'claude') renderSessions(history.getRows());
       else renderNavigation();
@@ -445,14 +468,18 @@ export function createSessionController(deps) {
   }
 
   function chooseNewAgent(dir, event) {
+    if (workspaceRoot?.inert) return;
     hideContextMenu();
     if (providers.length === 1) { agentRing.close();return startNew(dir, providers[0].id); }
     agentRing.open(dir, providers, event);
   }
 
   function addContextItem(label, callback, danger) {
-    const item = el('div', 'ctx-item' + (danger ? ' danger' : ''), label);
-    item.addEventListener('click', () => {
+    const item = el('button', 'ctx-item' + (danger ? ' danger' : ''), label);
+    item.type = 'button';
+    item.setAttribute?.('role', 'menuitem');
+    item.addEventListener('click', (event) => {
+      event?.stopPropagation?.();
       hideContextMenu();
       return callback();
     });
@@ -460,7 +487,9 @@ export function createSessionController(deps) {
   }
 
   function showContextMenu(x, y, target) {
+    if (workspaceRoot?.inert) return;
     agentRing.close();
+    hideContextMenu();
     contextMenu.innerHTML = '';
     if (target.type === 'directory') {
       addContextItem(target.favorite ? '取消收藏' : '添加收藏', () => toggleProjectFavorite(target));
@@ -483,9 +512,25 @@ export function createSessionController(deps) {
       if (!restrictedTemporary && !target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false)) addContextItem('重命名…', () => renameSession(target));
       if (!target.temporary && !target.deletionPending) addContextItem('归档（不再显示）', () => deleteSession(target), true);
     }
-    contextMenu.style.left = Math.min(x, windowRef.innerWidth - 160) + 'px';
-    contextMenu.style.top = Math.min(y, windowRef.innerHeight - 140) + 'px';
+    if (!contextMenu.children.length) {
+      hideContextMenu();
+      return;
+    }
+    contextMenuFocus = documentRef.activeElement || null;
+    contextMenuOpen = true;
     contextMenu.style.display = 'block';
+    const rect = contextMenu.getBoundingClientRect?.();
+    const width = rect?.width || 210;
+    const height = rect?.height || Math.max(44, contextMenu.children.length * 36 + 12);
+    const maxX = Math.max(8, (windowRef.innerWidth || 1000) - width - 8);
+    const maxY = Math.max(8, (windowRef.innerHeight || 800) - height - 8);
+    contextMenu.style.left = Math.max(8, Math.min(x, maxX)) + 'px';
+    contextMenu.style.top = Math.max(8, Math.min(y, maxY)) + 'px';
+    documentRef.addEventListener?.('keydown', onContextMenuKeydown, true);
+    documentRef.addEventListener?.('pointerdown', onContextMenuOutside, true);
+    listRoot?.addEventListener?.('scroll', onContextMenuDismiss);
+    windowRef.addEventListener?.('resize', onContextMenuDismiss);
+    contextMenu.children[0]?.focus?.({ preventScroll: true });
   }
 
   async function syncAntigravitySession(target) {
@@ -549,8 +594,64 @@ export function createSessionController(deps) {
     }
   }
 
-  function hideContextMenu() {
+  function onContextMenuDismiss() {
+    hideContextMenu();
+  }
+
+  function onContextMenuOutside(event) {
+    if (contextMenu.contains?.(event.target)) return;
+    hideContextMenu();
+  }
+
+  function onContextMenuKeydown(event) {
+    if (!contextMenuOpen) return;
+    if (workspaceRoot?.inert) {
+      hideContextMenu();
+      return;
+    }
+    const items = [...(contextMenu.children || [])].filter((node) => !node.disabled && !node.hidden);
+    const active = documentRef.activeElement;
+    if (active && active !== contextMenu && !items.includes(active) && !contextMenu.contains?.(active)) return;
+    if (event.key === 'Escape') {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      hideContextMenu({ restoreFocus: true });
+      return;
+    }
+    if (event.key === 'Tab') {
+      hideContextMenu();
+      return;
+    }
+    if (!items.length) return;
+    const current = items.indexOf(active);
+    let next = -1;
+    if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % items.length;
+    else if (event.key === 'ArrowUp') next = current <= 0 ? items.length - 1 : current - 1;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = items.length - 1;
+    if (next >= 0) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      items[next]?.focus?.({ preventScroll: true });
+    }
+  }
+
+  function dismissTransientMenus() {
+    hideContextMenu();
+    agentRing.close();
+  }
+
+  function hideContextMenu({ restoreFocus = false } = {}) {
+    if (!contextMenuOpen && contextMenu.style.display !== 'block') return;
+    contextMenuOpen = false;
     contextMenu.style.display = 'none';
+    documentRef.removeEventListener?.('keydown', onContextMenuKeydown, true);
+    documentRef.removeEventListener?.('pointerdown', onContextMenuOutside, true);
+    listRoot?.removeEventListener?.('scroll', onContextMenuDismiss);
+    windowRef.removeEventListener?.('resize', onContextMenuDismiss);
+    const prev = contextMenuFocus;
+    contextMenuFocus = null;
+    if (restoreFocus && prev?.isConnected !== false) prev?.focus?.({ preventScroll: true });
   }
 
   async function renameSession(target) {
@@ -603,7 +704,12 @@ export function createSessionController(deps) {
   }
 
   async function deleteSession(target) {
-    if (!windowRef.confirm('归档会话（不再显示）？\n会话文件不会被删除，可随时在顶部「归档」中恢复。')) return;
+    const opened = isOpened(target);
+    const label = target.name ? `「${target.name}」` : '此会话';
+    const note = opened
+      ? `归档会话 ${label}（不再显示）？\n当前已打开的终端连接也会立即关闭；会话文件不会被删除，可随时在左下角「归档」中恢复。`
+      : `归档会话 ${label}（不再显示）？\n会话文件不会被删除，可随时在左下角「归档」中恢复。`;
+    if (!windowRef.confirm(note)) return;
     try {
       await backend.DeleteSession(target.id);
     } catch (error) {
@@ -613,7 +719,7 @@ export function createSessionController(deps) {
     closeRealSession(target.id);
     state.sessionNames.delete(target.id);
     await loadSessions();
-    setStatus('已归档（不再显示）: ' + target.name, 'warn');
+    setStatus('已归档（不再显示）: ' + target.name, 'ok');
   }
 
   function setEyeIcon(off) {
@@ -653,6 +759,7 @@ export function createSessionController(deps) {
 
   function stop() {
     agentRing.stop();
+    hideContextMenu();
     syncingAntigravity.clear();
     identities.pause();
     archive.closeView();
@@ -677,11 +784,12 @@ export function createSessionController(deps) {
   });
   paintEye();
   bindProjectButton();
-  documentRef.addEventListener('click', hideContextMenu);
-  windowRef.addEventListener('blur', hideContextMenu);
+  documentRef.addEventListener('click', onContextMenuDismiss);
+  windowRef.addEventListener('blur', onContextMenuDismiss);
 
   return {
     closeRealSession,
+    dismissTransientMenus,
     initialize,
     loadSessions,
     openFromList,

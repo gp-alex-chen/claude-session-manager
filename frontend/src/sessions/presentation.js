@@ -17,9 +17,16 @@ export function sessionPresentation(state, id, classification = 'idle') {
   const backgroundTasks = live ? agent?.backgroundTasks ?? 0 : 0;
   const statusText = backgroundTasks > 0 ? `${label} · ${backgroundTasks} 个后台任务运行中` : label;
   return {
-    kind, label, statusText, unread: state.unreadSessions.has(id),
+    kind, label, statusText, live, unread: state.unreadSessions.has(id),
     hideTime: ['working', 'open', 'unknown-open', 'blocked', 'bg'].includes(kind),
   };
+}
+
+export function shouldFoldSession({ state, id, dir, classification = 'idle', forceExpanded = false }) {
+  if (forceExpanded || !state.collapsedDirs.has(dir)) return false;
+  if (state.eyeGlobalOff) return true;
+  const info = sessionPresentation(state, id, classification);
+  return !info.live && info.kind === 'idle';
 }
 
 export function projectNavigationStats(list, state, { identify = dir => dir, classify = () => 'idle' } = {}) {

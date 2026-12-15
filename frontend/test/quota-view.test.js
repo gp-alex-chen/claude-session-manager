@@ -174,7 +174,8 @@ test('hiding, API mode and stopping release pace timers across provider changes 
   f.view.render(input([windowAt(300, 0.5)]));
   assert.equal(f.timers.size, 1);
   f.view.render({ provider: null });
-  assert.equal(f.root.hidden, true);
+  assert.equal(f.root.hidden, false);
+  assert.equal(f.button.children[0].textContent, '订阅额度 · 跟随会话');
   assert.equal(f.timers.size, 0);
   f.view.render({ ...input([windowAt(10080, 0.25)]), provider: 'claude' });
   assert.match(f.button.title, /^Claude/);
@@ -352,4 +353,28 @@ test('reset card unknown metadata stays distinct from no cards and pending uses 
  f.view.render({ ...input([]), resetDetails: { snapshot: { resetCredits: { availableCount: 0, credits: [] } }, offerToken: 'pending', pending: true, pendingCreditId: 'original' } });
  assert.equal(findNodes(f.panel, 'quota-credit-use').length, 0);
  findNodes(f.panel, 'quota-credit-retry')[0].dispatch('click'); assert.deepEqual(f.uses, [['pending', 'original']]); f.view.stop();
+});
+
+test('inline reset credit confirmation renders inside the selected card and low quota bars get warning classes', () => {
+  const f = fixture(); f.view.start();
+  const summary = {
+    availableCount: 1,
+    credits: [{ id: 'card-1', status: 'available', resetType: 'codexRateLimits', expiresAt: null, title: '重置卡 A' }],
+  };
+  f.view.render({
+    provider: 'codex',
+    snapshot: { status: 'available', windows: [windowAt(300, 0.5, 85), windowAt(10080, 0.5, 97)] },
+    resetDetails: { snapshot: { resetCredits: summary }, offerToken: 'tok-1' },
+  });
+  const allIn = (node) => [node, ...(node.children || []).flatMap(allIn)];
+  const fills = allIn(f.button).filter(node => String(node.className || '').split(' ').includes('quota-summary-fill'));
+  assert.equal(fills.length, 2);
+  assert.match(fills[0].className, /is-warn/);
+  assert.match(fills[1].className, /is-danger/);
+
+  f.button.dispatch('click');
+  findNodes(f.panel, 'quota-credit-use')[0].dispatch('click');
+  const card = findNodes(f.panel, 'quota-credit')[0];
+  assert.equal(findNodes(card, 'quota-credit-confirmation').length, 1, 'confirmation should mount inline inside the selected credit card');
+  f.view.stop();
 });

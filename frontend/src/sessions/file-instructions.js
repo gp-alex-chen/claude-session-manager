@@ -154,13 +154,13 @@ export function createFileInstructionController({state, backend, documentRef, el
       activeTaskID = prepared.id;
       const result = await backend.SendFileInstruction(prepared.id, providerCapabilities(state, selected.provider).fileSendMode === 'terminal_guarded');
       if (target !== selected || current !== generation) return;
-      if (continuation && result.stage === 'canceled') attempted = false;
+      if (result.stage === 'canceled') attempted = false;
       message.textContent = result.message || '发送状态已保存';setStatus?.(message.textContent, result.stage === 'accepted' ? 'ok' : 'warn');
     } catch (error) {
       if (target === selected && current === generation) {
-        if (continuation && !activeTaskID) {
+        if (!activeTaskID) {
           attempted = false;
-          message.textContent = '无法准备复审投递：' + error;
+          message.textContent = (continuation ? '无法准备复审投递：' : '无法准备发送：') + error;
         } else message.textContent = '发送未确认：' + error + '；请先核对目标会话和投递记录。';
       }
     }

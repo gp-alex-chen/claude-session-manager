@@ -134,6 +134,7 @@ function fixture(options = {}) {
     settingsButton,
     themeButton,
     settingsMenu,
+    workspaceRoot: options.workspaceRoot,
     documentRef,
     windowRef,
     storage,
@@ -154,6 +155,7 @@ function fixture(options = {}) {
     settingsButton,
     themeButton,
     settingsMenu,
+    workspaceRoot: options.workspaceRoot,
     documentRef,
     windowRef,
     storage,
@@ -689,5 +691,28 @@ test('settings start and stop do not accumulate listeners', () => {
   assert.equal(fixtureData.settingsButton.listenerAdds.get('click'), 2);
   assert.equal(fixtureData.categoryButtons[0].listenerAdds.get('click'), 2);
   assert.equal(fixtureData.categoryButtons[0].listeners.size, 1);
+  fixtureData.controller.stop();
+});
+
+test('settings dialog locks workspace inert via shared modal behavior and shows inline shell failure feedback', async () => {
+  const workspaceRoot = new FakeNode();
+  const fixtureData = fixture({
+    workspaceRoot,
+    SetShell: async () => { throw new Error('shell write denied'); },
+  });
+  fixtureData.controller.start();
+  fixtureData.controller.open('terminal');
+  await fixtureData.controller.build();
+  assert.equal(workspaceRoot.inert, true);
+  assert.equal(fixtureData.panels.terminal.hidden, false);
+  const pwshCard = childWith(fixtureData.panels.terminal, 'shell', 'pwsh');
+  await pwshCard.listeners.get('click')();
+  const feedback = allNodes(fixtureData.panels.terminal).find((node) => String(node.className || '').includes('settings-shell-feedback'));
+  assert.ok(feedback);
+  assert.equal(feedback.hidden, false);
+  assert.match(feedback.className, /is-error/);
+  assert.match(feedback.textContent, /shell write denied/);
+  fixtureData.controller.close();
+  assert.equal(workspaceRoot.inert, false);
   fixtureData.controller.stop();
 });

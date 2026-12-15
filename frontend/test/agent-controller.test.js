@@ -363,3 +363,76 @@ test('status key and classification capabilities are independent and override bu
     assert.equal(f.controller.classifyAgent(key), expectedKind, provider);
   }
 });
+
+test('toast stack queues up to 3 concurrent notices, jumps to session on click, and supports manual dismiss', () => {
+  const created = new Map();
+  const makeNode = (tag) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      textContent: '',
+      children: [],
+      parentNode: null,
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        contains: (n) => classes.has(n),
+      },
+      setAttribute() {},
+      addEventListener: (name, fn) => listeners.set(name, fn),
+      emit: (name, event = {}) => listeners.get(name)?.(event),
+      appendChild(child) {
+        child.parentNode = this;
+        this.children.push(child);
+        if (child.id) created.set(child.id, child);
+        return child;
+      },
+      remove() {
+        if (!this.parentNode) return;
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        this.parentNode = null;
+      },
+    };
+    return node;
+  };
+  const body = makeNode('body');
+  const documentRef = {
+    body,
+    createElement: makeNode,
+    getElementById: (id) => created.get(id) || null,
+  };
+  const jumped = [];
+  const controller = createAgentController({
+    state: createAppState(),
+    GetAgents: async () => [],
+    DebugLog: () => {},
+    NotifyBeep: () => {},
+    setStatus: () => {},
+    listRoot: null,
+    documentRef,
+    onToastSelect: (id) => jumped.push(id),
+    setTimeoutFn: () => 1,
+    clearTimeoutFn: () => {},
+  });
+  controller.showToast('完成 1', { sessionId: 's-1' });
+  controller.showToast('完成 2', { sessionId: 's-2' });
+  controller.showToast('完成 3', { sessionId: 's-3' });
+  controller.showToast('完成 4', { sessionId: 's-4' });
+  const stack = created.get('toast-stack');
+  assert.ok(stack);
+  assert.equal(stack.children.length, 3);
+  assert.deepEqual(stack.children.map((item) => item.children[0].textContent), ['完成 2', '完成 3', '完成 4']);
+
+  // Clicking actionable toast jumps to that session and dismisses the item.
+  stack.children[0].children[0].emit('click');
+  assert.deepEqual(jumped, ['s-2']);
+  assert.equal(stack.children.length, 2);
+
+  // Clicking dismiss button removes item without jumping.
+  stack.children[0].children[1].emit('click', { stopPropagation() {} });
+  assert.deepEqual(jumped, ['s-2']);
+  assert.equal(stack.children.length, 1);
+});

@@ -6,7 +6,7 @@ import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
 const DEFAULT_INSTRUCTION = '请读取这份审核报告，并在当前会话反馈核对结果。';
 
 export function createReviewFeedbackController({state, backend, documentRef, el, setStatus, workspaceRoot, onOpenParent, onFocusParent, onFileFeedback, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout}) {
-  let overlay, dialog, body, reportPreview, meta, reportLocation, message, history, send, closeButton, refreshButton, parentButton;
+  let overlay, dialog, body, reportPreview, meta, reportLocation, message, history, send, closeButton, cancelButton, refreshButton, parentButton;
   let target = null, view = null, generation = 0, busy = false, loading = null, timer = null;
   let modal;
   let pendingDelivery = false, receiptPending = false, receiptDelay = 1500;
@@ -35,8 +35,8 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
     message = el('p', 'review-note');message.setAttribute('role', 'status');
     history = el('div', 'review-feedback-history');history.setAttribute('aria-label', '反馈投递记录');
     const footer = el('div', 'review-footer');
-    const cancel = button('关闭', 'review-secondary', close);send = button('确认发送给原会话', 'review-primary', queue);send.id = 'review-feedback-send';
-    footer.append(cancel, send);
+    cancelButton = button('关闭', 'review-secondary', close);send = button('确认发送给原会话', 'review-primary', queue);send.id = 'review-feedback-send';
+    footer.append(cancelButton, send);
     dialog.append(header, meta, reportLocation, actions, details, field('待回传意见（可选）', body), message, history, footer);
     overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
@@ -47,7 +47,7 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
     const readingReport = loading === 'report';
     send.disabled = busy || readingReport || !view?.report;
     send.textContent = busy ? '正在准备…' : view?.canSendFile && onFileFeedback ? body.value.trim() ? '回传报告与意见…' : '回传审核报告…' : view?.canAutoSend ? '确认发送给原会话' : '保存反馈（待发送）';
-    closeButton.disabled = busy;refreshButton.disabled = busy || readingReport;parentButton.disabled = busy || !view;
+    closeButton.disabled = cancelButton.disabled = busy;refreshButton.disabled = busy || readingReport;parentButton.disabled = busy || !view;
     body.disabled = busy || readingReport;
   }
   function renderHistory() {
@@ -101,11 +101,12 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
     pendingDelivery = true;clearReceiptTimer();
     return settleDelivery();
   }
-  async function load(capture = false, keepBody = false) {
+  async function load(capture = false, keepBody = false, rethrow = false) {
     if(!target || (busy && !keepBody)) return;
     const selected = target, request = ++generation;
     pendingDelivery = false;clearReceiptTimer();
     loading = keepBody ? 'status' : 'report';update();
+    let thrown = false;
     try {
       const capturedReport = capture ? await backend.CaptureReviewReport(selected.reviewId) : null;
       let result = await backend.GetReviewFeedbackView(selected.reviewId);
@@ -127,13 +128,33 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
       }
       renderHistory();
       if(!result.report && !capture && !keepBody) {
-        try {if(request === generation && target === selected) {loading = null;return load(true);}}
-        catch(error) {if(request === generation) message.textContent = '尚无已保存的报告。可在审核结束后点击“读取最新报告”。';}
+        try {
+          if(request === generation && target === selected) {
+            loading = null;
+            await load(true, false, true);
+            return;
+          }
+        } catch(error) {
+          if(target === selected && !overlay.hidden) {
+            const detail = String(error?.message || error || '');
+            const missingReport = /尚未保存报告|尚未找到报告|no report/i.test(detail);
+            message.textContent = missingReport
+              ? '尚无已保存的报告。可在审核结束后点击“读取最新报告”。'
+              : '读取失败：' + error;
+          }
+        }
       }
     } catch(error) {
+      if (rethrow) { thrown = true; throw error; }
       if(request === generation && !overlay.hidden && (!keepBody || !view)) message.textContent = '读取失败：' + error;
     }
-    finally {if(request === generation) {loading = null;update();return settleDelivery();}}
+    finally {
+      if(request === generation) {
+        loading = null;update();
+        if (!thrown) return settleDelivery();
+        void settleDelivery();
+      }
+    }
   }
   async function queue() {
     if(send.disabled || busy || !view?.report) return;
@@ -177,10 +198,10 @@ export function createReviewFeedbackController({state, backend, documentRef, el,
   }
   async function open(session) {
     ensure();if(busy || !session.reviewId) return;
-    generation++;target = {...session};view = null;body.value = '';reportPreview.textContent = '';reportLocation.textContent = '';history.innerHTML = '';message.textContent = '正在读取审核结果…';
+    generation++;target = {...session};view = null;body.value = '';meta.textContent = '';meta.title = '';reportPreview.textContent = '';reportLocation.textContent = '';history.innerHTML = '';message.textContent = '正在读取审核结果…';
     clearReceiptTimer();pendingDelivery = false;receiptPending = false;receiptDelay = 1500;deferredFileTargets.clear();
     if(reportPreview.parentElement) reportPreview.parentElement.open = false;
-    modal.open();
+    modal.open(closeButton);
     const selected = target;
     await load(false);if(overlay.hidden || target !== selected) return;body.focus();
   }

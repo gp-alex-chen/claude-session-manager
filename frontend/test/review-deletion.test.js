@@ -67,3 +67,48 @@ test('duplicate clicks cannot submit native deletion twice while the first respo
  const first=f.q('.review-delete-confirm').click();await f.q('.review-delete-confirm').click();assert.equal(calls,1);
  complete({stage:'deleted'});await first;assert.equal(f.removed.length,1);
 });
+
+test('reopening deletion dialog clears previous target details while loading and provides header close button', async () => {
+  let resolveSecond;
+  const f = fixture({
+    GetReviewDeleteInfo: (id) => id === 'first'
+      ? Promise.resolve({id: 'first-native', name: '旧目标', provider: 'claude', dir: 'old-dir', supported: true, exists: true})
+      : new Promise(resolve => { resolveSecond = resolve; }),
+  });
+  f.controller.open({reviewId: 'first'});
+  await Promise.resolve();
+  assert.match(f.q('.review-delete-details').textContent, /first-native/);
+  f.controller.close();
+  f.controller.open({reviewId: 'second'});
+  assert.equal(f.q('.review-delete-details').textContent, '', 'stale details must be cleared immediately on reopen');
+  assert.ok(f.q('.review-close'), 'deletion dialog should expose a header close button');
+  resolveSecond({id: 'second-native', name: '新目标', provider: 'codex', dir: 'new-dir', supported: true, exists: true});
+  await Promise.resolve();
+  assert.match(f.q('.review-delete-details').textContent, /second-native/);
+});
+
+test('refresh failure clears stale deletion info, disables confirm button, and resets scope text', async () => {
+  let fail = false;
+  const f = fixture({
+    GetReviewDeleteInfo: async () => {
+      if (fail) throw Error('后端核验超时');
+      return {id: 'first-native', name: '旧目标', provider: 'claude', dir: 'old-dir', supported: true, running: true, exists: true};
+    },
+  });
+  f.controller.open({reviewId: 'first'});
+  await Promise.resolve();
+  assert.match(f.q('.review-note').textContent, /关闭审核终端/);
+  assert.equal(f.q('.review-delete-confirm').disabled, false);
+
+  fail = true;
+  f.controller.close();
+  f.controller.open({reviewId: 'second'});
+  assert.match(f.q('.review-note').textContent, /将永久删除该审核会话/);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(f.q('.review-delete-confirm').disabled, true, 'failed load must clear stale info and disable confirm');
+  assert.match(f.q('.review-note').textContent, /将永久删除该审核会话/);
+  assert.match(f.q('.review-error').textContent, /后端核验超时/);
+  await f.q('.review-delete-confirm').click();
+  assert.equal(f.calls.length, 0);
+});
