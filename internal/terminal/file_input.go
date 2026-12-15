@@ -36,7 +36,7 @@ func (m *Manager) FileInputUnchanged(token string, ticket *FileInputTicket) bool
 		return false
 	}
 	defer r.mu.Unlock()
-	return !r.closed && r.pty != nil && r.inputRevision == ticket.revision
+	return !r.closed && !r.exitRecorded && r.pty != nil && r.inputRevision == ticket.revision
 }
 
 func (m *Manager) PrepareFileInput(token string) (*FileInputTicket, error) {
@@ -52,7 +52,7 @@ func (m *Manager) PrepareFileInput(token string) (*FileInputTicket, error) {
 	defer r.opMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.pty == nil {
+	if r.closed || r.exitRecorded || r.pty == nil {
 		return nil, errors.New("目标终端已关闭")
 	}
 	ticket := &FileInputTicket{ref: r, revision: r.inputRevision}
@@ -84,9 +84,9 @@ func (m *Manager) SubmitFileInput(token string, ticket *FileInputTicket, text st
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.Lock()
-	p, closed := r.pty, r.closed
+	p, alive := r.pty, !r.closed && !r.exitRecorded
 	r.mu.Unlock()
-	if p == nil || closed || r.inputRevision != ticket.revision {
+	if p == nil || !alive || r.inputRevision != ticket.revision {
 		return 0, errors.New("终端输入已变化，请重新确认输入区")
 	}
 	if err := guard(); err != nil {

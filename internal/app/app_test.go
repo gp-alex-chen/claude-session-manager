@@ -97,11 +97,16 @@ func TestClaudeCommandShellSelection(t *testing.T) {
 	if _, err := a.StartNew(`C:\sessions`); err != nil {
 		t.Fatal(err)
 	}
-	if startedCommand != `pwsh -NoLogo -NoExit -Command "claude "` {
-		t.Fatalf("pwsh new command = %q", startedCommand)
+	wantNew := `pwsh -NoLogo -Command "$global:LASTEXITCODE = $null; claude; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }"`
+	if startedCommand != wantNew {
+		t.Fatalf("pwsh new command = %q, want %q", startedCommand, wantNew)
 	}
-	if got, err := a.claudeCmd("abc"); err != nil || got != `pwsh -NoLogo -NoExit -Command "claude -r abc"` {
-		t.Fatalf("pwsh resume command = %q", got)
+	wantResume := `pwsh -NoLogo -Command "$global:LASTEXITCODE = $null; claude -r abc; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }"`
+	if got, err := a.claudeCmd("abc"); err != nil || got != wantResume {
+		t.Fatalf("pwsh resume command = %q, want %q", got, wantResume)
+	}
+	if strings.Contains(startedCommand, "-NoExit") {
+		t.Fatalf("pwsh command must not use -NoExit: %q", startedCommand)
 	}
 }
 
@@ -165,8 +170,9 @@ func TestStartSessionValidatesIDsBeforePowerShellCommandConstruction(t *testing.
 	if _, err := a.StartSession("safe-id", `C:\work`); err != nil {
 		t.Fatalf("valid PowerShell session ID was rejected: %v", err)
 	}
-	if len(started) != 1 || started[0] != `pwsh -NoLogo -NoExit -Command "claude -r safe-id"` {
-		t.Fatalf("PowerShell session command = %v", started)
+	wantSafe := `pwsh -NoLogo -Command "$global:LASTEXITCODE = $null; claude -r safe-id; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }"`
+	if len(started) != 1 || started[0] != wantSafe {
+		t.Fatalf("PowerShell session command = %v, want %q", started, wantSafe)
 	}
 	started = nil
 	if _, err := a.StartSession("safe-id&whoami", `C:\work`); err == nil {

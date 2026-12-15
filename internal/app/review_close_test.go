@@ -67,7 +67,7 @@ func (p *reviewClosingPTY) Close() error {
 func TestReviewAutoCloseCleanupAndExitCompleteBeforeNativeDeleteAndRestart(t *testing.T) {
 	a, s, p, rec := reviewDeletionFixture(t)
 	var cleanup, exits atomic.Int32
-	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{Exit: func(string) { exits.Add(1) }}, s.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
+	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{Exit: func(string, terminal.ExitInfo) { exits.Add(1) }}, s.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
 	if err := a.terms.StartWithOptions(rec.RuntimeToken, "fixture", rec.Dir, nil, func() { cleanup.Add(1) }); err != nil {
 		t.Fatal(err)
 	}

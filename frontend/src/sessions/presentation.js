@@ -6,6 +6,15 @@ export function sessionPresentation(state, id, classification = 'idle') {
   const token = state.realToNew.get(id) || id;
   const agent = state.runningAgents.get(id) || state.runningAgents.get(token);
   const live = Boolean(terminal && !terminal.exited);
+  const exitedTempAbnormal = Boolean(
+    terminal?.exited && terminal.exitInfo?.abnormal && terminal.token?.startsWith?.('new-') && !terminal.reopenId,
+  );
+  if (exitedTempAbnormal) {
+    return {
+      kind: 'failed', label: '异常退出', statusText: '异常退出', live: false,
+      unread: state.unreadSessions.has(id), hideTime: false,
+    };
+  }
   const kind = classification === 'idle' && live ? 'unknown-open' : classification;
   const labels = {
     working: '执行中', open: '等待输入', 'unknown-open': '状态未知',

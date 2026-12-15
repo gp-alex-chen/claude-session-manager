@@ -53,7 +53,7 @@ func (m *Manager) ClaimCloseSession(token string, validate func() bool) (func() 
 			m.persistWithRetry(ids)
 			if !replacement {
 				if cb := m.callbacks(); cb.Exit != nil {
-					cb.Exit(token)
+					cb.Exit(token, ExitInfo{Killed: true})
 				}
 			}
 		})

@@ -1909,9 +1909,9 @@ test('session restoration uses the session directory instead of the project list
   assert.deepEqual(started, [['real', sessionDir]]);
 });
 
-test('openFromList activates existing, rebuilds exited, and cleans failed starts', async () => {
+test('openFromList activates existing, preserves exited on reopen failure, cleans failed fresh starts, and rebuilds exited on success', async () => {
   const fixture = makeFixture({ StartSession: async (id) => {
-    if (id === 'bad') throw new Error('failed');
+    if (id === 'bad' || id === 'fresh-bad') throw new Error('failed');
   } });
   fixture.state.unreadSessions.add('running');
   fixture.terminalController.openTab('running', 'Running');
@@ -1920,15 +1920,26 @@ test('openFromList activates existing, rebuilds exited, and cleans failed starts
   assert.equal(fixture.state.terminals.get('running').dir, 'work');
   assert.equal(fixture.state.unreadSessions.has('running'), false);
 
+  // Reopen failure on an exited terminal must preserve its last screen.
   const exited = fixture.terminalController.openTab('bad', 'Bad');
   exited.exited = true;
-  await fixture.controller.openFromList(session('bad'));
-  assert.deepEqual(fixture.terminalController.disposed, ['bad', 'bad']);
-  assert.equal(fixture.state.terminals.has('bad'), false);
+  assert.equal(await fixture.controller.openFromList(session('bad')), false);
+  assert.equal(fixture.state.terminals.get('bad'), exited);
+  assert.deepEqual(fixture.terminalController.disposed, []);
 
-  await fixture.controller.openFromList(session('good'));
-  assert.equal(fixture.state.terminals.has('good'), true);
+  // Failed fresh start still cleans up its tentative tab.
+  assert.equal(await fixture.controller.openFromList(session('fresh-bad')), false);
+  assert.equal(fixture.state.terminals.has('fresh-bad'), false);
+  assert.deepEqual(fixture.terminalController.disposed, ['fresh-bad']);
+
+  // Successful reopen of an exited terminal replaces it with a fresh live session.
+  const exitedGood = fixture.terminalController.openTab('good', 'Good');
+  exitedGood.exited = true;
+  assert.equal(await fixture.controller.openFromList(session('good')), true);
+  assert.notEqual(fixture.state.terminals.get('good'), exitedGood);
+  assert.equal(fixture.state.terminals.get('good').exited, false);
   assert.equal(fixture.state.terminals.get('good').dir, 'work');
+  assert.deepEqual(fixture.terminalController.disposed, ['fresh-bad', 'good']);
 });
 
 test('pane-aware opening assigns sessions without using the legacy single-terminal activation', async () => {
@@ -2883,4 +2894,66 @@ test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and c
   f.workspaceRoot.inert = true;
   for (const fn of docListeners.get('keydown') || []) fn({ key: 'End', preventDefault() {}, stopPropagation() {} });
   assert.equal(menu.style.display, 'none');
+});
+
+test('reopenSession restores an exited paired session in the same pane and sidebar reopen clears crashed ghost tabs', async () => {
+  const started = [];
+  const shown = [];
+  const paneAssignments = new Map([['pane-1', 'new-antigravity-crashed']]);
+  const f = makeFixture({
+    projectResults: [['D:/plug/fyne-sidebar']],
+    listResults: [[{ id: 'antigravity:b22', provider: 'antigravity', dir: 'D:/plug/fyne-sidebar', name: '添加右键同步功能建议' }]],
+    StartSession: async (id, dir) => { started.push([id, dir]); return id; },
+    paneController: {
+      findPaneByToken: (token) => {
+        for (const [paneId, assigned] of paneAssignments) if (assigned === token) return { id: paneId, token: assigned };
+        return null;
+      },
+      getTargetPaneId: (paneId) => paneId || 'pane-0',
+      showSession: (token, options) => {
+        shown.push([token, options]);
+        paneAssignments.set(options?.paneId || 'pane-0', token);
+      },
+      setSessionOptions() {},
+      refresh() {},
+    },
+  });
+  await f.controller.initialize();
+
+  // Case 1: Reopen button on an exited paired temporary session targets its original pane.
+  const crashed = {
+    token: 'new-antigravity-crashed',
+    reopenId: 'antigravity:b22',
+    exited: true,
+    dir: 'D:/plug/fyne-sidebar',
+    provider: 'antigravity',
+    labelText: '添加右键同步功能建议',
+  };
+  f.state.terminals.set(crashed.token, crashed);
+  const ok = await f.controller.reopenSession(crashed);
+  assert.equal(ok, true);
+  assert.equal(f.state.terminals.has('new-antigravity-crashed'), false);
+  assert.deepEqual(started, [['antigravity:b22', 'D:/plug/fyne-sidebar']]);
+  assert.equal(shown[0][0], 'antigravity:b22');
+  assert.equal(shown[0][1].paneId, 'pane-1');
+
+  // Case 2: Clicking the sidebar card while a crashed ghost tab holds that reopenId disposes the ghost and reuses its pane.
+  f.state.terminals.delete('antigravity:b22');
+  paneAssignments.set('pane-2', 'new-antigravity-ghost');
+  f.state.terminals.set('new-antigravity-ghost', {
+    token: 'new-antigravity-ghost',
+    reopenId: 'antigravity:b22',
+    exited: true,
+    dir: 'D:/plug/fyne-sidebar',
+    provider: 'antigravity',
+  });
+  const opened = await f.controller.openFromList({
+    id: 'antigravity:b22',
+    provider: 'antigravity',
+    dir: 'D:/plug/fyne-sidebar',
+    name: '添加右键同步功能建议',
+  });
+  assert.equal(opened, true);
+  assert.equal(f.state.terminals.has('new-antigravity-ghost'), false);
+  assert.equal(shown.at(-1)[1].paneId, 'pane-2');
 });

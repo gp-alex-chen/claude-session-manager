@@ -60,7 +60,7 @@ func TestTerminalOwnedResourceClosesOnceOnReplacementKillAndShutdown(t *testing.
 func TestTerminalReaderExitClosesOwnedResource(t *testing.T) {
 	var cleanup atomic.Int32
 	exited := make(chan struct{})
-	m := NewManagerWithStart(Callbacks{Exit: func(string) { close(exited) }}, nil, func(_, _ string, _, _ int, _ []string) (Pty, error) { return &fakePty{}, nil })
+	m := NewManagerWithStart(Callbacks{Exit: func(string, ExitInfo) { close(exited) }}, nil, func(_, _ string, _, _ int, _ []string) (Pty, error) { return &fakePty{}, nil })
 	if err := m.StartWithOptions("done", "cmd", ".", nil, func() { cleanup.Add(1) }); err != nil {
 		t.Fatal(err)
 	}

@@ -50,7 +50,7 @@ TheOne 只读取当前终端已确认的原生会话日志 `%USERPROFILE%\.gemin
 
 每个终端在 `%USERPROFILE%\.cache\TheOne\antigravity-runtime` 下创建独立临时目录，通过 `--settings` 指定会话配置。这个目录位于 AppData 之外，供打包与非打包的 Windows 进程共享；偏好和会话管理状态仍保存在原有应用数据目录。全局 CLI 设置和项目文件不被改写。回调借助私有 CMD shim 调用当前 TheOne 的内部状态助手；助手在 GUI、更新器和状态加载之前退出，不会启动第二个窗口。
 
-终端单独设置 PATH，使官方二进制和私有 shim 可用；同时设置 `NoDefaultCurrentDirectoryInExePath`，防止工作目录中的同名 shim 抢先执行。该设置仅影响此终端的后代进程；当前目录中的命令应显式使用相对路径。PowerShell 宿主使用 `-NoProfile`，避免用户启动配置额外运行初始化程序；后台 ACP 继续使用 `CREATE_NO_WINDOW`。
+终端单独设置 PATH，使官方二进制和私有 shim 可用；同时设置 `NoDefaultCurrentDirectoryInExePath`，防止工作目录中的同名 shim 抢先执行。该设置仅影响此终端的后代进程；当前目录中的命令应显式使用相对路径。PowerShell 宿主使用 `-NoProfile` 且不启用 `-NoExit`，在 CLI 退出后立即透传 `$LASTEXITCODE` 退出，避免进程崩溃或结束后滞留在裸 Shell 中；后台 ACP 继续使用 `CREATE_NO_WINDOW`。
 
 TheOne 为其管理的 TUI 和后台 ACP 子进程设置官方 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，禁用托管进程的后台自动更新，以避免相关辅助进程可能触发外部终端，同时避免使用中的可执行文件发生替换。该覆盖只作用于这些进程及其后代，不修改全局环境或 CLI 配置；更新 CLI 时请在自己的普通终端执行 `agy update`。开关说明见 [Google 故障排查文档](https://antigravity.google/docs/cli/troubleshooting/#resolve-self-updater-locks-and-failures)。
 

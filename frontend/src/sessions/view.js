@@ -251,7 +251,8 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
     const more = item.querySelector('.s-more');
     if (more) more.tabIndex = folded || more.hidden ? -1 : 0;
     const close = item.querySelector('.s-close');
-    const showClose = Boolean(info.live && !reviewContext && item.dataset.deletionPending !== 'true');
+    const exitedTemporary = item.dataset.exitedTemporary === 'true';
+    const showClose = Boolean((info.live || exitedTemporary) && !reviewContext && item.dataset.deletionPending !== 'true');
     if (close) {
       close.hidden = !showClose;
       close.tabIndex = folded || !showClose ? -1 : 0;
@@ -306,6 +307,7 @@ function renderSessionRow({
   item.dataset.id = session.id;
   item.dataset.provider = session.provider || 'claude';
   item.dataset.temporary = String(Boolean(session.temporary));
+  item.dataset.exitedTemporary = String(Boolean(session.exitedTemporary));
   item.dataset.deletionPending = String(Boolean(session.deletionPending));
   if (session.reviewParentId) {
     item.classList.add('review-session');

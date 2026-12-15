@@ -160,6 +160,7 @@ export function createApplication(deps) {
     onActivate: token => emitChange('terminal:activated', token ?? state.activeToken),
     onBeforeClose: completionController.dismiss,
     onExit: token => emitChange('terminal:exited', token),
+    onReopen: session => sessionController?.reopenSession?.(session),
     onDispose: token => emitChange('terminal:disposed', token),
     onShortcut: event => handleWorkspaceShortcut(event),
     workspaceRoot: nodes.app,
@@ -508,7 +509,7 @@ export function createApplication(deps) {
       if (Array.isArray(ids)) return sessionController.requestHistoryRefresh(ids).catch(() => {});
     });
     subscribe('term:data', (token, b64) => terminalController.handleData(token, b64));
-    subscribe('term:exit', (token) => terminalController.handleExit(token));
+    subscribe('term:exit', (...args) => terminalController.handleExit(...args));
     subscribe('update:state', (phase) => updateController.handleState(phase));
     subscribe('update:progress', (progress) => updateController.handleProgress(progress));
     readyPromise = preferences.initialize().then(async () => {

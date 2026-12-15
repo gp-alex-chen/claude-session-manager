@@ -200,7 +200,7 @@ func (a *App) startup(ctx context.Context) {
 		go a.lifecycle.completionBadge.Run(ctx)
 		a.terms.SetCallbacks(terminal.Callbacks{
 			Data: func(token, data string) { runtime.EventsEmit(ctx, "term:data", token, data) },
-			Exit: func(token string) { runtime.EventsEmit(ctx, "term:exit", token) },
+			Exit: func(token string, info terminal.ExitInfo) { runtime.EventsEmit(ctx, "term:exit", token, info) },
 		})
 		watcher.Start(ctx)
 		go a.runProviderEvents(ctx, dispatcher)
@@ -514,10 +514,7 @@ func (a *App) renderAgentCommand(agentID provider.ID, spec provider.LaunchSpec) 
 	}
 	if a.GetShell() == "pwsh" {
 		if a.shellAvailable("pwsh") {
-			if len(spec.Args) == 0 {
-				command += " "
-			}
-			return `pwsh -NoLogo -NoExit -Command "` + command + `"`, nil
+			return `pwsh -NoLogo -Command "$global:LASTEXITCODE = $null; ` + command + `; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }"`, nil
 		}
 		a.DebugLog("pwsh 当前不可用，会话回退 cmd 启动")
 	}

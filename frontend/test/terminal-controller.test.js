@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { createAppState } from '../src/state/app-state.js';
 import { createTerminalController } from '../src/terminal/controller.js';
+import { formatExitCode, formatExitBannerText, normalizeExitInfo } from '../src/terminal/exit-status.js';
 import { b64ToBytes, bytesToB64 } from '../src/utils.js';
 import { createTermOptions, THEMES } from '../src/themes/catalog.js';
 import { beginReferenceDrag } from '../src/sessions/reference-drag.js';
@@ -1090,4 +1091,226 @@ test('real xterm 5.5.0 intercepts Alt+2 via onShortcut with zero TermWrite bytes
   assert.equal(session.term.buffer.active.type, 'normal');
   assert.equal(backBtn.hidden, false);
   assert.equal(track.hidden, false);
+});
+
+test('exit status formatting handles normal, nonzero, signed and unsigned Windows NTSTATUS codes', () => {
+  assert.equal(formatExitCode(0), '0');
+  assert.equal(formatExitCode(1), '1');
+  assert.equal(formatExitCode(42), '42');
+  assert.equal(formatExitCode(0xC0000005), '0xC0000005（内存访问冲突）');
+  assert.equal(formatExitCode(-1073741819), '0xC0000005（内存访问冲突）');
+  assert.equal(formatExitCode(0xC00000FD), '0xC00000FD（栈溢出）');
+  assert.equal(formatExitCode(0xC0000409), '0xC0000409（栈缓冲区异常）');
+  assert.equal(formatExitCode(0xC000013A), '0xC000013A（控制台中断）');
+  assert.equal(formatExitCode(0xC0000374), '0xC0000374');
+  assert.deepEqual(normalizeExitInfo(undefined), { killed: false, hasCode: false, code: null, abnormal: false });
+  assert.deepEqual(normalizeExitInfo({ code: 0, hasCode: true }), { killed: false, hasCode: true, code: 0, abnormal: false });
+  assert.deepEqual(normalizeExitInfo({ code: 1, hasCode: true, killed: true }), { killed: true, hasCode: true, code: 1, abnormal: false });
+  assert.equal(formatExitBannerText(normalizeExitInfo({ code: 0xC0000005, hasCode: true })), '进程异常退出 · 退出码 0xC0000005（内存访问冲突）');
+});
+
+test('abnormal exit preserves terminal output, suppresses further writes, renders exit banner and reopens in place', async () => {
+  const makeNode = (tag) => {
+    const listeners = new Map();
+    const classes = new Set();
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      title: '',
+      type: '',
+      disabled: false,
+      children: [],
+      parentNode: null,
+      attributes: new Map(),
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        contains: (n) => classes.has(n),
+        toggle: (n, on) => (on ? classes.add(n) : classes.delete(n)),
+      },
+      setAttribute: (k, v) => node.attributes.set(k, String(v)),
+      appendChild: (child) => { child.parentNode = node; node.children.push(child); return child; },
+      remove: () => {
+        if (!node.parentNode) return;
+        node.parentNode.children = node.parentNode.children.filter((item) => item !== node);
+        node.parentNode = null;
+      },
+      addEventListener: (name, fn) => listeners.set(name, fn),
+      click: (ev = { stopPropagation() {} }) => listeners.get('click')?.(ev),
+    };
+    return node;
+  };
+
+  let resolveReopen;
+  const reopenCalls = [];
+  const state = createAppState();
+  const writes = [];
+  const statuses = [];
+  const exits = [];
+  const killed = [];
+  const controller = createTerminalController({
+    state,
+    backend: {
+      TermWrite: (token, b64) => writes.push({ token, b64 }),
+      TermResize() {},
+      TermKill: (token) => killed.push(token),
+    },
+    TerminalCtor: FakeTerm,
+    FitAddonCtor: FakeFit,
+    termOptions: createTermOptions(),
+    themes: THEMES,
+    setStatus: (msg, cls) => statuses.push({ msg, cls }),
+    onExit: (token) => exits.push(token),
+    onReopen: (session) => {
+      reopenCalls.push({ token: session.token, reopenId: session.reopenId, reopenNew: session.reopenNew });
+      return new Promise((resolve) => { resolveReopen = resolve; });
+    },
+    documentRef: { documentElement: { style: { setProperty() {} } }, createElement: makeNode },
+    hostFactory: () => new FakeHost(),
+    appendHost() {},
+  });
+
+  // 1. Formal session crashes with 0xC0000005.
+  const formal = controller.openTab('antigravity:b22', '添加右键同步功能建议');
+  formal.dir = 'D:/plug/fyne-sidebar';
+  formal.provider = 'antigravity';
+  controller.activate('antigravity:b22');
+  controller.handleExit('antigravity:b22', { code: 0xC0000005, hasCode: true });
+
+  assert.equal(formal.exited, true);
+  assert.equal(formal.exitInfo.abnormal, true);
+  assert.equal(formal.term.disposed, false, 'terminal screen must be preserved on exit');
+  assert.equal(formal.host.classList.contains('is-exited'), true);
+  formal.term.emitData('怎么退出了\r');
+  assert.equal(writes.length, 0, 'exited terminal must not forward input to PTY');
+  assert.match(statuses.at(-1).msg, /0xC0000005（内存访问冲突）/);
+
+  const banner = formal.host.children.find((node) => node.className === 'term-exit-banner');
+  assert.ok(banner);
+  assert.equal(banner.classList.contains('is-abnormal'), true);
+  assert.equal(banner.children[0].textContent, '进程异常退出 · 退出码 0xC0000005（内存访问冲突）');
+  const [reopenBtn, dismissBtn] = banner.children[1].children;
+  assert.equal(reopenBtn.textContent, '重新打开');
+
+  // Reopen disables button while in-flight and restores it when reopen returns false.
+  const clicking = reopenBtn.click();
+  assert.equal(reopenBtn.disabled, true);
+  assert.equal(reopenBtn.textContent, '正在重新打开…');
+  resolveReopen(false);
+  await clicking;
+  assert.equal(reopenBtn.disabled, false);
+  assert.equal(reopenBtn.textContent, '重新打开');
+  assert.deepEqual(reopenCalls[0], { token: 'antigravity:b22', reopenId: 'antigravity:b22', reopenNew: undefined });
+
+  // Dismiss button closes and disposes the exited terminal.
+  dismissBtn.click();
+  assert.equal(state.terminals.has('antigravity:b22'), false);
+  assert.deepEqual(killed, ['antigravity:b22']);
+
+  // 2. Paired temporary session crashes abnormally: mappings clear, but screen & reopenId stay.
+  const paired = controller.openTab('new-antigravity-1', '新建 AG');
+  paired.dir = 'D:/plug/fyne-sidebar';
+  paired.provider = 'antigravity';
+  state.newToReal.set('new-antigravity-1', 'antigravity:real-1');
+  state.realToNew.set('antigravity:real-1', 'new-antigravity-1');
+  controller.activate('new-antigravity-1');
+  controller.handleExit('new-antigravity-1', { code: 0xC0000005, hasCode: true });
+  assert.equal(state.newToReal.has('new-antigravity-1'), false);
+  assert.equal(state.realToNew.has('antigravity:real-1'), false);
+  assert.equal(state.terminals.get('new-antigravity-1'), paired);
+  assert.equal(paired.exited, true);
+  assert.equal(paired.reopenId, 'antigravity:real-1');
+
+  // 3. Unpaired temporary session crashes abnormally on startup: screen stays with relaunch info.
+  const fresh = controller.openTab('new-antigravity-2', 'AG 新会话');
+  fresh.dir = 'D:/plug/fyne-sidebar';
+  fresh.provider = 'antigravity';
+  state.pendingNew.push({ token: 'new-antigravity-2', dir: 'D:/plug/fyne-sidebar', provider: 'antigravity' });
+  controller.activate('new-antigravity-2');
+  controller.handleExit('new-antigravity-2', { code: 1, hasCode: true });
+  assert.equal(state.pendingNew.length, 0);
+  assert.equal(state.terminals.get('new-antigravity-2'), fresh);
+  assert.deepEqual(fresh.reopenNew, { dir: 'D:/plug/fyne-sidebar', provider: 'antigravity' });
+  const freshBanner = fresh.host.children.find((node) => node.className === 'term-exit-banner');
+  assert.equal(freshBanner.children[1].children[0].textContent, '重新启动');
+
+  // 4. Normal exit (code 0) of a temporary session still disposes cleanly as before.
+  const cleanNew = controller.openTab('new-antigravity-3', '正常退出');
+  state.pendingNew.push({ token: 'new-antigravity-3', dir: 'D:/plug/fyne-sidebar', provider: 'antigravity' });
+  controller.activate('new-antigravity-3');
+  controller.handleExit('new-antigravity-3', { code: 0, hasCode: true });
+  assert.equal(state.terminals.has('new-antigravity-3'), false);
+  assert.equal(cleanNew.term.disposed, true);
+  assert.ok(exits.includes('new-antigravity-3'));
+});
+
+test('exited terminal blocks Ctrl+Enter, paste, onData, and TermResize while keeping copy enabled', async () => {
+  const state = createAppState();
+  const writes = [];
+  const resizes = [];
+  let clipboardReads = 0;
+  const copied = [];
+  const makeNode = (tag) => {
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      title: '',
+      disabled: false,
+      children: [],
+      attributes: new Map(),
+      listeners: new Map(),
+      classList: new FakeClassList(),
+      appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+      addEventListener(name, fn) { this.listeners.set(name, fn); },
+      setAttribute(name, value) { this.attributes.set(name, value); },
+      remove() { this.removed = true; },
+    };
+    return node;
+  };
+  const controller = createTerminalController({
+    state,
+    backend: {
+      TermWrite: (token, b64) => writes.push([token, b64]),
+      TermResize: (token, cols, rows) => resizes.push([token, cols, rows]),
+      TermKill: () => {},
+    },
+    TerminalCtor: FakeTerm,
+    FitAddonCtor: FakeFit,
+    termOptions: createTermOptions(),
+    themes: THEMES,
+    readClipboard: async () => { clipboardReads += 1; return 'pasted-text'; },
+    writeClipboard: async (text) => { copied.push(text); },
+    documentRef: { documentElement: { style: { setProperty() {} } }, createElement: makeNode },
+    hostFactory: () => new FakeHost(),
+    appendHost() {},
+  });
+
+  const session = controller.openTab('claude-1', 'Claude');
+  controller.activate('claude-1');
+  resizes.length = 0;
+
+  controller.handleExit('claude-1', { code: 42, hasCode: true });
+  assert.equal(session.exited, true);
+
+  // Ordinary input, Ctrl+Enter, Ctrl+V, Shift+Insert, and stale writeTerm must all be ignored.
+  session.term.emitData('hello');
+  session.term.keyHandler({ type: 'keydown', ctrlKey: true, key: 'Enter', preventDefault() {} });
+  session.term.keyHandler({ type: 'keydown', ctrlKey: true, key: 'v', preventDefault() {} });
+  session.term.keyHandler({ type: 'keydown', shiftKey: true, key: 'Insert', preventDefault() {} });
+  controller.writeTerm(session, 'direct');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(writes, []);
+  assert.equal(clipboardReads, 0, 'exited terminal must not read clipboard on paste shortcut');
+
+  // Local fit after exit must not emit TermResize to the backend.
+  controller.fitAndSync(session);
+  assert.deepEqual(resizes, []);
+
+  // Copy shortcut still copies selected crash output.
+  session.term.selection = 'fatal error 0xC0000005';
+  session.term.keyHandler({ type: 'keydown', ctrlKey: true, shiftKey: true, key: 'C', preventDefault() {}, stopPropagation() {} });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(copied, ['fatal error 0xC0000005']);
 });

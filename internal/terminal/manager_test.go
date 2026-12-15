@@ -1,12 +1,15 @@
 package terminal
 
 import (
+	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fakePty struct {
@@ -260,7 +263,7 @@ func TestOldReaderCannotDeleteReplacementOrEmitExit(t *testing.T) {
 	next := &fakePty{}
 	var persistCalls atomic.Int32
 	exits := make(chan string, 2)
-	m := NewManagerWithStart(Callbacks{Exit: func(token string) { exits <- token }}, func([]string) error { persistCalls.Add(1); return nil }, nil)
+	m := NewManagerWithStart(Callbacks{Exit: func(token string, _ ExitInfo) { exits <- token }}, func([]string) error { persistCalls.Add(1); return nil }, nil)
 	oldRef := &ptyRef{pty: old}
 	nextRef := &ptyRef{pty: next}
 	m.terms["same"] = nextRef
@@ -671,5 +674,312 @@ func TestConditionalIdentityBindingSuppressesConflictsAndRetainsDirtyTarget(t *t
 	fail.Store(false)
 	if _, err := m.ChangeIdentity(ticket, "desired-identity", true, nil); err != nil || !m.IdentityBound(ticket, "desired-identity") {
 		t.Fatal("retry failed", err)
+	}
+}
+
+type waitingFakePty struct {
+	fakePty
+	chunks   chan []byte
+	exitRes  chan waitResult
+	waitDone chan struct{}
+}
+
+type waitResult struct {
+	info ExitInfo
+	err  error
+}
+
+func (p *waitingFakePty) Read(buf []byte) (int, error) {
+	if p.chunks != nil {
+		select {
+		case data, ok := <-p.chunks:
+			if ok {
+				n := copy(buf, data)
+				return n, nil
+			}
+		case <-p.read:
+			return 0, io.EOF
+		}
+	}
+	return p.fakePty.Read(buf)
+}
+
+func (p *waitingFakePty) WaitExit(ctx context.Context) (ExitInfo, error) {
+	defer func() {
+		if p.waitDone != nil {
+			closeOnce(p.waitDone)
+		}
+	}()
+	select {
+	case res := <-p.exitRes:
+		return res.info, res.err
+	case <-ctx.Done():
+		return ExitInfo{}, ctx.Err()
+	}
+}
+
+func TestNaturalExitViaProcessWaiterReportsCodeDrainsDataAndCleansUpOnce(t *testing.T) {
+	const accessViolation uint32 = 0xC0000005
+	p := &waitingFakePty{
+		fakePty:  fakePty{read: make(chan struct{})},
+		chunks:   make(chan []byte, 4),
+		exitRes:  make(chan waitResult, 1),
+		waitDone: make(chan struct{}),
+	}
+	var dataMu sync.Mutex
+	var received string
+	type exitEvent struct {
+		token string
+		info  ExitInfo
+	}
+	exits := make(chan exitEvent, 2)
+	var cleanup atomic.Int32
+	m := NewManagerWithStart(Callbacks{
+		Data: func(_ string, b64 string) {
+			raw, _ := base64.StdEncoding.DecodeString(b64)
+			dataMu.Lock()
+			received += string(raw)
+			dataMu.Unlock()
+		},
+		Exit: func(token string, info ExitInfo) {
+			exits <- exitEvent{token: token, info: info}
+		},
+	}, nil, func(string, string, int, int, []string) (Pty, error) { return p, nil })
+	m.drainQuiet = 20 * time.Millisecond
+	m.drainMax = 100 * time.Millisecond
+
+	if err := m.StartWithOptions("ag-session", "fixture", ".", nil, func() { cleanup.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	p.chunks <- []byte("before-crash\n")
+	p.exitRes <- waitResult{info: ExitInfo{Code: accessViolation, HasCode: true}}
+	// Trailing bytes delivered right after process exit must still reach Data.
+	p.chunks <- []byte("last-line\n")
+
+	select {
+	case got := <-exits:
+		if got.token != "ag-session" || !got.info.HasCode || got.info.Code != accessViolation || got.info.Killed {
+			t.Fatalf("exit event = %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("natural exit callback did not fire")
+	}
+	if m.IsRunning("ag-session") {
+		t.Fatal("exited terminal still marked running")
+	}
+	if cleanup.Load() != 1 || p.closeCount() != 1 {
+		t.Fatalf("cleanup=%d close=%d, want 1 each", cleanup.Load(), p.closeCount())
+	}
+	dataMu.Lock()
+	gotData := received
+	dataMu.Unlock()
+	if gotData != "before-crash\nlast-line\n" {
+		t.Fatalf("received data = %q", gotData)
+	}
+	select {
+	case extra := <-exits:
+		t.Fatalf("unexpected duplicate exit: %+v", extra)
+	case <-time.After(40 * time.Millisecond):
+	}
+}
+
+func TestNaturalExitHandlesCode259UnknownCodeAndWaiterFailure(t *testing.T) {
+	cases := []struct {
+		name     string
+		res      waitResult
+		wantInfo ExitInfo
+	}{
+		{
+			name:     "exit-code-259",
+			res:      waitResult{info: ExitInfo{Code: 259, HasCode: true}},
+			wantInfo: ExitInfo{Code: 259, HasCode: true},
+		},
+		{
+			name:     "unknown-exit-code",
+			res:      waitResult{info: ExitInfo{HasCode: false}},
+			wantInfo: ExitInfo{HasCode: false},
+		},
+		{
+			name:     "waiter-observation-error-fails-closed",
+			res:      waitResult{err: errors.New("process handle unavailable")},
+			wantInfo: ExitInfo{HasCode: false},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &waitingFakePty{
+				fakePty:  fakePty{read: make(chan struct{})},
+				exitRes:  make(chan waitResult, 1),
+				waitDone: make(chan struct{}),
+			}
+			exits := make(chan ExitInfo, 2)
+			var cleanup atomic.Int32
+			m := NewManagerWithStart(Callbacks{
+				Exit: func(_ string, info ExitInfo) { exits <- info },
+			}, nil, func(string, string, int, int, []string) (Pty, error) { return p, nil })
+			m.drainQuiet = 5 * time.Millisecond
+			m.drainMax = 20 * time.Millisecond
+
+			if err := m.StartWithOptions(tc.name, "fixture", ".", nil, func() { cleanup.Add(1) }); err != nil {
+				t.Fatal(err)
+			}
+			p.exitRes <- tc.res
+
+			select {
+			case got := <-exits:
+				if got != tc.wantInfo {
+					t.Fatalf("exit info = %+v, want %+v", got, tc.wantInfo)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("exit callback did not fire")
+			}
+			if m.IsRunning(tc.name) || len(m.OpenIDs()) != 0 {
+				t.Fatalf("terminal remained active after exit: running=%t open=%v", m.IsRunning(tc.name), m.OpenIDs())
+			}
+			if cleanup.Load() != 1 || p.closeCount() != 1 {
+				t.Fatalf("cleanup=%d close=%d, want 1 each", cleanup.Load(), p.closeCount())
+			}
+			select {
+			case extra := <-exits:
+				t.Fatalf("unexpected duplicate exit: %+v", extra)
+			case <-time.After(30 * time.Millisecond):
+			}
+		})
+	}
+}
+
+func TestCloseAllDuringDrainExcludesNaturallyExitedSession(t *testing.T) {
+	for _, saveFirst := range []bool{false, true} {
+		name := "save-after"
+		if saveFirst {
+			name = "save-first"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := &waitingFakePty{
+				fakePty:  fakePty{read: make(chan struct{})},
+				exitRes:  make(chan waitResult, 1),
+				waitDone: make(chan struct{}),
+			}
+			var mu sync.Mutex
+			var snapshots [][]string
+			m := NewManagerWithStart(Callbacks{}, func(ids []string) error {
+				mu.Lock()
+				snapshots = append(snapshots, append([]string(nil), ids...))
+				mu.Unlock()
+				return nil
+			}, func(string, string, int, int, []string) (Pty, error) { return p, nil })
+			m.drainQuiet = 500 * time.Millisecond
+			m.drainMax = 2 * time.Second
+
+			if err := m.Start("fixture", "cmd", "."); err != nil {
+				t.Fatal(err)
+			}
+			p.exitRes <- waitResult{info: ExitInfo{Code: 42, HasCode: true}}
+
+			deadline := time.Now().Add(time.Second)
+			for m.IsRunning("fixture") {
+				if time.Now().After(deadline) {
+					t.Fatal("natural exit was not excluded from IsRunning during drain")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if got := m.OpenIDs(); len(got) != 0 {
+				t.Fatalf("OpenIDs during drain = %v, want empty", got)
+			}
+			if p.closeCount() != 0 {
+				t.Fatalf("PTY closed before CloseAllWithOptions during drain: closeCount=%d", p.closeCount())
+			}
+
+			if err := m.CloseAllWithOptions(CloseAllOptions{SaveFirst: saveFirst}); err != nil {
+				t.Fatal(err)
+			}
+			if p.closeCount() != 1 {
+				t.Fatalf("PTY closeCount after CloseAllWithOptions = %d, want 1", p.closeCount())
+			}
+			mu.Lock()
+			last := snapshots[len(snapshots)-1]
+			mu.Unlock()
+			if len(last) != 0 {
+				t.Fatalf("last persisted restore snapshot = %v, want empty", last)
+			}
+		})
+	}
+}
+
+func TestReaderEOFAwaitsProcessWaiterForExitCode(t *testing.T) {
+	p := &waitingFakePty{
+		fakePty:  fakePty{read: make(chan struct{})},
+		exitRes:  make(chan waitResult, 1),
+		waitDone: make(chan struct{}),
+	}
+	exits := make(chan ExitInfo, 1)
+	m := NewManagerWithStart(Callbacks{
+		Exit: func(_ string, info ExitInfo) { exits <- info },
+	}, nil, func(string, string, int, int, []string) (Pty, error) { return p, nil })
+	m.drainQuiet = 10 * time.Millisecond
+	m.drainMax = 50 * time.Millisecond
+
+	if err := m.Start("eof-first", "fixture", "."); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	readDone := m.terms["eof-first"].readDone
+	m.mu.Unlock()
+	close(p.read)
+	select {
+	case <-readDone:
+	case <-time.After(time.Second):
+		t.Fatal("readLoop did not reach EOF")
+	}
+	p.exitRes <- waitResult{info: ExitInfo{Code: 42, HasCode: true}}
+
+	select {
+	case info := <-exits:
+		if !info.HasCode || info.Code != 42 || info.Killed {
+			t.Fatalf("exit info = %+v, want code 42", info)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("exit callback did not arrive")
+	}
+}
+
+func TestKillCancelsProcessWaiterImmediatelyAndMarksKilled(t *testing.T) {
+	p := &waitingFakePty{
+		fakePty:  fakePty{read: make(chan struct{})},
+		exitRes:  make(chan waitResult, 1),
+		waitDone: make(chan struct{}),
+	}
+	exits := make(chan ExitInfo, 2)
+	m := NewManagerWithStart(Callbacks{
+		Exit: func(_ string, info ExitInfo) { exits <- info },
+	}, nil, func(string, string, int, int, []string) (Pty, error) { return p, nil })
+	m.drainQuiet = 200 * time.Millisecond
+	m.drainMax = time.Second
+
+	if err := m.Start("kill-me", "fixture", "."); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	m.Kill("kill-me")
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("Kill blocked waiting on exit waiter: %v", elapsed)
+	}
+	select {
+	case <-p.waitDone:
+	case <-time.After(time.Second):
+		t.Fatal("waiter goroutine did not exit on Kill")
+	}
+	select {
+	case info := <-exits:
+		if !info.Killed || info.HasCode {
+			t.Fatalf("Kill exit info = %+v, want Killed=true HasCode=false", info)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Kill did not emit exit")
+	}
+	select {
+	case extra := <-exits:
+		t.Fatalf("unexpected duplicate exit after Kill: %+v", extra)
+	case <-time.After(40 * time.Millisecond):
 	}
 }

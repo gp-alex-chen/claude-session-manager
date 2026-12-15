@@ -636,10 +636,12 @@ func ShellCommand(shell string, spec provider.LaunchSpec) (string, error) {
 		return "", fmt.Errorf("invalid Antigravity launch specification")
 	}
 	if shell == "pwsh" {
+		const exitWrapPrefix = `$global:LASTEXITCODE = $null; `
+		const exitWrapSuffix = `; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }`
 		if resume {
-			return `pwsh -NoLogo -NoProfile -NoExit -Command "& $env:THEONE_AGY_EXE --conversation $env:THEONE_AGY_CONVERSATION --settings $env:THEONE_AGY_SETTINGS"`, nil
+			return `pwsh -NoLogo -NoProfile -Command "` + exitWrapPrefix + `& $env:THEONE_AGY_EXE --conversation $env:THEONE_AGY_CONVERSATION --settings $env:THEONE_AGY_SETTINGS` + exitWrapSuffix + `"`, nil
 		}
-		return `pwsh -NoLogo -NoProfile -NoExit -Command "& $env:THEONE_AGY_EXE --settings $env:THEONE_AGY_SETTINGS"`, nil
+		return `pwsh -NoLogo -NoProfile -Command "` + exitWrapPrefix + `& $env:THEONE_AGY_EXE --settings $env:THEONE_AGY_SETTINGS` + exitWrapSuffix + `"`, nil
 	}
 	if resume {
 		return `cmd /d /v:off /s /c ""%THEONE_AGY_EXE%" --conversation "%THEONE_AGY_CONVERSATION%" --settings "%THEONE_AGY_SETTINGS%""`, nil

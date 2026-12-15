@@ -7,6 +7,7 @@ import {
 import { renderProviderBadge } from '../sessions/provider-icons.js';
 import { groupSessionsByProject } from '../sessions/view.js';
 import { sessionPresentation } from '../sessions/presentation.js';
+import { formatPaneExitStatus } from '../terminal/exit-status.js';
 
 function defaultElement(documentRef, tag, className, text) {
   const element = documentRef.createElement(tag);
@@ -369,8 +370,9 @@ export function createPaneView(deps) {
       const id = state.newToReal.get(token) || token;
       const current = sessionPresentation(state, id, classify(id));
       const terminal = state.terminals.get(token);
-      pane.status.textContent = terminal?.exited ? '会话已退出' : current.statusText;
-      pane.status.dataset.status = terminal?.exited ? 'idle' : current.kind;
+      const exitedAbnormal = Boolean(terminal?.exited && terminal?.exitInfo?.abnormal);
+      pane.status.textContent = terminal?.exited ? formatPaneExitStatus(terminal.exitInfo) : current.statusText;
+      pane.status.dataset.status = terminal?.exited ? (exitedAbnormal ? 'failed' : 'idle') : current.kind;
       const guidance = !terminal?.exited && current.kind === 'blocked'
         ? current.label === '待审批' ? '在 CLI 中处理审批' : '在 CLI 中处理输入'
         : '';

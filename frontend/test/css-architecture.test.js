@@ -286,3 +286,11 @@ test('Batch 3 overlays, toast stack, context menu, and sidebar density keep safe
   assert.match(sidebar, /\.s-more\[hidden\]/);
   assert.match(sidebar, /#session-search-control:focus-within/);
 });
+
+test('exited terminal reserves bottom xterm padding above the exit banner so final lines remain visible', () => {
+  const terminal = read('terminal.css');
+  const exitedXterm = splitBlock(terminal, '\\.term-host\\.is-exited \\.xterm');
+  assert.match(exitedXterm, /padding-bottom:\s*[3-9]\dpx/);
+  const exitedScroll = splitBlock(terminal, '\\.term-host\\.is-exited \\.term-scroll-bottom');
+  assert.match(exitedScroll, /bottom:\s*[4-9]\dpx/);
+});

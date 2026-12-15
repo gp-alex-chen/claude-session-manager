@@ -927,3 +927,20 @@ test('bootstrap wires terminal onShortcut, dismisses transient menus when modals
 
   f.app.stop();
 });
+
+test('bootstrap forwards term:exit detail payload and wires terminal onReopen to sessionController.reopenSession', async () => {
+  const f = makeFixture();
+  const reopened = [];
+  f.app.controllers.session.reopenSession = (session) => { reopened.push(session); return true; };
+  await f.app.start();
+
+  const detail = { code: 0xC0000005, hasCode: true };
+  f.runtimeListeners.get('term:exit')('antigravity:b22', detail);
+  assert.deepEqual(f.calls.routed.at(-1), ['exit', ['antigravity:b22', detail]]);
+
+  const sample = { token: 'antigravity:b22', reopenId: 'antigravity:b22' };
+  assert.equal(f.calls.factories.terminal.onReopen(sample), true);
+  assert.deepEqual(reopened, [sample]);
+
+  f.app.stop();
+});

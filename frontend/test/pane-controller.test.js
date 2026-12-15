@@ -96,6 +96,7 @@ function makeFixture(options = {}) {
   }
   const mounts = [];
   const unmounts = [];
+  const disposes = [];
   const focuses = [];
   const resizes = [];
   const statuses = [];
@@ -103,6 +104,7 @@ function makeFixture(options = {}) {
   const terminalController = {
     mountSession(token, body) { mounts.push([token, body]); },
     unmountSession(token, pool) { unmounts.push([token, pool]); },
+    disposeSession(token) { disposes.push(token); state.terminals.delete(token); },
     focusSession(token, options) { focuses.push([token, options]); },
     resizeVisible(tokens) { resizes.push(tokens); },
   };
@@ -139,6 +141,7 @@ function makeFixture(options = {}) {
     documentRef,
     mounts,
     unmounts,
+    disposes,
     focuses,
     resizes,
     statuses,
@@ -914,4 +917,26 @@ test('focusing an empty pane moves DOM focus onto that pane slot so keyboard inp
 
   fixture.controller.focusPane('pane-1', { focus: false });
   assert.equal(focused, 1, 'focus: false must not steal DOM focus');
+});
+
+test('abnormal terminal exit shows exit code in pane header, keeps detailed status, and clearing disposes the exited session', () => {
+  const fixture = makeFixture();
+  fixture.controller.initialize();
+  fixture.controller.setLayout('single');
+  fixture.controller.showSession('a', { paneId: 'pane-0' });
+
+  const session = fixture.state.terminals.get('a');
+  session.exited = true;
+  session.exitInfo = { killed: false, hasCode: true, code: 0xC0000005, abnormal: true };
+  fixture.controller.handleTerminalExit('a');
+  fixture.controller.view.updateStatuses(fixture.state, () => 'working');
+
+  const header = fixture.controller.view.paneRoot('pane-0').children[0];
+  const [status] = header.children.find((child) => child.className === 'terminal-pane-state').children;
+  assert.equal(status.textContent, '异常退出 · 0xC0000005（内存访问冲突）');
+  assert.equal(status.dataset.status, 'failed');
+  assert.match(fixture.statuses.at(-1).message, /Session a 异常退出（退出码 0xC0000005（内存访问冲突））/);
+
+  fixture.controller.clearPane('pane-0');
+  assert.deepEqual(fixture.disposes, ['a']);
 });

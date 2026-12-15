@@ -2,6 +2,7 @@
 package terminal
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"maps"
@@ -9,8 +10,25 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
+)
 
-	"github.com/UserExistsError/conpty"
+// ExitInfo describes how a terminal process ended. HasCode is false when the
+// process was explicitly killed or its exit code could not be observed.
+type ExitInfo struct {
+	Code    uint32 `json:"code"`
+	HasCode bool   `json:"hasCode"`
+	Killed  bool   `json:"killed,omitempty"`
+}
+
+type exitWaiter interface {
+	WaitExit(ctx context.Context) (ExitInfo, error)
+}
+
+const (
+	defaultDrainQuiet    = 50 * time.Millisecond
+	defaultDrainMax      = 250 * time.Millisecond
+	naturalExitWaitGrace = 200 * time.Millisecond
 )
 
 // Pty is the small process surface needed by Manager. Tests inject a fake;
@@ -34,6 +52,12 @@ type ptyRef struct {
 	resourceClose func()
 	closeErr      error
 	inputRevision uint64 // protected by opMu, includes manual and file-task input.
+	waitCancel    context.CancelFunc
+	waitDone      chan struct{}
+	readDone      chan struct{}
+	lastReadAt    time.Time
+	exitRecorded  bool
+	exitInfo      ExitInfo
 }
 
 func (r *ptyRef) Close() {
@@ -41,6 +65,14 @@ func (r *ptyRef) Close() {
 }
 
 func (r *ptyRef) closeWithError() error {
+	// Cancel any natural-exit waiter before taking opMu so explicit teardown
+	// never waits behind an in-flight output drain.
+	r.mu.Lock()
+	cancel := r.waitCancel
+	r.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.Lock()
@@ -63,19 +95,58 @@ func (r *ptyRef) closeWithError() error {
 	return err
 }
 
+func (r *ptyRef) noteRead() {
+	r.mu.Lock()
+	r.lastReadAt = time.Now()
+	r.mu.Unlock()
+}
+
+func (r *ptyRef) lastReadTime() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastReadAt
+}
+
+func (r *ptyRef) recordNaturalExit(info ExitInfo) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.exitRecorded {
+		return false
+	}
+	r.exitInfo = info
+	r.exitRecorded = true
+	return true
+}
+
+func (r *ptyRef) naturalExitInfo() ExitInfo {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.exitInfo
+}
+
 func (r *ptyRef) Closed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.closed
 }
 
+// Alive reports whether the child process has neither exited nor been closed.
+// During post-exit output draining, Alive is false while Closed remains false
+// so readLoop can finish draining trailing output without keeping the terminal
+// in live liveness checks or restore snapshots.
+func (r *ptyRef) Alive() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.closed && !r.exitRecorded
+}
+
 func (r *ptyRef) Write(p []byte) (int, error) {
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.Lock()
-	pty, closed := r.pty, r.closed
+	pty, alive := r.pty, !r.closed && !r.exitRecorded
 	r.mu.Unlock()
-	if pty == nil || closed {
+	if pty == nil || !alive {
 		return 0, nil
 	}
 	r.inputRevision++
@@ -86,9 +157,9 @@ func (r *ptyRef) Resize(cols, rows int) error {
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.Lock()
-	pty, closed := r.pty, r.closed
+	pty, alive := r.pty, !r.closed && !r.exitRecorded
 	r.mu.Unlock()
-	if pty == nil || closed {
+	if pty == nil || !alive {
 		return nil
 	}
 	return pty.Resize(cols, rows)
@@ -109,7 +180,7 @@ func (r *ptyRef) Read(buf []byte) (int, error) {
 
 type Callbacks struct {
 	Data func(string, string)
-	Exit func(string)
+	Exit func(string, ExitInfo)
 }
 
 type Manager struct {
@@ -125,6 +196,8 @@ type Manager struct {
 	persistDirty     bool // protected by mu; a failed snapshot needs a retry.
 	persistRetryIDs  []string
 	exitSnapshot     bool // an empty manager must not replace a previously captured exit snapshot.
+	drainQuiet       time.Duration
+	drainMax         time.Duration
 }
 
 func NewManager(cb Callbacks, persist func([]string) error) *Manager {
@@ -143,15 +216,9 @@ func NewManagerWithStart(cb Callbacks, persist func([]string) error, start Start
 		cb:               cb,
 		start:            start,
 		persist:          persist,
+		drainQuiet:       defaultDrainQuiet,
+		drainMax:         defaultDrainMax,
 	}
-}
-
-func productionStart(cmdLine, dir string, cols, rows int, env []string) (Pty, error) {
-	return conpty.Start(cmdLine,
-		conpty.ConPtyDimensions(cols, rows),
-		conpty.ConPtyWorkDir(dir),
-		conpty.ConPtyEnv(env),
-	)
 }
 
 func (m *Manager) SetPersistErrorHandler(fn func(error)) {
@@ -255,7 +322,7 @@ func (m *Manager) IsRunning(token string) bool {
 	m.mu.Lock()
 	r := m.terms[token]
 	m.mu.Unlock()
-	return r != nil && !r.Closed()
+	return r != nil && r.Alive()
 }
 
 func (m *Manager) OpenIDs() []string {
@@ -289,7 +356,7 @@ func (m *Manager) openIDsWithBindingsLocked(bindings map[string]string) []string
 	ids := make([]string, 0, len(m.terms))
 	seen := make(map[string]struct{}, len(m.terms))
 	for token, r := range m.terms {
-		if token == "" || r == nil || r.Closed() {
+		if token == "" || r == nil || !r.Alive() {
 			continue
 		}
 		id, bound := bindings[token]
@@ -323,7 +390,7 @@ func (m *Manager) UnbindIdentity(token string) error {
 func (m *Manager) unbindIdentityLocked(token string) error {
 	m.mu.Lock()
 	r := m.terms[token]
-	if r == nil || r.Closed() {
+	if r == nil || !r.Alive() {
 		m.mu.Unlock()
 		return nil
 	}
@@ -364,7 +431,7 @@ func (m *Manager) BindIdentity(token, sessionID string, replace bool) error {
 func (m *Manager) bindIdentityLocked(token, sessionID string, replace bool) error {
 	m.mu.Lock()
 	r, ok := m.terms[token]
-	if !ok || r == nil || r.Closed() {
+	if !ok || r == nil || !r.Alive() {
 		m.mu.Unlock()
 		return errors.New("temporary session is not running")
 	}
@@ -384,7 +451,7 @@ func (m *Manager) bindIdentityLocked(token, sessionID string, replace bool) erro
 		}
 	}
 	for otherToken, other := range m.terms {
-		if otherToken == token || other == nil || other.Closed() {
+		if otherToken == token || other == nil || !other.Alive() {
 			continue
 		}
 		otherID, bound := m.persistIDByToken[otherToken]
@@ -456,7 +523,7 @@ func (m *Manager) Kill(token string) {
 		return
 	}
 	if cb := m.callbacks(); cb.Exit != nil {
-		cb.Exit(token)
+		cb.Exit(token, ExitInfo{Killed: true})
 	}
 }
 
@@ -602,7 +669,14 @@ func (m *Manager) startWithOptions(token, cmdLine, dir string, overrides []strin
 	if err != nil {
 		return err
 	}
-	r := &ptyRef{pty: pty, resourceClose: cleanup}
+	r := &ptyRef{pty: pty, resourceClose: cleanup, readDone: make(chan struct{})}
+	var waiter exitWaiter
+	var waitCtx context.Context
+	if w, ok := pty.(exitWaiter); ok {
+		waiter = w
+		waitCtx, r.waitCancel = context.WithCancel(context.Background())
+		r.waitDone = make(chan struct{})
+	}
 	m.mu.Lock()
 	m.terms[token] = r
 	m.exitSnapshot = false
@@ -619,6 +693,9 @@ func (m *Manager) startWithOptions(token, cmdLine, dir string, overrides []strin
 	// Persistence is auxiliary state. A disk error must not tear down the
 	// successfully-created PTY (especially after an old instance was replaced).
 	m.persistAndReport(ids)
+	if waiter != nil {
+		m.waitLoop(r, waiter, waitCtx)
+	}
 	m.readLoop(token, r)
 	return nil
 }
@@ -652,12 +729,83 @@ func terminalEnvironment(inherited, overrides []string) ([]string, error) {
 	return out, nil
 }
 
+func (m *Manager) waitLoop(r *ptyRef, waiter exitWaiter, waitCtx context.Context) {
+	go func() {
+		defer close(r.waitDone)
+		info, err := waiter.WaitExit(waitCtx)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return
+			}
+			// Observation failed unexpectedly; fail closed with an unknown
+			// exit code so the PTY cannot stay open without exit tracking.
+			info = ExitInfo{}
+		}
+		if !r.recordNaturalExit(info) {
+			return
+		}
+		m.drainBeforeClose(waitCtx, r)
+		if waitCtx.Err() != nil {
+			return
+		}
+		r.Close()
+	}()
+}
+
+func (m *Manager) drainBeforeClose(ctx context.Context, r *ptyRef) {
+	quiet := m.drainQuiet
+	maxWait := m.drainMax
+	if quiet <= 0 {
+		quiet = defaultDrainQuiet
+	}
+	if maxWait < quiet {
+		maxWait = quiet
+	}
+	exitedAt := time.Now()
+	deadline := exitedAt.Add(maxWait)
+	for {
+		select {
+		case <-r.readDone:
+			return
+		case <-ctx.Done():
+			return
+		default:
+		}
+		now := time.Now()
+		if !now.Before(deadline) {
+			return
+		}
+		quietSince := exitedAt
+		if lastRead := r.lastReadTime(); lastRead.After(quietSince) {
+			quietSince = lastRead
+		}
+		remaining := quiet - now.Sub(quietSince)
+		if remaining <= 0 {
+			return
+		}
+		if untilDeadline := deadline.Sub(now); remaining > untilDeadline {
+			remaining = untilDeadline
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-r.readDone:
+			timer.Stop()
+			return
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
 func (m *Manager) readLoop(token string, r *ptyRef) {
 	go func() {
 		buf := make([]byte, 8192)
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
+				r.noteRead()
 				if cb := m.callbacks(); cb.Data != nil {
 					cb.Data(token, base64.StdEncoding.EncodeToString(buf[:n]))
 				}
@@ -666,6 +814,9 @@ func (m *Manager) readLoop(token string, r *ptyRef) {
 				break
 			}
 		}
+		if r.readDone != nil {
+			close(r.readDone)
+		}
 		m.finishRead(token, r)
 	}()
 }
@@ -673,6 +824,14 @@ func (m *Manager) readLoop(token string, r *ptyRef) {
 // finishRead is the synchronous reader teardown path. Identity is checked
 // while holding m.mu so an old reader can never remove a replacement.
 func (m *Manager) finishRead(token string, r *ptyRef) {
+	if r.waitDone != nil && r.Alive() {
+		timer := time.NewTimer(naturalExitWaitGrace)
+		select {
+		case <-r.waitDone:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
 	m.retryPersistenceLocked()
@@ -691,7 +850,7 @@ func (m *Manager) finishRead(token string, r *ptyRef) {
 	}
 	m.persistWithRetry(ids)
 	if cb := m.callbacks(); cb.Exit != nil {
-		cb.Exit(token)
+		cb.Exit(token, r.naturalExitInfo())
 	}
 }
 
@@ -715,7 +874,7 @@ func (m *Manager) CaptureIdentity(token string) (IdentityTicket, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.terms[token]
-	if r == nil || r.Closed() {
+	if r == nil || !r.Alive() {
 		return IdentityTicket{}, false
 	}
 	return IdentityTicket{manager: m, token: token, runtime: r}, true
@@ -724,7 +883,7 @@ func (m *Manager) CaptureIdentity(token string) (IdentityTicket, bool) {
 func (m *Manager) IdentityCurrent(ticket IdentityTicket) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return ticket.manager == m && ticket.runtime != nil && m.terms[ticket.token] == ticket.runtime && !ticket.runtime.Closed()
+	return ticket.manager == m && ticket.runtime != nil && m.terms[ticket.token] == ticket.runtime && ticket.runtime.Alive()
 }
 
 // IdentityBound requires an explicit, successfully persisted binding. The
@@ -733,7 +892,7 @@ func (m *Manager) IdentityBound(ticket IdentityTicket, key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id, explicit := m.persistIDByToken[ticket.token]
-	return ticket.manager == m && ticket.runtime != nil && m.terms[ticket.token] == ticket.runtime && !ticket.runtime.Closed() && explicit && id == key && !m.persistDirty
+	return ticket.manager == m && ticket.runtime != nil && m.terms[ticket.token] == ticket.runtime && ticket.runtime.Alive() && explicit && id == key && !m.persistDirty
 }
 
 // ChangeIdentity orders terminal replacement/close before a provider's narrow

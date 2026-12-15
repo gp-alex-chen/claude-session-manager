@@ -24,6 +24,25 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func mergeIntegrationEnv(base []string, overrides ...string) []string {
+	env := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		overridden := false
+		for _, override := range overrides {
+			k, _, _ := strings.Cut(override, "=")
+			if strings.EqualFold(k, key) {
+				overridden = true
+				break
+			}
+		}
+		if !overridden {
+			env = append(env, entry)
+		}
+	}
+	return append(env, overrides...)
+}
+
 // This suite uses only a synthetic executable and stdin. It never starts agy,
 // accesses an account or reads the user's CLI history.
 func TestAntigravityShellArgumentsIntegration(t *testing.T) {
@@ -65,7 +84,7 @@ func main(){data,_:=json.Marshal(os.Args[1:]);if err:=os.WriteFile(os.Getenv("TH
 				if err != nil {
 					t.Fatal(err)
 				}
-				env := append(os.Environ(), "THEONE_AGY_EXE="+bin, "THEONE_AGY_SETTINGS="+settings, "THEONE_TEST_RESULT="+result, "THEONE_EXPAND_ME=SHOULD_NOT_EXPAND", "THEONE_AGY_CONVERSATION="+id)
+				env := mergeIntegrationEnv(os.Environ(), "THEONE_AGY_EXE="+bin, "THEONE_AGY_SETTINGS="+settings, "THEONE_TEST_RESULT="+result, "THEONE_EXPAND_ME=SHOULD_NOT_EXPAND", "THEONE_AGY_CONVERSATION="+id)
 				p, err := conpty.Start(command, conpty.ConPtyWorkDir(root), conpty.ConPtyEnv(env))
 				if err != nil {
 					t.Fatal(err)
@@ -99,6 +118,11 @@ func main(){data,_:=json.Marshal(os.Args[1:]);if err:=os.WriteFile(os.Getenv("TH
 				var actual []string
 				if json.Unmarshal(data, &actual) != nil || !reflect.DeepEqual(actual, args) {
 					t.Fatalf("shell changed arguments: %s", data)
+				}
+				waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer waitCancel()
+				if exitCode, waitErr := p.Wait(waitCtx); waitErr != nil || exitCode != 0 {
+					t.Fatalf("host shell %s did not exit cleanly after child exited: code=%d err=%v", shell, exitCode, waitErr)
 				}
 			})
 		}
@@ -293,22 +317,7 @@ func main(){
 				}
 				// Match Manager's override semantics; a raw Windows environment block may
 				// contain duplicates, whose resolution depends on the receiving runtime.
-				env := []string{}
-				for _, entry := range os.Environ() {
-					key, _, _ := strings.Cut(entry, "=")
-					overridden := false
-					for _, override := range spec.Env {
-						k, _, _ := strings.Cut(override, "=")
-						if strings.EqualFold(k, key) {
-							overridden = true
-							break
-						}
-					}
-					if !overridden {
-						env = append(env, entry)
-					}
-				}
-				env = append(env, spec.Env...)
+				env := mergeIntegrationEnv(os.Environ(), spec.Env...)
 				p, err := conpty.Start(command, conpty.ConPtyWorkDir(root), conpty.ConPtyEnv(env))
 				if err != nil {
 					t.Fatal(err)

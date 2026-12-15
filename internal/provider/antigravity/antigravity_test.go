@@ -370,11 +370,17 @@ func TestAntigravityRestorationConfirmsFirstIdentityAndRejectsAmbiguousSwitches(
 	}
 }
 
-func TestAntigravityPowerShellHostSkipsProfiles(t *testing.T) {
+func TestAntigravityPowerShellHostSkipsProfilesAndForwardsExitCode(t *testing.T) {
 	for _, args := range [][]string{{"--settings", "synthetic"}, {"--conversation", "01900000-0000-7000-8000-000000000001", "--settings", "synthetic"}} {
 		command, err := ShellCommand("pwsh", provider.LaunchSpec{Command: "agy", Args: args})
-		if err != nil || !strings.HasPrefix(command, `pwsh -NoLogo -NoProfile -NoExit -Command `) {
+		if err != nil || !strings.HasPrefix(command, `pwsh -NoLogo -NoProfile -Command `) {
 			t.Fatalf("agent startup may run profile commands outside the embedded terminal: %q %v", command, err)
+		}
+		if strings.Contains(command, "-NoExit") {
+			t.Fatalf("Antigravity pwsh command must not keep an idle shell open after CLI exit: %q", command)
+		}
+		if !strings.Contains(command, "exit $LASTEXITCODE") {
+			t.Fatalf("Antigravity pwsh command must forward child exit codes: %q", command)
 		}
 	}
 }

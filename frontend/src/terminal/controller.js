@@ -7,6 +7,11 @@ import {
 import { peekReferenceDrag, takeReferenceDrag, referenceText } from '../sessions/reference-drag.js';
 import { createPathLinkProvider, createTerminalLinkHandler } from './path-links.js';
 import { createPathMenu } from './path-menu.js';
+import {
+  formatExitBannerText,
+  formatGlobalExitStatus,
+  normalizeExitInfo,
+} from './exit-status.js';
 
 export function createTerminalController(deps) {
   const {
@@ -24,6 +29,7 @@ export function createTerminalController(deps) {
     onActivate,
     onBeforeClose,
     onExit,
+    onReopen,
     onDispose,
     onShortcut,
     workspaceRoot = null,
@@ -37,6 +43,8 @@ export function createTerminalController(deps) {
   });
   let fontFitPending = false;
   const fontFitTargets = new Set();
+  const launching = new Map();
+  const earlyExits = new Map();
   const legacyVisibility = deps.layoutManaged !== true;
   const pathMenu = documentRef?.body && typeof backend.OpenTerminalPath === 'function'
     ? createPathMenu(documentRef, backend.OpenTerminalPath, setStatus, (text) => clipboardWriter(text), workspaceRoot)
@@ -53,6 +61,7 @@ export function createTerminalController(deps) {
   });
 
   function writeTerm(session, data) {
+    if (!session || session.exited || state.terminals.get(session.token) !== session) return;
     backend.TermWrite(session.token, bytesToB64(new TextEncoder().encode(data)));
   }
 
@@ -80,9 +89,12 @@ export function createTerminalController(deps) {
   }
 
   async function pasteIntoTerm(session) {
+    if (!session || session.exited || state.terminals.get(session.token) !== session) return;
     try {
       const text = await clipboardReader();
-      if (text && session.term) session.term.paste(text);
+      if (text && session.term && !session.exited && state.terminals.get(session.token) === session) {
+        session.term.paste(text);
+      }
     } catch (error) {
       setStatus?.('粘贴失败: ' + error, 'warn');
     }
@@ -310,10 +322,106 @@ export function createTerminalController(deps) {
     }
   }
 
-  function openTab(token, name) {
-    state.closedTokens.delete(token);
-    const existing = state.terminals.get(token);
-    if (existing) return existing;
+  function attachExitBanner(session) {
+    session.exitBanner?.remove?.();
+    session.exitBanner = null;
+    if (typeof documentRef?.createElement !== 'function' || typeof session.host?.appendChild !== 'function') return;
+
+    const banner = documentRef.createElement('div');
+    banner.className = 'term-exit-banner';
+    banner.setAttribute?.('role', 'status');
+    const abnormal = Boolean(session.exitInfo?.abnormal);
+    if (abnormal) banner.classList?.add?.('is-abnormal');
+    const stopBannerEvent = (event) => event?.stopPropagation?.();
+    banner.addEventListener?.('pointerdown', stopBannerEvent);
+    banner.addEventListener?.('click', stopBannerEvent);
+
+    const message = documentRef.createElement('span');
+    message.className = 'term-exit-message';
+    const baseText = formatExitBannerText(session.exitInfo);
+    const text = session.reviewRetryBlocked
+      ? baseText + ' · 请从原会话重新发起审核'
+      : baseText;
+    message.textContent = text;
+    message.title = text;
+    banner.appendChild(message);
+
+    const actions = documentRef.createElement('div');
+    actions.className = 'term-exit-actions';
+    if (typeof onReopen === 'function' && !session.reviewRetryBlocked && (session.reopenId || session.reopenNew?.dir)) {
+      const reopen = documentRef.createElement('button');
+      reopen.type = 'button';
+      reopen.className = 'term-exit-reopen';
+      const idleLabel = session.reopenId ? '重新打开' : '重新启动';
+      reopen.textContent = idleLabel;
+      reopen.addEventListener?.('click', async (event) => {
+        event?.stopPropagation?.();
+        if (reopen.disabled) return;
+        reopen.disabled = true;
+        reopen.textContent = session.reopenId ? '正在重新打开…' : '正在启动…';
+        try {
+          const ok = await onReopen(session);
+          if (ok === false && state.terminals.get(session.token) === session) {
+            reopen.disabled = false;
+            reopen.textContent = idleLabel;
+          }
+        } catch {
+          if (state.terminals.get(session.token) === session) {
+            reopen.disabled = false;
+            reopen.textContent = idleLabel;
+          }
+        }
+      });
+      actions.appendChild(reopen);
+    }
+
+    const dismiss = documentRef.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'term-exit-dismiss';
+    dismiss.textContent = '关闭';
+    dismiss.addEventListener?.('click', (event) => {
+      event?.stopPropagation?.();
+      closeTab(session.token);
+    });
+    actions.appendChild(dismiss);
+
+    banner.appendChild(actions);
+    session.host.classList?.toggle?.('is-exited', true);
+    session.host.appendChild(banner);
+    session.exitBanner = banner;
+    if (session.visible && session.term && session.fit) {
+      scheduleFontFit([session.token]);
+    }
+  }
+
+  function refreshExitBanner(token) {
+    const session = state.terminals.get(token);
+    if (!session?.exited) return false;
+    attachExitBanner(session);
+    return true;
+  }
+
+  function notifyCommittedExit(token) {
+    const session = state.terminals.get(token);
+    if (!session?.exited) return;
+    setStatus?.(formatGlobalExitStatus(session), 'warn');
+    onExit?.(token);
+  }
+
+  function disposeDetachedSession(session) {
+    if (!session) return;
+    pathMenu?.close(session);
+    session.scrollOverlay?.dispose?.();
+    session.exitBanner?.remove?.();
+    session.exitBanner = null;
+    session.host.classList?.toggle?.('is-exited', false);
+    if (session.term) {
+      try { session.term.dispose(); } catch (error) { /* ignore */ }
+    }
+    session.host.remove();
+  }
+
+  function createSessionRecord(token, name) {
     const session = {
       token,
       name,
@@ -378,8 +486,60 @@ export function createTerminalController(deps) {
       void handleContextMenu(session, event);
     });
     appendHost(session.host);
+    return session;
+  }
+
+  function openTab(token, name) {
+    state.closedTokens.delete(token);
+    const existing = state.terminals.get(token);
+    if (existing) return existing;
+    const session = createSessionRecord(token, name);
     state.terminals.set(token, session);
     return session;
+  }
+
+  function beginLaunch(token, name, metadata = {}) {
+    state.closedTokens.delete(token);
+    earlyExits.delete(token);
+    const previous = launching.get(token);
+    if (previous) {
+      launching.delete(token);
+      disposeDetachedSession(previous);
+    }
+    const staged = createSessionRecord(token, name);
+    if (metadata.dir) staged.dir = metadata.dir;
+    if (metadata.provider) staged.provider = metadata.provider;
+    launching.set(token, staged);
+    return staged;
+  }
+
+  function isLaunchActive(token, staged) {
+    return Boolean(staged) && launching.get(token) === staged;
+  }
+
+  function abortLaunch(token, staged) {
+    if (!staged) return;
+    if (launching.get(token) === staged) launching.delete(token);
+    disposeDetachedSession(staged);
+  }
+
+  function commitLaunch(token, staged) {
+    if (!staged || launching.get(token) !== staged) return null;
+    launching.delete(token);
+    if (state.terminals.has(token)) disposeSession(token);
+    state.terminals.set(token, staged);
+    if (staged.exited) {
+      if (!staged.reopenId && !token.startsWith('new-')) staged.reopenId = token;
+      attachExitBanner(staged);
+    }
+    return staged;
+  }
+
+  function consumeEarlyExit(token) {
+    if (!earlyExits.has(token)) return null;
+    const info = earlyExits.get(token);
+    earlyExits.delete(token);
+    return info;
   }
 
   function mountSession(token, body, options = {}) {
@@ -418,7 +578,9 @@ export function createTerminalController(deps) {
     session.fit = fit;
     if (!session.visible) term.resize(120, 32);
 
-    term.onData((data) => writeTerm(session, data));
+    term.onData((data) => {
+      if (!session.exited) writeTerm(session, data);
+    });
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true;
       if (onShortcut?.(event) === true) return false;
@@ -467,7 +629,7 @@ export function createTerminalController(deps) {
   }
 
   function syncResize(session) {
-    if (!session?.term || !session.visible) return;
+    if (!session?.term || !session.visible || session.exited) return;
     const size = { cols: session.term.cols, rows: session.term.rows };
     if (session.lastResize
       && session.lastResize.cols === size.cols
@@ -526,16 +688,12 @@ export function createTerminalController(deps) {
   }
 
   function disposeSession(token) {
+    earlyExits.delete(token);
     const session = state.terminals.get(token);
     if (!session) return;
-    pathMenu?.close(session);
-    session.scrollOverlay?.dispose?.();
     state.terminals.delete(token);
     onDispose?.(token);
-    if (session.term) {
-      try { session.term.dispose(); } catch (error) { /* ignore */ }
-    }
-    session.host.remove();
+    disposeDetachedSession(session);
   }
 
   function pickNextAfter(token) {
@@ -562,6 +720,9 @@ export function createTerminalController(deps) {
 
   function closeTab(token) {
     state.closedTokens.add(token);
+    earlyExits.delete(token);
+    const staged = launching.get(token);
+    if (staged) abortLaunch(token, staged);
     onBeforeClose?.(token);
     const session = state.terminals.get(token);
     if (backend.TermKill) Promise.resolve(backend.TermKill(token)).catch(() => {});
@@ -606,41 +767,101 @@ export function createTerminalController(deps) {
 
   function handleData(token, b64) {
     if (state.closedTokens.has(token)) return;
-    let session = state.terminals.get(token);
+    let session = launching.get(token) || state.terminals.get(token);
     if (!session) session = openTab(token, state.sessionNames.get(token) || '正在连接…');
     if (!session.term) makeTerminal(session);
     session.term.write(b64ToBytes(b64));
     session.scrollOverlay?.markOutput();
   }
 
-  function handleExit(token) {
+  function rememberEarlyExit(token, exitInfo) {
+    if (earlyExits.size >= 64) {
+      const oldest = earlyExits.keys().next().value;
+      if (oldest !== undefined) earlyExits.delete(oldest);
+    }
+    earlyExits.set(token, exitInfo);
+  }
+
+  function configureExitedNewSession(token, session, pending, reviewRec) {
+    const dir = session.dir || reviewRec?.dir || pending?.dir || state.sessionDirs.get(token) || '';
+    const provider = session.provider || reviewRec?.provider || pending?.provider || state.sessionProviders.get(token) || 'claude';
+    if (dir) session.dir = dir;
+    session.provider = provider;
+    if (reviewRec) {
+      const reviewChildId = !pending?.ambiguous ? (reviewRec.childId || pending?.renameID || '') : '';
+      if (reviewChildId) {
+        session.reopenId = reviewChildId;
+        delete session.reopenNew;
+        session.reviewRetryBlocked = false;
+      } else {
+        delete session.reopenId;
+        delete session.reopenNew;
+        session.reviewRetryBlocked = true;
+        session.reviewParentName = reviewRec.parentName || '';
+      }
+      return;
+    }
+    session.reviewRetryBlocked = false;
+    if (dir) session.reopenNew = { dir, provider };
+  }
+
+  function handleExit(token, detail) {
     if (state.closedTokens.has(token)) {
+      earlyExits.delete(token);
       onExit?.(token);
+      return;
+    }
+    const exitInfo = normalizeExitInfo(detail);
+    const staged = launching.get(token);
+    if (staged) {
+      staged.exited = true;
+      staged.exitInfo = exitInfo;
+      staged.exitedAtMs = Date.now();
+      if (!staged.reopenId && !token.startsWith('new-')) staged.reopenId = token;
       return;
     }
     const real = state.newToReal.get(token);
+    const session = state.terminals.get(token);
     if (real) {
       state.newToReal.delete(token);
       state.realToNew.delete(real);
-      disposeSession(token);
-      if (legacyVisibility) pickNextAfter(token);
-      onExit?.(token);
-      return;
-    }
-    if (token.startsWith('new-')) {
+      if (!exitInfo.abnormal || !session) {
+        disposeSession(token);
+        if (legacyVisibility) pickNextAfter(token);
+        onExit?.(token);
+        return;
+      }
+      session.reopenId = real;
+      delete session.reopenNew;
+      session.reviewRetryBlocked = false;
+    } else if (token.startsWith('new-')) {
+      const pending = state.pendingNew.find((item) => item.token === token) || null;
+      const reviewRec = state.reviewSessions?.find((rec) => rec.runtimeToken === token) || null;
       clearNewMapping(token);
-      disposeSession(token);
-      if (legacyVisibility) pickNextAfter(token);
-      onExit?.(token);
-      return;
+      if (!session) {
+        rememberEarlyExit(token, exitInfo);
+        onExit?.(token);
+        return;
+      }
+      if (!exitInfo.abnormal) {
+        disposeSession(token);
+        if (legacyVisibility) pickNextAfter(token);
+        onExit?.(token);
+        return;
+      }
+      configureExitedNewSession(token, session, pending, reviewRec);
     }
-    const session = state.terminals.get(token);
     if (!session) {
+      rememberEarlyExit(token, exitInfo);
       onExit?.(token);
       return;
     }
+    if (!session.reopenId && !token.startsWith('new-')) session.reopenId = token;
     session.exited = true;
-    setStatus?.('会话已退出: ' + session.labelText, 'warn');
+    session.exitInfo = exitInfo;
+    session.exitedAtMs = Date.now();
+    attachExitBanner(session);
+    setStatus?.(formatGlobalExitStatus(session), 'warn');
     onExit?.(token);
   }
 
@@ -675,21 +896,28 @@ export function createTerminalController(deps) {
   }
 
   return {
+    abortLaunch,
     applyFontSize,
     applyTheme,
     activate,
+    beginLaunch,
     closePathMenu: pathMenu?.close,
     closeTab,
+    commitLaunch,
+    consumeEarlyExit,
     disposeSession,
     fitAndSync,
     getFontSize,
     handleData,
     handleExit,
+    isLaunchActive,
     makeTerminal,
     mountSession,
+    notifyCommittedExit,
     openTab,
     pasteIntoTerm,
     focusSession,
+    refreshExitBanner,
     resizeActive,
     resizeVisible,
     unmountSession,

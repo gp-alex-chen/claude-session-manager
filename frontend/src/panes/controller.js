@@ -1,4 +1,5 @@
 import { createPaneView } from './view.js';
+import { formatGlobalExitStatus } from '../terminal/exit-status.js';
 import {
   LAYOUT_MODES,
   dividerVisibility,
@@ -184,6 +185,10 @@ export function createPaneController(deps) {
       .map((session) => session.token);
   }
 
+  function isRetainedExitedTemp(session) {
+    return Boolean(session?.exited && session.exitInfo?.abnormal && !session.reopenId);
+  }
+
   function sessionOptionList() {
     const options = [];
     const assigned = new Set(state.panes.map((pane) => pane.token).filter(Boolean));
@@ -194,13 +199,16 @@ export function createPaneController(deps) {
       .map(item => item.token).reverse();
     for (const token of new Set([...pendingClaude, ...sessionOptions.keys(), ...state.terminals.keys()])) {
       const session = state.terminals.get(token);
-      if (!session || (session.exited && !assigned.has(token))) continue;
+      if (!session) continue;
+      const keepExitedPickable = isRetainedExitedTemp(session);
+      if (session.exited && !assigned.has(token) && !keepExitedPickable) continue;
       const item = sessionOptions.get(token);
       const label = (!session.exited && item?.label) || session.labelText || session.name || token;
+      const pickableUnassigned = keepExitedPickable && !assigned.has(token);
       options.push({
         token,
-        label: session.exited ? label + '（已退出）' : label,
-        disabled: Boolean(session.exited),
+        label: session.exited ? label + (pickableUnassigned ? '（异常退出）' : '（已退出）') : label,
+        disabled: Boolean(session.exited && !pickableUnassigned),
         provider: item?.provider || session.provider || state.sessionProviders.get(token) || 'claude',
         dir: session.dir || item?.dir || state.sessionDirs.get(state.newToReal.get(token) || token) || '',
       });
@@ -439,8 +447,14 @@ export function createPaneController(deps) {
     }
     const pane = paneById(state, targetPaneId(options.paneId));
     if (!pane) return false;
-    if (pane.token && pane.token !== token) {
-      terminalController.unmountSession?.(pane.token, view.hostPool);
+    const prevToken = pane.token;
+    if (prevToken && prevToken !== token) {
+      terminalController.unmountSession?.(prevToken, view.hostPool);
+      const prevSession = state.terminals.get(prevToken);
+      if (prevSession?.exited && !isRetainedExitedTemp(prevSession)) {
+        pane.token = null;
+        terminalController.disposeSession?.(prevToken);
+      }
     }
     for (const other of state.panes) {
       if (other.token === token) other.token = null;
@@ -457,8 +471,12 @@ export function createPaneController(deps) {
     if (!pane) return false;
     const focusedToken = paneById(state, state.focusedPaneId)?.token || null;
     const token = pane.token;
+    const exited = Boolean(token && state.terminals.get(token)?.exited);
     pane.token = null;
-    if (token) terminalController.unmountSession?.(token, view.hostPool);
+    if (token) {
+      terminalController.unmountSession?.(token, view.hostPool);
+      if (exited) terminalController.disposeSession?.(token);
+    }
 
     const nextMode = layoutAfterPaneClear(state.layoutMode, paneId);
     const canCollapse = Boolean(token || state.layoutMode !== 'single');
@@ -519,14 +537,24 @@ export function createPaneController(deps) {
     const nextTokens = fillOrder.map((id, index) => ({ id, token: candidates[index] || null }));
     const nextAssigned = new Set(nextTokens.map(({ token }) => token).filter(Boolean));
     layoutSwitching = true;
+    const exitedToDispose = [];
     for (const token of oldTokens) {
-      if (!nextAssigned.has(token)) terminalController.unmountSession?.(token, view.hostPool);
+      if (!nextAssigned.has(token)) {
+        terminalController.unmountSession?.(token, view.hostPool);
+        const session = state.terminals.get(token);
+        if (session?.exited && !isRetainedExitedTemp(session)) {
+          exitedToDispose.push(token);
+        }
+      }
     }
     for (const pane of state.panes) pane.token = null;
     nextTokens.forEach(({ id, token }) => {
       const pane = paneById(state, id);
       if (pane) pane.token = token;
     });
+    for (const token of exitedToDispose) {
+      terminalController.disposeSession?.(token);
+    }
     state.layoutMode = normalized;
     currentMode = normalized;
     const focusedPane = preferredToken
@@ -571,8 +599,16 @@ export function createPaneController(deps) {
   }
 
   function handleTerminalExit(token) {
+    const session = state.terminals.get(token);
+    if (session?.exited && !findPaneByToken(token) && !isRetainedExitedTemp(session)) {
+      terminalController.disposeSession?.(token);
+      syncView();
+      return;
+    }
     syncView();
-    if (state.activeToken === token) setStatus?.('会话已退出', 'warn');
+    if (state.activeToken === token && session?.exited) {
+      setStatus?.(formatGlobalExitStatus(session), 'warn');
+    }
   }
 
   function refresh() {

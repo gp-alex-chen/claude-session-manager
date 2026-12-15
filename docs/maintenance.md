@@ -175,9 +175,9 @@ Codex 的一次性元数据请求统一经 `CodexRPC.withSession` 建立连接�
 
 Codex 历史读端有 10 秒缓存，失败时保留最后成功快照并记录诊断。单次完整分页有 15 秒时限、重复 cursor 防护和有界 JSON 消息。共享 app-server 每代复用一条独立的目录监听连接，连接建立和重连后校准目录，会话变化使缓存失效。在途读取按请求时的缓存代次保存，后续读取能看到期间到达的失效信号。另一个 app-server 写入的变化由回焦或定时对账读取。只启动/关闭本应用自己的原生 app-server，不调用全局 daemon stop，不解析 Codex 私有 SQLite/JSONL。App 生命周期 context 在重启初始化/Shutdown 时取消，停止在途读请求。缺失 CLI、异常响应和启动失败不创建新终端记录。
 
-`ptyRef.Close` 是幂等的；Write 和 Resize 在底层调用期间与 Close 互斥，唯一读协程允许 Close 并发中断阻塞 Read。Manager 用独立 lifecycle mutex 串行 Start/Kill/CloseAll 与通用身份绑定，map/dimension/callback 由自身锁保护。App 保留 AG/Codex 退出引用各自的合法性谓词；更新 capture 在 Manager.lifecycleMu 内、mu 外进行，不重入 Manager。
+`ptyRef.Close` 是幂等的；Write 和 Resize 在底层调用期间与 Close 互斥，唯一读协程允许 Close 并发中断阻塞 Read。Windows ConPTY 宿主启动时必须取得独立进程观察句柄（取不到则回收 PTY 并报错），在子进程自然退出时立即接收完整 32 位退出码（含 259；若读码或观察异常则保守按未知退出码关闭），记录退出态后即刻从存活查询与恢复清单中排除，同时短暂排空末尾输出后再关闭 PTY 并随 `term:exit` 透传 `ExitInfo{code, hasCode, killed}`；`Kill`/`CloseAll` 立即取消观察且不阻塞关闭。Manager 用独立 lifecycle mutex 串行 Start/Kill/CloseAll 与通用身份绑定，map/dimension/callback 由自身锁保护。App 保留 AG/Codex 退出引用各自的合法性谓词；更新 capture 在 Manager.lifecycleMu 内、mu 外进行，不重入 Manager。
 
-Start 采用“新 PTY 成功后再替换旧 PTY”；同 token 并发启动不会泄漏。旧 reader 退出时必须做 identity check，不能删除替换后的新实例或误发旧 Exit。`OpenIDs` 排序并过滤 `new-*`、nil 和 closed 实例。
+Start 采用“新 PTY 成功后再替换旧 PTY”；同 token 并发启动不会泄漏。旧 reader 退出时必须做 identity check，不能删除替换后的新实例或误发旧 Exit。`OpenIDs` 排序并过滤 `new-*`、nil、closed 与已记录自然退出的实例。
 
 前端新建会话先使用 `new-*` token。真实 JSONL ID 出现后，session controller 按目录 FIFO 建立 `realToNew/newToReal` 映射，并更新临时终端标签。关闭或归档映射会话时先把真实 ID 加入 `closedTokens`，再关闭临时 token；重新打开真实 ID 时由 openTab 清除该抑制，避免永久屏蔽 agents 完成事件。
 
@@ -301,7 +301,7 @@ git diff --check
 
 CI 对 PR/main 只做 validate；`v*-wails` tag 或手动触发才运行 Windows 交叉构建。artifact 名称为 `TheOne-windows`，包含 `TheOne.exe`。tag 发布 GitHub Release 时额外复制同内容的 `claude-terminal.exe` 兼容资产，确保已经发布的旧版更新器仍能找到下载；新版本更新器查询 `TheOne.exe`。手动触发只保留 artifact。发布前把中文说明写入 `docs/releases/<tag>.md` 并随代码提交；CI 从该文件填充 Release 正文，文件缺失或为空时发布失败。正式版说明可用标题、无序列表、粗体、行内代码和 HTTPS 链接；应用会以安全的 DOM 节点展示这些格式，其他 Markdown 会作为普通文字显示。
 
-ConPTY 会结束更新前的会话进程，但 open-sessions 清单会供新版恢复。Claude 的 `/theme auto` 可能因 conhost 背景查询误判亮色，需要在 Claude 内手动 `/theme light`。未读状态是内存态。pwsh 必须是 PowerShell 7 的 `pwsh`，不可用时回退 cmd。
+ConPTY 会结束更新前的会话进程，但 open-sessions 清单会供新版恢复。Claude 的 `/theme auto` 可能因 conhost 背景查询误判亮色，需要在 Claude 内手动 `/theme light`。未读状态是内存态。pwsh 必须是 PowerShell 7 的 `pwsh`，不可用时回退 cmd；`pwsh` 宿主与 `cmd /c` 一致不加 `-NoExit`，透传子进程退出码退出，前端在异常退出时保留终端末屏并展示退出码及一键重开入口。
 
 ## Antigravity 终端与退出恢复
 
