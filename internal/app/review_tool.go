@@ -67,7 +67,7 @@ type reviewDispatch struct {
 	dispatched           bool
 }
 
-var errReviewVersion = errors.New("审核报告尚未交付或版本已变化，请先保存完整报告并发布匹配的 report.ready.json")
+var errReviewVersion = errors.New("审核报告尚未交付或已变化，请先保存完整报告并更新 report.ready.json")
 
 func (a *App) validateReviewCaller(d *reviewDispatch) error {
 	if err := d.ctx.Err(); err != nil {

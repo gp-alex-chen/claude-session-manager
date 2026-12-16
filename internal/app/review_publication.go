@@ -18,7 +18,7 @@ import (
 // New and continuing reviews use the same publication contract. Only supported
 // reviewer/recipient pairs receive the separate feedback instructions.
 func reviewPublicationInstruction(rec state.ReviewSession, reportPath string) string {
-	text := fmt.Sprintf("\n\n自动交付：仅在本轮完整报告（UTF-8，最多 64 KiB）保存完毕后，计算 report.md 实际文件字节的 SHA-256（含 BOM，如存在）。最后将下面的 JSON 写入回执文件：\n%s\n{\"reviewId\":%q,\"sha256\":\"<报告实际 SHA-256 的64位十六进制值>\"}\n请填真实哈希，不要照抄占位符；再次修改报告时应重新生成对应回执。报告尚未完成、无法核验或权限不足时不要发布回执。不需要修改 CLI 配置或提升权限。", filepath.Join(filepath.Dir(reportPath), reviewfs.ReportReceiptName), rec.ID)
+	text := fmt.Sprintf("\n\n自动交付：仅在本轮完整报告（UTF-8，最多 64 KiB）保存完毕后，将下面的 JSON 写入回执文件：\n%s\n{\"reviewId\":%q}\n再次修改报告后，请重新写入该回执文件以确认新版本。报告尚未完成或权限不足时不要写入回执。不需要修改 CLI 配置或提升权限。", filepath.Join(filepath.Dir(reportPath), reviewfs.ReportReceiptName), rec.ID)
 	const manualNote = "\n\n回传审核：当前会话组合暂不支持在审核会话内自动回传。若用户要求回传，请提示用户在 TheOne 右键审核会话选择「审核结果与反馈…」手动处理，不要自行操作界面或尝试其他工具。"
 	if !isReviewFeedbackParent(rec.ParentID) {
 		return text + manualNote

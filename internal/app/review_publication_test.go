@@ -67,6 +67,73 @@ func publicationEvents(d *eventDispatcher) []deliveryChange {
 	return receipts
 }
 
+func writeMinimalPublicationReceipt(t *testing.T, path, id string) {
+	t.Helper()
+	data, err := json.Marshal(map[string]string{"reviewId": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePublicationFile(t, filepath.Join(filepath.Dir(path), "report.ready.json"), string(data))
+}
+
+func TestReviewPublicationMinimalReceiptConfirmsAndTracksEdits(t *testing.T) {
+	a, rec, path := publicationFixture(t, provider.Antigravity, false)
+	d := a.currentEvents()
+	observer := newReviewReportObserver(a, context.Background(), d, rec, false)
+	receiptPath := filepath.Join(filepath.Dir(path), "report.ready.json")
+
+	const v1 = "# 精简回执报告 V1\n"
+	t1 := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	writePublicationFile(t, path, v1)
+	if err := os.Chtimes(path, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+	observer.scan()
+	if len(publicationEvents(d)) != 0 {
+		t.Fatal("report without receipt should not deliver")
+	}
+
+	writeMinimalPublicationReceipt(t, path, rec.ID)
+	if err := os.Chtimes(receiptPath, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+	observer.scan()
+	doc, err := a.store.Reviews()
+	events := publicationEvents(d)
+	if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != v1 || len(events) != 1 {
+		t.Fatalf("minimal receipt did not deliver V1: %+v %+v %v", doc.Reports, events, err)
+	}
+	// Repeated scan does not replay.
+	observer.scan()
+	if len(publicationEvents(d)) != 0 {
+		t.Fatal("minimal receipt replayed V1")
+	}
+
+	// Updating report.md without rewriting receipt does not confirm draft.
+	const v2 = "# 精简回执报告 V2\n"
+	t2 := t1.Add(2 * time.Second)
+	writePublicationFile(t, path, v2)
+	if err := os.Chtimes(path, t2, t2); err != nil {
+		t.Fatal(err)
+	}
+	observer.scan()
+	if len(publicationEvents(d)) != 0 {
+		t.Fatal("stale minimal receipt confirmed newer report draft")
+	}
+
+	// Rewriting minimal receipt confirms V2 and triggers one delivery event.
+	writeMinimalPublicationReceipt(t, path, rec.ID)
+	if err := os.Chtimes(receiptPath, t2, t2); err != nil {
+		t.Fatal(err)
+	}
+	observer.scan()
+	doc, _ = a.store.Reviews()
+	events = publicationEvents(d)
+	if len(doc.Reports) != 2 || doc.Reports[1].Body != v2 || len(events) != 1 {
+		t.Fatalf("refreshed minimal receipt did not deliver V2: %+v %+v", doc.Reports, events)
+	}
+}
+
 func TestReviewPublicationConfirmsExactNewContentIndependentlyOfAgent(t *testing.T) {
 	for _, kind := range []provider.ID{provider.Claude, provider.Codex, provider.Antigravity} {
 		t.Run(string(kind), func(t *testing.T) {

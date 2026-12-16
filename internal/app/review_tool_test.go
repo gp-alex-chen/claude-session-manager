@@ -61,8 +61,12 @@ func TestReviewToolPublishesBeforeWatcherAndDeduplicatesAcrossReopen(t *testing.
 				go func() { defer wg.Done(); results[i] = submit(ctx, rec.ChildID, reviewtool.Request{}, check) }()
 			}
 			wg.Wait()
-			if p.sent != 1 || results[0].TaskID == "" || results[0].TaskID != results[1].TaskID || !strings.Contains(p.text, rec.ReportPath) || !strings.Contains(p.text, state.ReviewTextHash("\ufeff第一版")) || !strings.Contains(p.text, "反馈核对结果") {
+			if p.sent != 1 || results[0].TaskID == "" || results[0].TaskID != results[1].TaskID || !strings.Contains(p.text, rec.ReportPath) || strings.Contains(strings.ToLower(p.text), "sha256") || strings.Contains(p.text, state.ReviewTextHash("\ufeff第一版")) || !strings.Contains(p.text, "反馈核对结果") {
 				t.Fatal(results, p.sent, p.text)
+			}
+			firstTasks, _ := a.store.FileTasks()
+			if len(firstTasks) != 1 || firstTasks[0].Hash != state.ReviewTextHash("\ufeff第一版") {
+				t.Fatalf("internal task hash not preserved: %+v", firstTasks)
 			}
 			ref, _ := provider.DecodeKey(rec.ChildID)
 			restored := a.reviewToolForLaunch(kind, &ref, p.dir, nil)
@@ -87,7 +91,7 @@ func TestReviewToolPublishesBeforeWatcherAndDeduplicatesAcrossReopen(t *testing.
 				t.Fatal("model commentary mislabeled as user input", string(b))
 			}
 			writePublicationFile(t, rec.ReportPath, "下一版")
-			writePublicationReceipt(t, rec.ReportPath, rec.ID, state.ReviewTextHash("下一版"))
+			writeMinimalPublicationReceipt(t, rec.ReportPath, rec.ID)
 			if r := restored(ctx, rec.ChildID, reviewtool.Request{}, check); r.Status != "accepted" || p.sent != 3 {
 				t.Fatal(r)
 			}

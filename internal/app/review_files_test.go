@@ -78,8 +78,11 @@ func TestReviewFeedbackFileReferencesReportAndOnlySendsThroughFileTask(t *testin
 		t.Fatal(err)
 	}
 	content, _ := os.ReadFile(file.Path)
-	if !strings.Contains(string(content), v2.ID) || !strings.Contains(string(content), req.Body) || !strings.Contains(string(content), rec.ReportPath) || !strings.Contains(string(content), v2.Hash) || strings.Contains(string(content), "report V2") {
+	if !strings.Contains(string(content), v2.ID) || !strings.Contains(string(content), req.Body) || !strings.Contains(string(content), rec.ReportPath) || strings.Contains(string(content), "report V2") || strings.Contains(strings.ToLower(string(content)), "sha256") || strings.Contains(string(content), v2.Hash) {
 		t.Fatal(string(content))
+	}
+	if filepath.Base(file.Path) != "feedback-"+shortMaterialHash(file.Hash)+".md" {
+		t.Fatal("feedback file did not use 12-char short hash", file.Path)
 	}
 	if filepath.Dir(file.Path) != filepath.Dir(rec.ReportPath) {
 		t.Fatal("feedback outside project report directory", file.Path)

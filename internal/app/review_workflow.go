@@ -2,11 +2,8 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,15 +97,7 @@ func (a *App) ChooseReviewArtifact() (provider.ReviewText, error) {
 	if info.Size() > 64<<20 {
 		return provider.ReviewText{}, errors.New("单个交付文件最多64 MiB")
 	}
-	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(f, (64<<20)+1))
-	if err != nil || n > 64<<20 {
-		if err == nil {
-			err = errors.New("交付文件在读取时已变大，请重新选择")
-		}
-		return provider.ReviewText{}, err
-	}
-	text := fmt.Sprintf("交付文件：%s\nSHA256：%s\n请直接读取该文件；若摘要已变化，请先说明版本差异。", path, hex.EncodeToString(hash.Sum(nil)))
+	text := fmt.Sprintf("交付文件：%s\n请直接读取该文件。", path)
 	return provider.ReviewText{Text: text, Source: "用户选择的交付文件"}, nil
 }
 
@@ -291,7 +280,7 @@ func (a *App) saveReviewFeedbackFile(req ReviewFeedbackRequest, fromReviewer boo
 	if strings.TrimSpace(req.Body) == "" && strings.TrimSpace(req.Instruction) == "" {
 		return reportFile, nil
 	}
-	body := fmt.Sprintf("# 审核反馈\n\n审核 ID：%s\n报告版本：%s\n目标原会话：%s\n\n## 原始审核报告\n\n请读取报告文件：%s\n文件 SHA256：%s\n若文件内容已变化，请先说明版本差异。\n\n", rec.ID, req.ReportID, rec.ParentID, reportFile.Path, reportFile.Hash)
+	body := fmt.Sprintf("# 审核反馈\n\n审核 ID：%s\n报告版本：%s\n目标原会话：%s\n\n## 原始审核报告\n\n请读取报告文件：%s\n\n", rec.ID, req.ReportID, rec.ParentID, reportFile.Path)
 	comments, instructions := "用户补充意见", "用户的处理要求"
 	if fromReviewer {
 		comments, instructions = "审核会话补充意见", "审核会话转述的处理要求"
@@ -303,7 +292,7 @@ func (a *App) saveReviewFeedbackFile(req ReviewFeedbackRequest, fromReviewer boo
 		body += "## " + instructions + "\n\n" + req.Instruction + "\n"
 	}
 	id := state.ReviewTextHash(body)
-	path, err := reviewfs.Write(rec.Dir, rec.ID, "feedback-"+id+".md", body)
+	path, err := reviewfs.Write(rec.Dir, rec.ID, "feedback-"+shortMaterialHash(id)+".md", body)
 	if err != nil {
 		return InstructionFile{}, err
 	}

@@ -71,10 +71,10 @@ func (a *App) SaveReviewContinuationFile(req ReviewContinuationRequest) (ReviewC
 	if strings.TrimSpace(req.Handoff) != "" {
 		body += "\n## 本轮交付说明与文件\n\n" + req.Handoff + "\n"
 	}
-	body += "\n## 审核报告\n\n如交付说明包含文件摘要，请核对版本并说明差异。完成后给出本轮结论，并将完整的 UTF-8 Markdown 报告保存到已有的报告位置：\n" + reportPath + "\n"
+	body += "\n## 审核报告\n\n完成后给出本轮结论，并将完整的 UTF-8 Markdown 报告保存到已有的报告位置：\n" + reportPath + "\n"
 	body += reviewPublicationInstruction(rec, reportPath) + "\n"
 	hash := state.ReviewTextHash(body)
-	path, err := reviewfs.Write(rec.Dir, rec.ID, "continue-"+hash+".md", body)
+	path, err := reviewfs.Write(rec.Dir, rec.ID, "continue-"+shortMaterialHash(hash)+".md", body)
 	if err != nil {
 		return ReviewContinuation{}, err
 	}
@@ -100,11 +100,16 @@ func (a *App) checkReviewContinuationFile(reviewID, target, dir string, file Ins
 	if rec.ChildID != target || !strings.EqualFold(filepath.Clean(rec.Dir), filepath.Clean(dir)) {
 		return errors.New("复审目标或工作目录已变化，请重新确认")
 	}
-	path, err := reviewfs.Path(rec.Dir, rec.ID, "continue-"+file.Hash+".md")
+	shortPath, err := reviewfs.Path(rec.Dir, rec.ID, "continue-"+shortMaterialHash(file.Hash)+".md")
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(path, filepath.Clean(file.Path)) {
+	fullPath, err := reviewfs.Path(rec.Dir, rec.ID, "continue-"+file.Hash+".md")
+	if err != nil {
+		return err
+	}
+	cleaned := filepath.Clean(file.Path)
+	if !strings.EqualFold(shortPath, cleaned) && !strings.EqualFold(fullPath, cleaned) {
 		return errors.New("复审材料与所选审核会话不匹配")
 	}
 	return nil

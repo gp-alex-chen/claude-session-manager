@@ -56,12 +56,17 @@ func TestSaveReviewContinuationKeepsTheOriginalReviewAndReport(t *testing.T) {
 				string(content) != prepared.Body || prepared.File.Hash != state.ReviewTextHash(string(content)) {
 				t.Fatalf("unexpected continuation: %+v", prepared)
 			}
-			for _, value := range []string{req.Requirement, req.Handoff, rec.ParentID, reportPath, filepath.Join(filepath.Dir(reportPath), "report.ready.json"), rec.ID, "sha256"} {
+			for _, value := range []string{req.Requirement, req.Handoff, rec.ParentID, reportPath, filepath.Join(filepath.Dir(reportPath), "report.ready.json"), `{"reviewId":"` + rec.ID + `"}`} {
 				if !strings.Contains(prepared.Body, value) {
 					t.Fatalf("material is missing %q: %s", value, prepared.Body)
 				}
 			}
-			if filepath.Base(prepared.File.Path) != "continue-"+prepared.File.Hash+".md" {
+			for _, forbidden := range []string{"sha256", "sha-256", "文件摘要"} {
+				if strings.Contains(strings.ToLower(prepared.Body), forbidden) {
+					t.Fatalf("material should not mention %q: %s", forbidden, prepared.Body)
+				}
+			}
+			if filepath.Base(prepared.File.Path) != "continue-"+shortMaterialHash(prepared.File.Hash)+".md" {
 				t.Fatal(prepared.File.Path)
 			}
 			if !tc.legacy {
@@ -114,6 +119,17 @@ func TestReviewContinuationFileTaskTargetsTheRecordedChildAndChecksItBeforeDispa
 		item, err := a.PrepareFileInstruction(req)
 		if err != nil || item.ReviewID != rec.ID {
 			t.Fatal(item, err)
+		}
+		if strings.Contains(strings.ToLower(item.Text), "sha256") || strings.Contains(item.Text, prepared.File.Hash) {
+			t.Fatalf("file instruction text leaked hash: %s", item.Text)
+		}
+		// Legacy 64-char hash filename remains accepted during upgrade transitions.
+		legacyPath, err := reviewfs.Write(rec.Dir, rec.ID, "continue-"+prepared.File.Hash+".md", prepared.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.checkReviewContinuationFile(rec.ID, rec.ChildID, p.dir, InstructionFile{Path: legacyPath, Hash: prepared.File.Hash, Size: prepared.File.Size}); err != nil {
+			t.Fatalf("legacy full-hash continuation filename rejected: %v", err)
 		}
 		if forgetReview {
 			p.beforeDispatch = func() {

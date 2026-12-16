@@ -11,6 +11,15 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 )
 
+const shortMaterialHashLen = 12
+
+func shortMaterialHash(hash string) string {
+	if len(hash) > shortMaterialHashLen {
+		return hash[:shortMaterialHashLen]
+	}
+	return hash
+}
+
 // The application chooses the legacy or project location from the persisted
 // record. reviewfs only operates on the checked filesystem location.
 func (a *App) reviewReportPath(rec state.ReviewSession) (string, error) {

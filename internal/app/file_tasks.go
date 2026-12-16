@@ -176,7 +176,7 @@ func (a *App) PrepareFileInstruction(req FileInstructionRequest) (state.FileTask
 	}
 	id := uuid.NewString()
 	item := state.FileTask{ID: id, ReviewID: req.ReviewID, Target: req.Target, Dir: dir, Path: file.Path, Hash: file.Hash, Size: file.Size, Instruction: strings.TrimSpace(req.Instruction), Stage: "prepared", Message: "等待本次发送确认", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	item.Text = fmt.Sprintf("[TheOne 文件任务 %s] 请读取「%s」，%s 文件 SHA256：%s；若内容已变化，请先说明。", id, file.Path, item.Instruction, file.Hash)
+	item.Text = fmt.Sprintf("[TheOne 文件任务 %s] 请读取「%s」，%s", id, file.Path, item.Instruction)
 	if err = a.store.PutFileTask(item); err != nil {
 		return state.FileTask{}, err
 	}

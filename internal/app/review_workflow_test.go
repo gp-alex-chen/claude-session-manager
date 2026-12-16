@@ -362,7 +362,7 @@ func TestChooseReviewArtifactUsesInjectedFileChooser(t *testing.T) {
 		return path, nil
 	}
 	text, err := a.ChooseReviewArtifact()
-	if err != nil || !strings.Contains(text.Text, path) || !strings.Contains(text.Text, state.ReviewTextHash("fixture")) {
+	if err != nil || !strings.Contains(text.Text, path) || strings.Contains(strings.ToLower(text.Text), "sha256") || strings.Contains(text.Text, state.ReviewTextHash("fixture")) {
 		t.Fatal(text, err)
 	}
 }

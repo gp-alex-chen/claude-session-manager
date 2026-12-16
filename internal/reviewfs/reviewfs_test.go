@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -306,5 +307,91 @@ func TestWriteRefWritesGitIgnoreRefreshesAndRejectsRedirects(t *testing.T) {
 	outsideBody, err := os.ReadFile(outsideFile)
 	if err != nil || string(outsideBody) != "keep-intact" {
 		t.Fatalf("outside symlink target changed: %q err=%v", string(outsideBody), err)
+	}
+}
+
+func TestReportPublicationSupportsMinimalReceiptAndLegacySHA256(t *testing.T) {
+	const id = "minimal-receipt"
+	root := t.TempDir()
+	if err := Ensure(root, id, true); err != nil {
+		t.Fatal(err)
+	}
+	reportPath, _ := Path(root, id, "report.md")
+	receiptPath, _ := Path(root, id, ReportReceiptName)
+
+	v1 := "\ufeff# Report V1\n"
+	if err := os.WriteFile(reportPath, []byte(v1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(reportPath, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := Open(root, id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+
+	// Explicit ready=false must not confirm delivery.
+	if err := os.WriteFile(receiptPath, []byte(`{"reviewId":"`+id+`","ready":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if pub, err := ReadReportPublication(dir, id); err != nil || pub.Body != "" {
+		t.Fatalf("ready=false accepted: %+v %v", pub, err)
+	}
+
+	// Minimal receipt confirms delivery and computes actual report SHA-256 internally.
+	if err := os.WriteFile(receiptPath, []byte(`{"reviewId":"`+id+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(receiptPath, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ReadReportPublication(dir, id)
+	wantV1 := sha256.Sum256([]byte(v1))
+	if err != nil || pub.Body != "# Report V1\n" || pub.SHA256 != hex.EncodeToString(wantV1[:]) {
+		t.Fatalf("minimal receipt failed: %+v %v", pub, err)
+	}
+
+	// Modifying report.md without refreshing minimal receipt must not confirm the draft.
+	v2 := "# Report V2 draft\n"
+	if err := os.WriteFile(reportPath, []byte(v2), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t2 := t1.Add(2 * time.Second)
+	if err := os.Chtimes(reportPath, t2, t2); err != nil {
+		t.Fatal(err)
+	}
+	if pub, err := ReadReportPublication(dir, id); err != nil || pub.Body != "" {
+		t.Fatalf("stale minimal receipt accepted newer report: %+v %v", pub, err)
+	}
+
+	// Rewriting receipt with mtime >= report.md confirms V2.
+	if err := os.WriteFile(receiptPath, []byte(`{"reviewId":"`+id+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(receiptPath, t2, t2); err != nil {
+		t.Fatal(err)
+	}
+	pub, err = ReadReportPublication(dir, id)
+	wantV2 := sha256.Sum256([]byte(v2))
+	if err != nil || pub.Body != v2 || pub.SHA256 != hex.EncodeToString(wantV2[:]) {
+		t.Fatalf("refreshed minimal receipt failed: %+v %v", pub, err)
+	}
+
+	// Legacy receipt carrying invalid or mismatched sha256 is still rejected.
+	if err := os.WriteFile(receiptPath, []byte(`{"reviewId":"`+id+`","sha256":"not-hex"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if pub, err := ReadReportPublication(dir, id); err != nil || pub.Body != "" {
+		t.Fatalf("malformed legacy sha256 accepted: %+v %v", pub, err)
+	}
+	if err := os.WriteFile(receiptPath, []byte(`{"reviewId":"`+id+`","sha256":"`+hex.EncodeToString(wantV1[:])+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if pub, err := ReadReportPublication(dir, id); err != nil || pub.Body != "" {
+		t.Fatalf("mismatched legacy sha256 accepted: %+v %v", pub, err)
 	}
 }
