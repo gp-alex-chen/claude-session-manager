@@ -944,3 +944,84 @@ test('bootstrap forwards term:exit detail payload and wires terminal onReopen to
 
   f.app.stop();
 });
+
+test('bootstrap wires Alt+X and Ctrl+Shift+P to command palette, intercepts xterm, and respects inert modals', async () => {
+  const docListeners = new Map();
+  const f = makeFixture();
+  f.documentRef.addEventListener = (name, fn) => {
+    if (!docListeners.has(name)) docListeners.set(name, new Set());
+    docListeners.get(name).add(fn);
+  };
+  f.documentRef.removeEventListener = (name, fn) => {
+    docListeners.get(name)?.delete(fn);
+    if (docListeners.get(name)?.size === 0) docListeners.delete(name);
+  };
+  const dismissed = [];
+  f.app.controllers.session.dismissTransientMenus = () => dismissed.push('session');
+  await f.app.start();
+
+  // Alt+X through terminal onShortcut opens command palette and prevents PTY leak.
+  const altX = {
+    key: 'x',
+    code: 'KeyX',
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    repeat: false,
+    preventDefault() { this.prevented = true; },
+    stopPropagation() { this.stopped = true; },
+  };
+  assert.equal(f.calls.factories.terminal.onShortcut(altX), true);
+  assert.equal(altX.prevented, true);
+  assert.equal(altX.stopped, true);
+  assert.equal(f.app.controllers.commandPalette.isOpen(), true);
+  assert.equal(f.elements.get('app').inert, true);
+  assert.ok(dismissed.includes('session'));
+
+  // Key repeat is swallowed without closing the palette.
+  const repeatAltX = { ...altX, repeat: true, prevented: false, stopped: false };
+  assert.equal(f.calls.factories.terminal.onShortcut(repeatAltX), true);
+  assert.equal(repeatAltX.prevented, true);
+  assert.equal(f.app.controllers.commandPalette.isOpen(), true);
+
+  // Pressing Alt+X again via document keydown toggles the palette closed.
+  const closeEvt = {
+    key: 'x',
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    preventDefault() { this.prevented = true; },
+    stopPropagation() { this.stopped = true; },
+  };
+  for (const fn of [...(docListeners.get('keydown') || [])]) fn(closeEvt);
+  assert.equal(closeEvt.prevented, true);
+  assert.equal(f.app.controllers.commandPalette.isOpen(), false);
+  assert.equal(f.elements.get('app').inert, false);
+
+  // Ctrl+Shift+P opens the palette as an alias.
+  const ctrlShiftP = {
+    key: 'P',
+    code: 'KeyP',
+    ctrlKey: true,
+    shiftKey: true,
+    altKey: false,
+    metaKey: false,
+    preventDefault() { this.prevented = true; },
+    stopPropagation() { this.stopped = true; },
+  };
+  assert.equal(f.calls.factories.terminal.onShortcut(ctrlShiftP), true);
+  assert.equal(f.app.controllers.commandPalette.isOpen(), true);
+  f.app.controllers.commandPalette.close();
+  assert.equal(f.app.controllers.commandPalette.isOpen(), false);
+
+  // Another inert modal blocks opening the command palette.
+  f.elements.get('app').inert = true;
+  const blocked = { ...altX, prevented: false, stopped: false };
+  assert.equal(f.calls.factories.terminal.onShortcut(blocked), false);
+  assert.equal(f.app.controllers.commandPalette.isOpen(), false);
+
+  f.app.stop();
+  assert.equal(docListeners.size, 0);
+});

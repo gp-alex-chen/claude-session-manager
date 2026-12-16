@@ -256,5 +256,16 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
     statusTimer = null;
   }
 
-  return { initialize, start, stop, refreshContext, onWindowResize, setStatus, setWidth, setSidebarCollapsed, toggleSidebar };
+  return {
+    initialize,
+    isSidebarCollapsed: () => collapsed,
+    start,
+    stop,
+    refreshContext,
+    onWindowResize,
+    setStatus,
+    setWidth,
+    setSidebarCollapsed,
+    toggleSidebar,
+  };
 }

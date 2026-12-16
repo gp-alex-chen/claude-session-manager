@@ -55,6 +55,7 @@ go build -tags "webview2 production" `
 
 - ConPTY 下 Claude 的 `/theme auto` 可能误判亮色背景，可在 Claude 内手动执行 `/theme light`。
 - 终端支持 `Ctrl+V` / `Ctrl+Shift+V` / `Shift+Insert` 粘贴，`Ctrl+Enter` 发送换行（LF）；未读标记仅保存在本次运行内存中。
+- 支持 `Alt+X`（兼容 `Ctrl+Shift+P`）呼出命令面板，按当前会话与工作区动态列出发起/继续审核（展示记忆的默认审核配置）、审核反馈、会话操作、新建会话、分屏布局、主题与设置等命令；审核输入框支持 `Ctrl+Enter` 快速发起。
 - 选择 `pwsh` 需要 PowerShell 7 在 `PATH` 中，不可用时自动回退至 `cmd`。
 
 ## 专题文档

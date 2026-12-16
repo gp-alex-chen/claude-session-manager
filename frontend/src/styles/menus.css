@@ -774,3 +774,164 @@ textarea.notification-input { min-height: 76px; resize: vertical; font-family: m
 #ctx-menu .ctx-item.danger:hover,
 #ctx-menu .ctx-item.danger:focus-visible { background: var(--danger-soft); }
 .file-instruction-path { overflow-wrap: anywhere; }
+
+/* Emacs-style Alt+X command palette. */
+.command-palette-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1005;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(14vh, 110px) 16px 24px;
+  background: rgba(0, 0, 0, .38);
+}
+.command-palette-overlay[hidden] { display: none; }
+.command-palette-dialog {
+  width: min(580px, 100%);
+  max-height: min(68vh, 520px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--menu-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  color: var(--text);
+  box-shadow: 0 18px 52px var(--shadow-lg);
+}
+.command-palette-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+.command-palette-prompt {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
+  color: var(--accent);
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.command-palette-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+.command-palette-input::placeholder { color: var(--text-faint); }
+.command-palette-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.command-palette-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+.command-palette-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.command-palette-item:hover { background: var(--hover-bg); }
+.command-palette-item.is-selected {
+  background: color-mix(in srgb, var(--accent) 13%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.command-palette-item.is-danger .command-palette-title { color: var(--danger); }
+.command-palette-item.is-danger.is-selected {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+.command-palette-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.command-palette-item-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.command-palette-group {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-faint);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.command-palette-title {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.command-palette-detail {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.command-palette-shortcut {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-dim);
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.25;
+}
+.command-palette-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.command-palette-footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-faint);
+  background: var(--panel);
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.command-palette-hint { white-space: nowrap; }

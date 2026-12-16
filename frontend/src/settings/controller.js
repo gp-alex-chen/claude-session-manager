@@ -422,5 +422,6 @@ export function createSettingsController(deps) {
     start,
     stop,
     toggle,
+    toggleTheme,
   };
 }

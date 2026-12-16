@@ -107,8 +107,16 @@ export function createReviewController({
     handoffNote = el('p', 'review-note');handoffNote.setAttribute('role', 'status');
     handoffActions.append(handoffRead, handoffFile);handoffGroup.append(handoff, handoffActions);
     input = el('textarea', 'review-requirement'); input.id = 'review-requirement';input.rows = 5;
-    input.placeholder = '写下这次希望审核的内容、关注点或验收要求…';input.maxLength = 16384;
+    input.placeholder = '写下这次希望审核的内容、关注点或验收要求…（Ctrl+Enter 快速发起）';input.maxLength = 16384;
     input.addEventListener('input', updateButtons);
+    input.addEventListener('keydown', (event) => {
+      if (event?.isComposing || event?.keyCode === 229) return;
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Enter' && !startButton.disabled) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        void start();
+      }
+    });
     const saveRow = el('div', 'review-save-row');
     nameInput = el('input', 'review-rule-name');nameInput.placeholder = '要求名称（可选）';nameInput.maxLength = 80;
     nameInput.setAttribute('aria-label', '常用审核要求名称');
@@ -143,11 +151,11 @@ export function createReviewController({
       focusableSelector: 'button, input, textarea, select, summary', onRequestClose: close});
   }
 
-  function availableReviews() {
-    if (!target) return [];
+  function availableReviews(session = target) {
+    if (!session) return [];
     const deleting = new Set((state.reviewDeletions || []).map(operation => operation.reviewId));
     return savedReviews.filter(record => {
-      if (record.parentId !== target.id || dirIdentity(record.dir) !== dirIdentity(target.dir)
+      if (record.parentId !== session.id || dirIdentity(record.dir) !== dirIdentity(session.dir)
         || !record.childId || record.childId === record.parentId || deleting.has(record.id)) return false;
       return record.provider === 'claude' ? !record.childId.includes(':') && !record.childId.startsWith('new-')
         : ['codex', 'antigravity'].includes(record.provider) && record.childId.startsWith(record.provider + ':');
@@ -535,7 +543,7 @@ export function createReviewController({
     } catch(error) {if (lifecycle === generation) errorNode.textContent = '启动失败: ' + error;}
     finally {busy = false;updateButtons();}
   }
-  function open(session) {
+  function open(session, options = {}) {
     ensureView();if (busy) return;
     generation++;mode = 'new';dismissConfirmation = null;
     userEditedConfig = false;pendingSelection = null;
@@ -558,7 +566,16 @@ export function createReviewController({
       pendingSelection = {...saved};
     }
     renderRules();
-    modal.open(input);void loadModels();void load();void readHandoff(false);
+    const reusable = availableReviews();
+    let initialFocus = input;
+    if (options?.mode === 'reuse') {
+      mode = 'reuse';
+      if (reusable.length === 1) reviewPicker.value = reusable[0].id;
+      else if (reusable.length > 1) initialFocus = reviewPicker;
+      else initialFocus = closeButton;
+      updateButtons();
+    }
+    modal.open(initialFocus);void loadModels();void load();void readHandoff(false);
   }
   function close() {
     if (!overlay || busy) return;
@@ -569,5 +586,11 @@ export function createReviewController({
     modal.close();
   }
   function stop() {generation++;loadGeneration++;busy = false;close();}
-  return {load, open, close, stop, refreshReuse};
+  function getDefault(sourceProvider) {
+    return savedDefaultFor({provider: sourceProvider});
+  }
+  function reusableReviewsFor(session) {
+    return availableReviews(session);
+  }
+  return {load, open, close, stop, refreshReuse, getDefault, reusableReviewsFor};
 }

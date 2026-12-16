@@ -87,7 +87,7 @@ export function createSessionController(deps) {
     hasOpenSessionInDirectory: identity => navigationSessions().some(item => dirIdentity(item.dir) === identity && isOpened(item)),
   });
   const {importedDirectories, loadProjects, loadProjectFavorites, bindProjectButton,
-    removeProject, toggleProjectFavorite, openFolder} = projects;
+    addProjectFromChooser, removeProject, toggleProjectFavorite, openFolder} = projects;
   const restore = createSessionRestore({
     state, backend, paneController, terminalController, documentRef, setStatus, getGeneration: identities.getGeneration,
     loadAgentProviders, loadReviews, initializeFilter: () => history.initializeFilter(),
@@ -1000,11 +1000,120 @@ export function createSessionController(deps) {
     return false;
   }
 
+  function getActiveSessionContext() {
+    const activeToken = state.activeToken;
+    if (!activeToken) return null;
+    const snapshot = navigationSessions();
+    let target = snapshot.find((item) => {
+      const token = state.realToNew.get(item.id) || item.id;
+      const ownsToken = !state.newToReal.has(token) || state.newToReal.get(token) === item.id;
+      return ownsToken && token === activeToken;
+    }) || null;
+    const terminal = state.terminals.get(activeToken) || null;
+    if (!target) {
+      if (!terminal) return null;
+      const realId = state.newToReal.get(activeToken);
+      const id = realId || activeToken;
+      target = {
+        id,
+        dir: terminal.dir || state.sessionDirs.get(id) || state.sessionDirs.get(activeToken) || '',
+        name: terminal.labelText || terminal.name || state.sessionNames.get(id) || state.sessionNames.get(activeToken) || id,
+        provider: terminal.provider || state.sessionProviders.get(id) || state.sessionProviders.get(activeToken) || 'claude',
+        temporary: !realId && activeToken.startsWith('new-'),
+      };
+      const reviewRec = (state.reviewSessions || []).find((rec) => rec.childId === target.id
+        || (rec.runtimeToken === activeToken && (!realId || realId === rec.childId)));
+      if (reviewRec) {
+        target.reviewId = reviewRec.id;
+        target.reviewParentId = reviewRec.parentId;
+      }
+    }
+    const provider = state.agentProviders?.get(target.provider || 'claude');
+    const canReview = Boolean(!target.temporary && !target.reviewParentId && !target.reviewContext && target.dir && onReview);
+    const canReviewFeedback = Boolean(target.reviewId && !target.deletionPending && onReviewFeedback);
+    const canDeleteReview = Boolean(target.reviewId && !target.temporary && onDeleteReview);
+    const canSyncAntigravity = Boolean(target.temporary && target.provider === 'antigravity' && identities.canSyncAntigravity(target.id));
+    const restrictedTemporary = Boolean(target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target)));
+    const canRename = Boolean(!restrictedTemporary && !target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false));
+    const canArchive = Boolean(!target.temporary && !target.deletionPending);
+    const parentSession = target.reviewParentId
+      ? snapshot.find((item) => item.id === target.reviewParentId && !item.reviewContext) || null
+      : null;
+    const pendingEntry = state.pendingNew.find((item) => item.token === activeToken) || null;
+    const pendingIdentity = pendingEntry
+      ? {
+        entry: pendingEntry,
+        observedID: pendingEntry.observedID || '',
+        renameID: pendingEntry.renameID || '',
+        identityKnown: Boolean(pendingEntry.identityKnown),
+        ambiguous: Boolean(pendingEntry.ambiguous),
+      }
+      : null;
+    return {
+      token: activeToken,
+      session: target,
+      terminal,
+      pendingIdentity,
+      exited: Boolean(terminal?.exited),
+      canReview,
+      canReviewFeedback,
+      canDeleteReview,
+      canSyncAntigravity,
+      canRename,
+      canArchive,
+      parentSession,
+    };
+  }
+
+  function verifySessionContext(ctx) {
+    if (!ctx?.session || !ctx.token) return false;
+    const fail = () => {
+      setStatus('当前会话身份或终端状态已变化，请重新打开命令面板选择', 'warn');
+      return false;
+    };
+    const currentTerminal = state.terminals.get(ctx.token) || null;
+    if (ctx.terminal && currentTerminal !== ctx.terminal) return fail();
+    if (ctx.exited) {
+      if (!currentTerminal || !currentTerminal.exited) return fail();
+      return true;
+    }
+    if (ctx.terminal && (!currentTerminal || currentTerminal.exited || state.closedTokens.has(ctx.token))) {
+      return fail();
+    }
+    if (ctx.session.temporary) {
+      if (state.newToReal.has(ctx.token)) return fail();
+      const currentPending = state.pendingNew.find((item) => item.token === ctx.token) || null;
+      if (ctx.pendingIdentity) {
+        if (!currentPending
+          || currentPending !== ctx.pendingIdentity.entry
+          || (currentPending.observedID || '') !== ctx.pendingIdentity.observedID
+          || (currentPending.renameID || '') !== ctx.pendingIdentity.renameID
+          || Boolean(currentPending.identityKnown) !== ctx.pendingIdentity.identityKnown
+          || Boolean(currentPending.ambiguous) !== ctx.pendingIdentity.ambiguous) {
+          return fail();
+        }
+      } else if (currentPending) {
+        return fail();
+      }
+      return true;
+    }
+    if (resolveLiveSessionToken(state, ctx.session.id, ctx.token) !== ctx.token) {
+      return fail();
+    }
+    return true;
+  }
+
   return {
+    addProject: addProjectFromChooser,
+    archiveSession: deleteSession,
     closeRealSession,
     dismissTransientMenus,
+    getActiveSessionContext,
+    getProviders: () => [...providers],
     initialize,
     loadSessions,
+    openArchive: (options) => archive.open(options),
+    openFolder,
     openFromList,
     reopenSession,
     handleTerminalExit,
@@ -1015,10 +1124,12 @@ export function createSessionController(deps) {
     renameSession,
     start,
     startNew,
+    syncAntigravitySession,
     openReviewSession,
     forgetDeletedReview,
     stop,
     syncActiveHighlight,
+    verifySessionContext,
     refreshSessionVisibility: renderNavigation,
   };
 }

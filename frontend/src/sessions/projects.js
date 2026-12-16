@@ -153,5 +153,5 @@ export function createSessionProjects({
   }
 
   return {importedDirectories, loadProjects, loadProjectFavorites, bindProjectButton,
-    removeProject, toggleProjectFavorite, openFolder};
+    addProjectFromChooser, removeProject, toggleProjectFavorite, openFolder};
 }

@@ -426,3 +426,116 @@ test('cold-open LoadReviewState applies saved defaults without overriding user e
   assert.equal(f2.q('#review-agent').value, 'claude');
   assert.equal(f2.q('#review-model').value, 'sonnet');
 });
+
+test('supports getDefault, reusableReviewsFor, open in reuse mode, and Ctrl+Enter quick submit', async () => {
+  const f = fixture({
+    LoadReviewState: async () => ({
+      rules: [],
+      sessions: [{
+        id: 'rev-1',
+        parentId: parent.id,
+        parentName: parent.name,
+        childId: 'codex:c1',
+        dir: parent.dir,
+        provider: 'codex',
+        createdAt: '2026-04-01T10:00:00Z',
+      }],
+      defaults: { claude: { provider: 'codex', model: 'native-codex', effort: 'high' } },
+    }),
+  });
+  await f.controller.load();
+
+  assert.deepEqual(f.controller.getDefault('claude'), { provider: 'codex', model: 'native-codex', effort: 'high' });
+  assert.equal(f.controller.getDefault('codex'), null);
+  assert.equal(f.controller.reusableReviewsFor(parent).length, 1);
+
+  // Open directly in reuse mode auto-selects the single reusable review.
+  f.controller.open(parent, { mode: 'reuse' });
+  assert.equal(f.q('#review-model-config').hidden, true);
+  assert.equal(f.q('.review-reuse-fields').hidden, false);
+  assert.equal(f.q('#review-existing-session').value, 'rev-1');
+  f.controller.close();
+
+  // Ctrl+Enter submits when requirement is non-empty, ignored when empty.
+  f.controller.open(parent);
+  await Promise.resolve();await Promise.resolve();
+  const req = f.q('#review-requirement');
+  const emptyEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  req.listeners.get('keydown')(emptyEvt);
+  assert.equal(emptyEvt.prevented, undefined);
+  assert.equal(f.calls.length, 0);
+
+  req.value = '检查边界条件';
+  req.listeners.get('input')();
+  // IME composition events must never submit review.
+  for (const imeFlags of [{ isComposing: true }, { keyCode: 229 }]) {
+    const imeEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, ...imeFlags, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+    req.listeners.get('keydown')(imeEvt);
+    assert.equal(imeEvt.prevented, undefined);
+  }
+  assert.equal(f.calls.length, 0);
+
+  const submitEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  req.listeners.get('keydown')(submitEvt);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(submitEvt.prevented, true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].requirement, '检查边界条件');
+});
+
+test('explicit reuse mode never falls back to new review when candidates disappear or enter deletion', async () => {
+  let stateDoc = {
+    rules: [],
+    sessions: [{
+      id: 'rev-1',
+      parentId: parent.id,
+      parentName: parent.name,
+      childId: 'codex:c1',
+      dir: parent.dir,
+      provider: 'codex',
+      createdAt: '2026-04-01T10:00:00Z',
+    }],
+    deletions: [],
+  };
+  const f = fixture({ LoadReviewState: async () => stateDoc });
+  await f.controller.load();
+  assert.equal(f.controller.reusableReviewsFor(parent).length, 1);
+
+  // 1. Candidate removed before reuse open.
+  stateDoc = { rules: [], sessions: [], deletions: [] };
+  await f.controller.load();
+  f.controller.open(parent, { mode: 'reuse' });
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-model-config').hidden, true);
+  assert.equal(f.q('.review-reuse-fields').hidden, false);
+  assert.equal(f.q('.review-primary').disabled, true);
+  const req = f.q('#review-requirement');
+  req.value = '继续审核';
+  req.listeners.get('input')();
+  req.listeners.get('keydown')({ key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() {}, stopPropagation() {} });
+  await Promise.resolve();
+  assert.equal(f.calls.length, 0);
+  f.controller.close();
+
+  // 2. Candidate marked pending deletion before reuse open.
+  stateDoc = {
+    rules: [],
+    sessions: [{
+      id: 'rev-2',
+      parentId: parent.id,
+      parentName: parent.name,
+      childId: 'codex:c2',
+      dir: parent.dir,
+      provider: 'codex',
+    }],
+    deletions: [{ reviewId: 'rev-2' }],
+  };
+  await f.controller.load();
+  f.controller.open(parent, { mode: 'reuse' });
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-model-config').hidden, true);
+  assert.equal(f.q('.review-reuse-fields').hidden, false);
+  assert.equal(f.q('.review-primary').disabled, true);
+  assert.equal(f.calls.length, 0);
+  f.controller.stop();
+});

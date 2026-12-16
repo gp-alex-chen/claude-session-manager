@@ -96,17 +96,28 @@ export function createSessionArchive({
     return archiveModal;
   }
 
-  function setArchiveOpen(open, restoreFocus = true) {
+  let archiveReturnFocus = hiddenButton;
+
+  function setArchiveOpen(open, options = true) {
+    const restoreFocus = typeof options === 'boolean' ? options : options?.restoreFocus !== false;
+    const returnFocus = typeof options === 'object' && options && 'returnFocus' in options
+      ? options.returnFocus
+      : hiddenButton;
     hiddenOpen = open;
     hiddenPanel.classList.toggle('hidden', !open);
     hiddenButton.setAttribute('aria-expanded', String(open));
     if (open) {
+      archiveReturnFocus = returnFocus;
       const modal = ensureArchiveModal();
       modal.open();
       renderArchive();
       archiveSearch?.focus?.();
       refreshHidden(false);
-    } else archiveModal?.close({restoreFocus: restoreFocus && hiddenButton});
+    } else {
+      const target = restoreFocus ? archiveReturnFocus : false;
+      archiveReturnFocus = hiddenButton;
+      archiveModal?.close({restoreFocus: target});
+    }
   }
 
   function start() {ensureArchiveModal();}
@@ -121,5 +132,5 @@ export function createSessionArchive({
   archiveClose?.addEventListener('click', () => setArchiveOpen(false));
   archiveSearch?.addEventListener('input', renderArchive);
   return {beginRequest, isCurrent, invalidateRequests, replaceRows, removeSession,
-    refreshHidden, syncArchiveView, start, closeView, stop};
+    refreshHidden, syncArchiveView, open: (options) => setArchiveOpen(true, options), start, closeView, stop};
 }

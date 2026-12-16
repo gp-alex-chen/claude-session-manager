@@ -1,5 +1,7 @@
 import {createEventBus} from './events.js';
+import { buildWorkspaceCommands } from './commands.js';
 import { registerModalDismissal } from '../ui/modal.js';
+import { createCommandPalette } from '../ui/command-palette.js';
 import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { createAppState } from '../state/app-state.js';
 import { createTermOptions, THEMES } from '../themes/catalog.js';
@@ -315,9 +317,31 @@ export function createApplication(deps) {
     updateController,
   });
 
+  const commandPalette = createCommandPalette({
+    documentRef,
+    el,
+    workspaceRoot: nodes.app,
+    setStatus,
+    getCommands: () => buildWorkspaceCommands({
+      state,
+      sessionController,
+      reviewController,
+      reviewFeedbackController,
+      reviewDeletionController,
+      paneController,
+      workspaceController,
+      terminalController,
+      settingsController,
+      updateController,
+      quotaController,
+      searchInput: nodes['session-search'],
+    }),
+  });
+
   const controllers = { agent: agentController, terminal: terminalController, panes: paneController, session: sessionController,
     settings: settingsController, update: updateController, usage: usageController, workspace: workspaceController, quota: quotaController,
-    completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController, reviewFeedback: reviewFeedbackController, fileInstruction: fileInstructionController };
+    completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController, reviewFeedback: reviewFeedbackController,
+    fileInstruction: fileInstructionController, commandPalette };
   const subscriptions = [];
   let resizeHandler = null;
   let keydownHandler = null;
@@ -337,6 +361,18 @@ export function createApplication(deps) {
     if (!started || event?.defaultPrevented) return false;
     const mod = Boolean(event.ctrlKey || event.metaKey);
     const key = String(event.key || '').toLowerCase();
+    const code = String(event.code || '');
+    const isPaletteShortcut = (event.altKey && !mod && !event.shiftKey && (key === 'x' || code === 'KeyX'))
+      || (mod && event.shiftKey && !event.altKey && (key === 'p' || code === 'KeyP'));
+    if (isPaletteShortcut) {
+      if (nodes.app.inert && !commandPalette.isOpen()) return false;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (event.repeat) return true;
+      if (!commandPalette.isOpen()) dismissTransientMenus();
+      commandPalette.toggle();
+      return true;
+    }
     if (mod && !event.altKey && !event.shiftKey && key === ',') {
       if (nodes.app.inert && !settingsController.isOpen?.()) return false;
       event.preventDefault?.();
@@ -345,7 +381,7 @@ export function createApplication(deps) {
       settingsController.toggle?.();
       return true;
     }
-    if (nodes.app.inert || settingsController.isOpen?.()) return false;
+    if (nodes.app.inert || settingsController.isOpen?.() || commandPalette.isOpen()) return false;
     if (mod && event.shiftKey && !event.altKey && key === 'b') {
       event.preventDefault?.();
       event.stopPropagation?.();
@@ -557,6 +593,7 @@ export function createApplication(deps) {
       if (typeof cancel === 'function') cancel();
       else runtime.EventsOff?.(name);
     }
+    commandPalette.stop();
     settingsController.stop();
     reviewController.stop();
     reviewDeletionController.stop();
