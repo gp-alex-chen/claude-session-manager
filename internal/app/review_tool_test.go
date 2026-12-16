@@ -218,6 +218,7 @@ func TestReviewToolSupportsAntigravityParentWithSameContractAndDeduplication(t *
 			if r := submit(ctx, rec.ChildID, reviewtool.Request{}, check); r.Status != "target_busy" || pty.writeCount() != 0 {
 				t.Fatal("busy AG parent mismatch:", r, pty.writeCount())
 			}
+			_ = a.currentEvents().take()
 			p.state = "idle"
 
 			// Without immediate transcript receipt, concurrent calls write once and return submitted without replaying.
@@ -231,9 +232,15 @@ func TestReviewToolSupportsAntigravityParentWithSameContractAndDeduplication(t *
 			if pty.writeCount() != 2 || results[0].Status != "submitted" || results[0].TaskID == "" || results[0].TaskID != results[1].TaskID {
 				t.Fatalf("expected single paste+enter and submitted dedupe, writes=%d results=%#v", pty.writeCount(), results)
 			}
+			if events := publicationEvents(a.currentEvents()); len(events) != 1 || events[0].ReviewID != rec.ID || events[0].ReportID != "feedback:"+results[0].TaskID {
+				t.Fatalf("dispatched review feedback did not emit return flow event: %+v", events)
+			}
 			// resendOf must be rejected while delivery is still unconfirmed (submitted).
 			if r := submit(ctx, rec.ChildID, reviewtool.Request{ResendOf: results[0].TaskID}, check); r.Status != "submitted" || pty.writeCount() != 2 {
 				t.Fatalf("unconfirmed submitted task must not resend: %#v writes=%d", r, pty.writeCount())
+			}
+			if events := publicationEvents(a.currentEvents()); len(events) != 0 {
+				t.Fatalf("deduplicated submitted reply unexpectedly emitted return event: %+v", events)
 			}
 
 			// Once transcript records receipt, reopen reconciles submitted -> accepted and returns already_sent.
@@ -246,14 +253,24 @@ func TestReviewToolSupportsAntigravityParentWithSameContractAndDeduplication(t *
 			if r := restored(ctx, rec.ChildID, reviewtool.Request{}, check); r.Status != "already_sent" || r.TaskID != results[0].TaskID || pty.writeCount() != 2 {
 				t.Fatalf("expected reconciled already_sent, got %#v writes=%d", r, pty.writeCount())
 			}
+			if events := publicationEvents(a.currentEvents()); len(events) != 0 {
+				t.Fatalf("already_sent unexpectedly emitted return event: %+v", events)
+			}
 
 			// Explicit resendOf on accepted task sends once more and immediately reports accepted via receipt.
-			if r := restored(ctx, rec.ChildID, reviewtool.Request{ResendOf: results[0].TaskID}, check); r.Status != "accepted" || r.TaskID == results[0].TaskID || pty.writeCount() != 4 {
-				t.Fatalf("expected accepted resend, got %#v writes=%d", r, pty.writeCount())
+			resent := restored(ctx, rec.ChildID, reviewtool.Request{ResendOf: results[0].TaskID}, check)
+			if resent.Status != "accepted" || resent.TaskID == results[0].TaskID || pty.writeCount() != 4 {
+				t.Fatalf("expected accepted resend, got %#v writes=%d", resent, pty.writeCount())
+			}
+			if events := publicationEvents(a.currentEvents()); len(events) != 1 || events[0].ReportID != "feedback:"+resent.TaskID {
+				t.Fatalf("accepted resend did not emit return event: %+v", events)
 			}
 			// Feedback + instruction writes feedback file and returns accepted with parent target name.
 			if r := restored(ctx, rec.ChildID, reviewtool.Request{Feedback: "请核对边界", Instruction: "只检查第一项"}, check); r.Status != "accepted" || r.TargetName != rec.ParentName || pty.writeCount() != 6 {
 				t.Fatalf("expected accepted feedback, got %#v writes=%d", r, pty.writeCount())
+			}
+			if events := publicationEvents(a.currentEvents()); len(events) != 1 || events[0].ReviewID != rec.ID || !strings.HasPrefix(events[0].ReportID, "feedback:") {
+				t.Fatalf("accepted feedback with opinion did not emit return event: %+v", events)
 			}
 		})
 	}

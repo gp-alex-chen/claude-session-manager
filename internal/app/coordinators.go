@@ -59,10 +59,25 @@ type adoptionTracker struct {
 type reviewCoordinator struct {
 	deleteMu          sync.Mutex
 	closeTasks        sync.Map
+	manualReports     sync.Map
 	workflowMu        sync.Mutex
 	feedbackWake      chan struct{}
 	agReceiptTimeout  time.Duration
 	agReceiptInterval time.Duration
+}
+
+func (c *reviewCoordinator) noteManualReport(id string) {
+	if id != "" {
+		c.manualReports.Store(id, struct{}{})
+	}
+}
+
+func (c *reviewCoordinator) isManualReport(id string) bool {
+	if id == "" {
+		return false
+	}
+	_, ok := c.manualReports.Load(id)
+	return ok
 }
 
 type fileTaskCoordinator struct {

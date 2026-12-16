@@ -102,10 +102,12 @@ func (s *Store) putReviewReport(report ReviewReport, expected *ReviewSession) (R
 			}
 			for _, op := range doc.Deletions {
 				if op.ReviewID == report.ReviewID {
+					report = ReviewReport{}
 					return false, nil
 				}
 			}
 			if !matched {
+				report = ReviewReport{}
 				return false, nil
 			}
 		}

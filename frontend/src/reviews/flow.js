@@ -3,7 +3,8 @@ import { isLiveTerminal, resolveLiveSessionToken } from '../sessions/identity.js
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // One 1.5s pass, then 3s of quiet. Keep the complete cycle across remounts.
 const FORWARD_MS = 4500;
-const RETURN_MS = 800;
+// Two 1.2s return sweeps so report publication and feedback return are easy to spot.
+const RETURN_MS = 2400;
 const lists = new WeakMap();
 const seenDeliveries = new WeakMap();
 

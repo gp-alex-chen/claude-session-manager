@@ -50,18 +50,27 @@ func (a *App) openReviewReportDirectory(rec state.ReviewSession, create bool) (*
 }
 
 type reviewReportObserver struct {
-	app          *App
-	ctx          context.Context
-	dispatcher   *eventDispatcher
-	record       state.ReviewSession
-	baseline     bool
-	baselineHash string
-	confirmed    string
-	lastError    string
+	app           *App
+	ctx           context.Context
+	dispatcher    *eventDispatcher
+	record        state.ReviewSession
+	baseline      bool
+	baselineHash  string
+	confirmed     string
+	seenReportIDs map[string]bool
+	lastError     string
 }
 
 func newReviewReportObserver(a *App, ctx context.Context, d *eventDispatcher, rec state.ReviewSession, historical bool) *reviewReportObserver {
-	return &reviewReportObserver{app: a, ctx: ctx, dispatcher: d, record: rec, baseline: historical}
+	seen := make(map[string]bool)
+	if doc, err := a.store.Reviews(); err == nil {
+		for _, report := range doc.Reports {
+			if report.ReviewID == rec.ID && report.ID != "" {
+				seen[report.ID] = true
+			}
+		}
+	}
+	return &reviewReportObserver{app: a, ctx: ctx, dispatcher: d, record: rec, baseline: historical, seenReportIDs: seen}
 }
 
 func (o *reviewReportObserver) retry(err error) bool {
@@ -104,17 +113,37 @@ func (o *reviewReportObserver) scan() bool {
 		o.lastError = ""
 		return false
 	}
-	_, err = o.app.publishReport(o.ctx, o.dispatcher, o.record, publication, publication.SHA256 != o.baselineHash)
+	announce := publication.SHA256 != o.baselineHash
+	report, added, err := o.app.publishReport(o.ctx, o.dispatcher, o.record, publication, announce)
 	if err != nil {
 		return o.retry(err)
+	}
+	if report.ID != "" {
+		if !added && announce && !o.seenReportIDs[report.ID] && !o.app.review.isManualReport(report.ID) && o.ctx.Err() == nil {
+			// Another instance may have committed the same verified publication
+			// first; still announce once locally so this window plays return flow.
+			o.app.acceptEventOn(o.dispatcher, provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_feedback", ReviewID: o.record.ID})
+			o.app.emitReviewReturn(o.dispatcher, o.record.ID, report.ID)
+		}
+		o.seenReportIDs[report.ID] = true
 	}
 	o.confirmed, o.lastError = publication.SHA256, ""
 	return false
 }
 
+func (a *App) emitReviewReturn(d *eventDispatcher, reviewID, deliveryID string) {
+	if reviewID == "" || deliveryID == "" {
+		return
+	}
+	if d == nil {
+		d = a.currentEvents()
+	}
+	a.acceptEventOn(d, provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_report", ReviewID: reviewID, ReportID: deliveryID})
+}
+
 // The tool may run just after publication, before the directory notification.
 // Both paths use the same atomic insert and emit only for the winning writer.
-func (a *App) publishReport(ctx context.Context, d *eventDispatcher, rec state.ReviewSession, publication reviewfs.ReportPublication, announce bool) (state.ReviewReport, error) {
+func (a *App) publishReport(ctx context.Context, d *eventDispatcher, rec state.ReviewSession, publication reviewfs.ReportPublication, announce bool) (state.ReviewReport, bool, error) {
 	report, added, err := a.store.PublishReviewReport(rec, state.ReviewReport{
 		ID: uuid.NewString(), ReviewID: rec.ID, Body: publication.Body,
 		Source: "审核报告文件", SourceID: state.ReviewTextHash(publication.Body), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
@@ -122,10 +151,10 @@ func (a *App) publishReport(ctx context.Context, d *eventDispatcher, rec state.R
 	if err == nil && added && ctx.Err() == nil {
 		a.acceptEventOn(d, provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_feedback", ReviewID: rec.ID})
 		if announce {
-			a.acceptEventOn(d, provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_report", ReviewID: rec.ID, ReportID: report.ID})
+			a.emitReviewReturn(d, rec.ID, report.ID)
 		}
 	}
-	return report, err
+	return report, added, err
 }
 
 // A single review journal observer owns these watches; only registered

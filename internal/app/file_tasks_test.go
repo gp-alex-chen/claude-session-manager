@@ -283,3 +283,48 @@ func TestFileDeliveryObserverAndRecoveryTrackExternalJournalChanges(t *testing.T
 	}
 	expectDeliveryInvalidation(t, a, want)
 }
+
+func TestManualReviewFeedbackFileSendEmitsReturnFlowEvent(t *testing.T) {
+	a, p, _ := fileTaskApp(t, provider.Antigravity)
+	parentKey := "antigravity:" + p.id
+	childKey := "codex:01900000-0000-7000-8000-000000000088"
+	reportPath := filepath.Join(p.dir, ".theone", "reviews", "manual-review", "report.md")
+	if err := os.MkdirAll(filepath.Dir(reportPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(reportPath, []byte("# 审核报告\n全部通过。\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec := state.ReviewSession{
+		ID: "manual-review", ParentID: parentKey, ParentName: "Main",
+		RuntimeToken: "new-codex-review-manual", ChildID: childKey,
+		Dir: p.dir, Provider: "codex", Requirement: "check", ReportPath: reportPath,
+	}
+	if err := a.store.PutReviewSession(rec); err != nil {
+		t.Fatal(err)
+	}
+	report, err := a.CaptureReviewReport(rec.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbFile, err := a.SaveReviewFeedbackFile(ReviewFeedbackRequest{ReviewID: rec.ID, ReportID: report.ID, Body: "补充意见"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.currentEvents().take()
+	prepared, err := a.PrepareFileInstruction(FileInstructionRequest{
+		Target: parentKey, Path: fbFile.Path, ExpectedHash: fbFile.Hash, Instruction: "请核对审核意见",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.currentEvents().take()
+	sent, err := a.SendFileInstruction(prepared.ID, true)
+	if err != nil || sent.Stage != "submitted" {
+		t.Fatalf("send manual feedback failed: sent=%+v err=%v", sent, err)
+	}
+	events := publicationEvents(a.currentEvents())
+	if len(events) != 1 || events[0].ReviewID != rec.ID || events[0].ReportID != "feedback:"+sent.ID {
+		t.Fatalf("manual feedback send did not emit return flow: %+v", events)
+	}
+}

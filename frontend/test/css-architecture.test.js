@@ -117,6 +117,7 @@ test('review flow uses the sender brand color and includes a quiet interval in t
   assert.match(sidebar, /\.review-connection-head\s*\{\s*stroke:\s*var\(--provider-color/);
   assert.match(splitBlock(sidebar, '\\.review-connection-arrival'), /fill:\s*var\(--provider-color/);
   assert.match(sidebar, /data-flow="forward"[^\n]*\{\s*animation-duration:\s*4\.5s/);
+  assert.match(sidebar, /data-flow="return"[^\n]*\{\s*animation:\s*review-flow-return\s+1\.2s\s+[^;]*\b2\s+both/);
   for (const layer of ['trail', 'middle', 'head']) {
     assert.match(sidebar, new RegExp(`@keyframes review-flow-forward-${layer}[\\s\\S]*?33\\.33\\w*%,\\s*100%\\s*\\{[^}]*opacity:\\s*0`));
   }

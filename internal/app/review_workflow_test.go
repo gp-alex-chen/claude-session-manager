@@ -560,10 +560,15 @@ func TestReviewDeliveryEventsFollowPersistedCaptureQueueCancelAndDispatch(t *tes
 		expectDeliveryInvalidation(t, a, want)
 	}
 	a.processReviewFeedback(a.lifecycle.ctx)
-	expectDeliveryInvalidation(t, a, want)
 	doc, err := a.store.Reviews()
 	if err != nil || doc.Feedback[len(doc.Feedback)-1].Stage != "accepted" {
 		t.Fatal("final receipt not durably accepted", doc.Feedback, err)
+	}
+	finalItem := doc.Feedback[len(doc.Feedback)-1]
+	batch := a.currentEvents().take()
+	wantReturn := deliveryChange{Kind: "review_report", ReviewID: "review", ReportID: "feedback:" + finalItem.ID}
+	if len(batch.delivery) != 2 || batch.delivery[0] != want || batch.delivery[1] != wantReturn {
+		t.Fatalf("accepted review feedback must emit both invalidation and return flow, got=%+v want=[%+v %+v]", batch.delivery, want, wantReturn)
 	}
 	a.processReviewFeedback(a.lifecycle.ctx)
 	if len(a.currentEvents().take().delivery) != 0 {

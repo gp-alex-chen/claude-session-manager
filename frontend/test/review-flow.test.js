@@ -190,18 +190,24 @@ test('only a working review flows forward and a confirmed report flows back once
   f.deliver('report-one');
   assert.equal(f.link().dataset.flow, 'return');
   assert.equal(f.link(1).dataset.flow, 'idle');
-  f.advance(450);
+  f.advance(1400);
+  assert.equal(f.link().dataset.flow, 'return', 'return pulse stays visible through its second pass');
   f.update(done);
   f.deliver('report-one');
-  f.advance(400);
+  f.advance(1050);
   f.deliver('report-one');
   assert.equal(f.link().dataset.flow, 'idle', 'a repeated receipt cannot extend or replay the pulse');
   f.update(f.snapshot(f.first, 'working', 'two', 'inProgress'));
   assert.equal(f.link().dataset.flow, 'forward');
   f.deliver('report-two');
   assert.equal(f.link().dataset.flow, 'return', 'the report can be delivered while its agent is still replying');
-  f.advance(850);
+  f.advance(2450);
   assert.equal(f.link().dataset.flow, 'forward', 'working state resumes after the return pulse');
+  // Explicit feedback delivery back to the main session uses its own distinct delivery ID.
+  f.deliver('feedback:task-1');
+  assert.equal(f.link().dataset.flow, 'return');
+  f.advance(2450);
+  assert.equal(f.link().dataset.flow, 'forward');
 });
 
 test('review flow uses the sending provider, retains its pause over rerenders, and delivers immediately', () => {
@@ -227,7 +233,7 @@ test('review flow uses the sending provider, retains its pause over rerenders, a
     assert.equal(f.link().dataset.provider, provider, 'return uses the reviewing agent color');
     assert.equal(f.link(1).dataset.flow, 'forward');
     assert.equal(f.link(1).dataset.provider, f.parent.provider);
-    f.advance(850);
+    f.advance(2450);
     assert.equal(f.link().dataset.flow, 'forward');
     assert.equal(f.link().dataset.provider, f.parent.provider, 'still-working review resumes its original color');
   }
@@ -251,7 +257,7 @@ test('history rerenders continue rather than replay a return, and filtering or c
   f.render();
   assert.equal(f.link().dataset.flow, 'return');
   assert.ok(parseFloat(f.link().querySelector('.review-connection-head').style.getPropertyValue('animation-delay')) <= -300);
-  f.advance(550);
+  f.advance(2150);
   assert.equal(f.link().dataset.flow, 'idle');
 
   f.update(f.snapshot(f.first, 'working', 'two', 'inProgress'));
@@ -295,7 +301,7 @@ test('AG report delivery is independent of its status and notification policy', 
   f.deliver('ag-publication');
   assert.equal(f.link().dataset.flow, 'return');
   assert.equal(f.beeps.length, 0, 'review delivery must not enable general notifications');
-  f.advance(850);
+  f.advance(2450);
   f.deliver('ag-publication');
   assert.equal(f.link().dataset.flow, 'idle');
   f.deliver('ag-next');
@@ -347,7 +353,7 @@ test('review flow follows a provisional runtime through native identity binding'
   assert.equal(f.link().dataset.flow, 'return');
   f.state.newToReal.set(token, 'codex:switched');
   f.refresh();
-  f.advance(850);
+  f.advance(2450);
   assert.equal(f.link().dataset.flow, 'idle', 'a switched runtime cannot resume forward motion');
 });
 
@@ -358,7 +364,7 @@ test('a receipt belongs to its review relationship rather than the live terminal
   f.refresh();
   f.deliver('closed-review-report');
   assert.equal(f.link().dataset.flow, 'return', 'a final report may arrive just after its terminal exits');
-  f.advance(850);
+  f.advance(2450);
   f.state.reviewDeletions.push({reviewId: 'review-0'});
   f.deliver('deleting');
   assert.equal(f.link().dataset.flow, 'idle');

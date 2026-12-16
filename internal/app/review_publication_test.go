@@ -303,3 +303,46 @@ func TestReviewPublicationWatcherAutomaticallyConfirmsAndStops(t *testing.T) {
 	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("second delivery after startup"))
 	waitReceipt(rec.ID)
 }
+
+func TestReviewPublicationEmitsReturnEventWhenAnotherInstancePersistedReportFirst(t *testing.T) {
+	a1, rec, path := publicationFixture(t, provider.Codex, false)
+	legacyPath, err := a1.store.ReviewMaterialPath(rec.ID, "report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeDir := filepath.Dir(filepath.Dir(filepath.Dir(legacyPath)))
+	a2 := NewAppWithStore(state.NewStore(storeDir))
+	a2.providers = a2.newProviderRegistry(false)
+
+	d1, d2 := a1.currentEvents(), a2.currentEvents()
+	obs1 := newReviewReportObserver(a1, context.Background(), d1, rec, true)
+	obs2 := newReviewReportObserver(a2, context.Background(), d2, rec, true)
+	// Initial baseline scan with no report yet.
+	obs1.scan()
+	obs2.scan()
+	if len(publicationEvents(d1)) != 0 || len(publicationEvents(d2)) != 0 {
+		t.Fatal("empty startup scan emitted report event")
+	}
+
+	// Reviewer writes report + receipt; background instance a1 wins PublishReviewReport.
+	const v1 = "# Multi-instance report\n"
+	writePublicationFile(t, path, v1)
+	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash(v1))
+	obs1.scan()
+	ev1 := publicationEvents(d1)
+	if len(ev1) != 1 || ev1[0].ReviewID != rec.ID || ev1[0].ReportID == "" {
+		t.Fatalf("winning instance did not emit report event: %+v", ev1)
+	}
+
+	// Foreground instance a2 scans afterwards (added == false), yet must still emit once.
+	obs2.scan()
+	ev2 := publicationEvents(d2)
+	if len(ev2) != 1 || ev2[0] != ev1[0] {
+		t.Fatalf("second instance lost return event after cross-instance commit: got=%+v want=%+v", ev2, ev1)
+	}
+	// Repeating scan on a2 must not replay.
+	obs2.scan()
+	if len(publicationEvents(d2)) != 0 {
+		t.Fatal("second instance replayed already announced report")
+	}
+}

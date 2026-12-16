@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -354,10 +355,46 @@ func (a *App) sendFileInstruction(id string, inputReady bool, review *reviewDisp
 		if _, saveErr := a.transitionFileTask(item, "dispatching", stage, note, turn, receipt); saveErr != nil {
 			return saveErr
 		}
+		if review == nil && (stage == "accepted" || stage == "submitted") {
+			if reviewID := a.reviewIDForFeedbackFileTask(item); reviewID != "" {
+				a.emitReviewReturn(a.currentEvents(), reviewID, "feedback:"+item.ID)
+			}
+		}
 		result, err = a.fileTask(id)
 		return err
 	})
 	return result, err
+}
+
+func (a *App) reviewIDForFeedbackFileTask(item state.FileTask) string {
+	// Continuation tasks (parent -> child) carry item.ReviewID and flow forward,
+	// never triggering a child -> parent return animation.
+	if item.ReviewID != "" || item.Target == "" || item.Path == "" {
+		return ""
+	}
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return ""
+	}
+	deleting := make(map[string]bool, len(doc.Deletions))
+	for _, op := range doc.Deletions {
+		deleting[op.ReviewID] = true
+	}
+	cleaned := filepath.Clean(item.Path)
+	for _, rec := range doc.Sessions {
+		if deleting[rec.ID] || rec.ParentID != item.Target {
+			continue
+		}
+		if reportPath, err := a.reviewReportPath(rec); err == nil && strings.EqualFold(cleaned, filepath.Clean(reportPath)) {
+			return rec.ID
+		}
+		if projectPath, err := reviewfs.Path(rec.Dir, rec.ID, "report.md"); err == nil {
+			if strings.EqualFold(filepath.Dir(cleaned), filepath.Dir(projectPath)) && strings.HasPrefix(strings.ToLower(filepath.Base(cleaned)), "feedback-") {
+				return rec.ID
+			}
+		}
+	}
+	return ""
 }
 func coalesceFileError(err error) error {
 	if err != nil {

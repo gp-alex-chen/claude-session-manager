@@ -239,6 +239,7 @@ func (a *App) CaptureReviewReport(id string) (state.ReviewReport, error) {
 	}
 	report, err := a.store.PutReviewReport(state.ReviewReport{ID: uuid.NewString(), ReviewID: rec.ID, Body: text.Text, Source: text.Source, SourceID: text.SourceID, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)})
 	if err == nil {
+		a.review.noteManualReport(report.ID)
 		a.signalReviewDelivery(rec.ID)
 	}
 	return report, err
@@ -637,8 +638,10 @@ func (a *App) processReviewFeedbackLocked(ctx context.Context) {
 		if sendErr != nil || receipt.TurnID == "" {
 			stage, note = "unknown", "接收结果未知，已停止自动重发；请查看原会话"
 		}
-		if _, err := a.transitionReviewFeedback(item, "dispatching", stage, note, receipt.TurnID); err != nil {
+		if changed, err := a.transitionReviewFeedback(item, "dispatching", stage, note, receipt.TurnID); err != nil {
 			a.log("反馈回执保存失败，保留发送中状态并禁止自动重试: " + err.Error())
+		} else if changed && stage == "accepted" {
+			a.emitReviewReturn(a.currentEvents(), item.ReviewID, "feedback:"+item.ID)
 		}
 	}
 }

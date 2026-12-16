@@ -642,19 +642,19 @@ html[data-theme="light"] .session-item.active:hover {
   33.333%, 100% { stroke-dashoffset: -117; opacity: 0; }
 }
 .review-connection[data-flow="return"] :is(.review-connection-trail, .review-connection-middle, .review-connection-head) {
-  animation: review-flow-return .8s cubic-bezier(.4, 0, .3, 1) both;
+  animation: review-flow-return 1.2s cubic-bezier(.4, 0, .3, 1) 2 both;
 }
 @keyframes review-flow-return {
   0% { stroke-dashoffset: -100; opacity: 0; }
-  10%, 86% { opacity: 1; }
+  10%, 82% { opacity: 1; }
   100% { stroke-dashoffset: 24; opacity: 0; }
 }
 .review-connection-arrival { fill: var(--provider-color, var(--accent)); opacity: 0; transform-box: fill-box; transform-origin: center; }
-.review-connection[data-flow="return"] .review-connection-arrival { animation: review-flow-arrival .8s ease-out both; }
+.review-connection[data-flow="return"] .review-connection-arrival { animation: review-flow-arrival 1.2s ease-out 2 both; }
 @keyframes review-flow-arrival {
-  0%, 70% { opacity: 0; transform: scale(.7); }
-  86% { opacity: .85; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.25); }
+  0%, 66% { opacity: 0; transform: scale(.7); }
+  84% { opacity: .9; transform: scale(1.1); }
+  100% { opacity: 0; transform: scale(1.3); }
 }
 .s-status[data-status="pending"] { color: var(--warn); }
 .session-item.review-context { opacity: .65; cursor: default; }

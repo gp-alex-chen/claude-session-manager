@@ -122,7 +122,7 @@ func (a *App) submitReviewFeedback(d *reviewDispatch, req reviewtool.Request) re
 	if err != nil {
 		return failed(err)
 	}
-	report, err := a.publishReport(d.ctx, a.events.Load(), d.expected, pub, true)
+	report, _, err := a.publishReport(d.ctx, a.events.Load(), d.expected, pub, true)
 	if err != nil {
 		return failed(err)
 	}
@@ -156,6 +156,9 @@ func (a *App) submitReviewFeedback(d *reviewDispatch, req reviewtool.Request) re
 	}
 	if d.dispatched && item.Stage == "submitted" && isAntigravitySessionKey(d.expected.ParentID) {
 		item = a.waitAntigravityReviewReceipt(d.ctx, item)
+	}
+	if d.dispatched && (item.Stage == "accepted" || item.Stage == "submitted") {
+		a.emitReviewReturn(a.events.Load(), d.expected.ID, "feedback:"+item.ID)
 	}
 	status := item.Stage
 	if status == "dispatching" {
