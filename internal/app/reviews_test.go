@@ -178,4 +178,66 @@ func TestReviewFailedLaunchRollsBackAndInvalidRequirementsNeverStart(t *testing.
 	if _, err := a.StartReviewSession(req); err == nil || calls != 1 {
 		t.Fatal("invalid input launched", calls, err)
 	}
+	if len(doc.Defaults) != 0 {
+		t.Fatalf("failed launch must not persist default: %+v", doc.Defaults)
+	}
+}
+
+func TestStartReviewSessionRecordsDefaultPerSourceProviderAndPreservesOnFailure(t *testing.T) {
+	a, store, _, root := testApp(t)
+	_ = a.providers.Register(codexprovider.New(nil))
+	a.lookPath = func(cmd string) (string, error) { return `C:\fixture\` + cmd + `.exe`, nil }
+	failLaunch := false
+	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) {
+		if failLaunch {
+			return nil, errors.New("pty failure")
+		}
+		return newShutdownPty(), nil
+	})
+
+	// Antigravity parent -> Codex reviewer
+	if _, err := a.StartReviewSession(ReviewRequest{
+		ParentID:    "antigravity:12345678-abcd-ef01-2345-6789abcdef01",
+		Dir:         root,
+		Provider:    "codex",
+		Model:       "gpt-5.4",
+		Effort:      "high",
+		Requirement: "审核 AG 改动",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Codex parent -> Claude reviewer
+	if _, err := a.StartReviewSession(ReviewRequest{
+		ParentID:    "codex:01900000-0000-7000-8000-000000000001",
+		Dir:         root,
+		Provider:    "claude",
+		Model:       "opus",
+		Effort:      "max",
+		Requirement: "审核 Codex 改动",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Failed launch for Antigravity parent must not overwrite its saved default.
+	failLaunch = true
+	if _, err := a.StartReviewSession(ReviewRequest{
+		ParentID:    "antigravity:12345678-abcd-ef01-2345-6789abcdef01",
+		Dir:         root,
+		Provider:    "claude",
+		Model:       "sonnet",
+		Effort:      "low",
+		Requirement: "失败不覆盖",
+	}); err == nil {
+		t.Fatal("expected launch failure")
+	}
+
+	restarted := NewAppWithStore(store)
+	doc, err := restarted.LoadReviewState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAG := state.ReviewDefault{Provider: "codex", Model: "gpt-5.4", Effort: "high"}
+	wantCodex := state.ReviewDefault{Provider: "claude", Model: "opus", Effort: "max"}
+	if doc.Defaults["antigravity"] != wantAG || doc.Defaults["codex"] != wantCodex || len(doc.Defaults) != 2 {
+		t.Fatalf("persisted defaults = %+v", doc.Defaults)
+	}
 }

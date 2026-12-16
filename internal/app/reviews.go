@@ -50,7 +50,8 @@ func (a *App) noteAntigravityReviewIdentity(token, id string) {
 
 func (a *App) StartReviewSession(req ReviewRequest) (state.ReviewSession, error) {
 	var empty state.ReviewSession
-	if _, err := provider.DecodeKey(req.ParentID); err != nil || strings.HasPrefix(req.ParentID, "new-") {
+	parentRef, err := provider.DecodeKey(req.ParentID)
+	if err != nil || strings.HasPrefix(req.ParentID, "new-") {
 		return empty, errors.New("原会话身份尚未确认，请等待原生会话保存后再审核")
 	}
 	if len(req.ParentName) > 512 || strings.ContainsRune(req.ParentName, 0) {
@@ -119,6 +120,11 @@ func (a *App) StartReviewSession(req ReviewRequest) (state.ReviewSession, error)
 			a.log("清理失败的审核记录: " + rollbackErr.Error())
 		}
 		return empty, err
+	}
+	if err = a.store.PutReviewDefault(string(parentRef.Provider), state.ReviewDefault{
+		Provider: rec.Provider, Model: rec.Model, Effort: rec.Effort,
+	}); err != nil {
+		a.log("保存审核默认配置失败: " + err.Error())
 	}
 	return rec, nil
 }

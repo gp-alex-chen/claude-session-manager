@@ -297,3 +297,132 @@ test('an old review load failure after stop does not report into the new lifecyc
   await old;
   assert.deepEqual(f.statuses, []);
 });
+
+test('remembers review target agent, model, and effort separately per source agent', async () => {
+  const defaults = {
+    antigravity: {provider: 'codex', model: 'native-codex', effort: 'high'},
+    codex: {provider: 'claude', model: 'opus', effort: ''},
+  };
+  let failStart = false;
+  const f = fixture({
+    LoadReviewState: async () => ({rules: [], sessions: [], defaults: {...defaults}}),
+    StartReviewSession: async request => {
+      if (failStart) throw Error('start failed');
+      f.calls.push(request);
+      const source = request.parentId.startsWith('antigravity:') ? 'antigravity' : request.parentId.startsWith('codex:') ? 'codex' : 'claude';
+      defaults[source] = {provider: request.provider, model: request.model, effort: request.effort};
+      return {id: 'review-' + f.calls.length, runtimeToken: 'child-' + f.calls.length, ...request};
+    },
+  });
+  f.state.agentProviders.set('antigravity', {id: 'antigravity', name: 'Antigravity'});
+  await f.controller.load();
+
+  // Antigravity parent auto-selects Codex + native-codex + high.
+  f.controller.open({...parent, id: 'antigravity:p1', provider: 'antigravity'});
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'codex');
+  assert.equal(f.q('#review-model').value, 'native-codex');
+  assert.equal(f.q('#review-effort').value, 'high');
+  f.controller.close();
+
+  // Codex parent auto-selects Claude + opus independently.
+  f.controller.open({...parent, id: 'codex:p2', provider: 'codex'});
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'claude');
+  assert.equal(f.q('#review-model').value, 'opus');
+  assert.equal(f.q('#review-effort').value, '');
+
+  // Failed submit does not overwrite saved default; successful submit updates only this source agent.
+  failStart = true;
+  f.q('#review-model').value = 'sonnet';f.q('#review-model').listeners.get('change')();
+  f.q('#review-requirement').value = '失败不记忆';
+  await f.q('.review-primary').click();
+  f.controller.close();
+  f.controller.open({...parent, id: 'codex:p2', provider: 'codex'});
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-model').value, 'opus');
+
+  failStart = false;
+  f.q('#review-model').value = 'sonnet';f.q('#review-model').listeners.get('change')();
+  f.q('#review-requirement').value = '记住新版选择';
+  await f.q('.review-primary').click();
+  f.controller.open({...parent, id: 'codex:p2', provider: 'codex'});
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'claude');
+  assert.equal(f.q('#review-model').value, 'sonnet');
+  f.controller.close();
+
+  // Antigravity default remains untouched.
+  f.controller.open({...parent, id: 'antigravity:p1', provider: 'antigravity'});
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'codex');
+  assert.equal(f.q('#review-model').value, 'native-codex');
+  assert.equal(f.q('#review-effort').value, 'high');
+});
+
+test('restores Antigravity budget variant model and falls back cleanly when saved model disappears', async () => {
+  let models = [
+    {id: 'gemini-native-xhigh', name: 'Gemini Native', efforts: ['low', 'xhigh'], effortModels: {low: 'gemini-native-low', xhigh: 'gemini-native-xhigh'}},
+  ];
+  const f = fixture({
+    LoadReviewState: async () => ({
+      rules: [], sessions: [],
+      defaults: {claude: {provider: 'antigravity', model: 'gemini-native-low', effort: 'low'}},
+    }),
+    ListReviewModels: async () => models,
+  });
+  f.state.agentProviders.set('antigravity', {id: 'antigravity', name: 'Antigravity'});
+  await f.controller.load();
+
+  f.controller.open(parent);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'antigravity');
+  assert.equal(f.q('#review-model').value, 'gemini-native-xhigh');
+  assert.equal(f.q('#review-effort').value, 'low');
+  f.q('#review-requirement').value = '复查';
+  await f.q('.review-primary').click();
+  assert.equal(f.calls[0].model, 'gemini-native-low');
+  assert.equal(f.calls[0].effort, 'low');
+
+  // If the saved model disappears from the catalog later, fall back to default model cleanly.
+  models = [{id: 'other-model', name: 'Other', efforts: ['high']}];
+  f.controller.open(parent);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'antigravity');
+  assert.equal(f.q('#review-model').value, '');
+  assert.equal(f.q('#review-effort').value, '');
+});
+
+test('cold-open LoadReviewState applies saved defaults without overriding user edits', async () => {
+  let resolveState;
+  let call = 0;
+  const f = fixture({
+    LoadReviewState: () => ++call === 1
+      ? new Promise(resolve => {resolveState = resolve;})
+      : Promise.resolve({rules: [], sessions: [], defaults: {claude: {provider: 'codex', model: 'native-codex', effort: 'high'}}}),
+  });
+
+  // Cold open: LoadReviewState resolves after open() and auto-applies saved default.
+  f.controller.open(parent);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'claude');
+  resolveState({rules: [], sessions: [], defaults: {claude: {provider: 'codex', model: 'native-codex', effort: 'high'}}});
+  await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'codex');
+  assert.equal(f.q('#review-model').value, 'native-codex');
+  assert.equal(f.q('#review-effort').value, 'high');
+  f.controller.close();
+
+  // If the user already edited the agent dropdown before LoadReviewState arrives, keep their manual choice.
+  let resolveSecond;
+  const f2 = fixture({
+    LoadReviewState: () => new Promise(resolve => {resolveSecond = resolve;}),
+  });
+  f2.controller.open(parent);
+  await Promise.resolve();await Promise.resolve();
+  f2.q('#review-model').value = 'sonnet';f2.q('#review-model').listeners.get('change')();
+  resolveSecond({rules: [], sessions: [], defaults: {claude: {provider: 'codex', model: 'native-codex', effort: 'high'}}});
+  await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  assert.equal(f2.q('#review-agent').value, 'claude');
+  assert.equal(f2.q('#review-model').value, 'sonnet');
+});

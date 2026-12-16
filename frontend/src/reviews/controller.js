@@ -15,6 +15,7 @@ export function createReviewController({
 }) {
   let rules = [];
   let savedReviews = [];
+  let savedDefaults = {};
   let lastReportTimes = new Map();
   let target = null;
   let editingID = '';
@@ -23,6 +24,8 @@ export function createReviewController({
   let modelLoading = false;
   let modelGeneration = 0;
   let models = [];
+  let pendingSelection = null;
+  let userEditedConfig = false;
   let modelNote, modelRetry;
   let overlay, dialog, input, nameInput, ruleList, agent, model, effort, errorNode, startButton, saveButton, closeButton, cancelButton, parentLabel;
   let modal;
@@ -48,6 +51,7 @@ export function createReviewController({
       signature = nextSignature;
       rules = doc.rules;
       savedReviews = doc.sessions;
+      savedDefaults = doc.defaults && typeof doc.defaults === 'object' ? {...doc.defaults} : {};
       // Runtime observations decorate the navigation copy, not the saved identities.
       state.reviewSessions = savedReviews.map(record => ({...record}));
       state.reviewDeletions = doc.deletions || [];
@@ -59,6 +63,7 @@ export function createReviewController({
       }
       renderRules();
       renderReviewOptions();
+      syncOpenDefaults();
       refreshReuse();
       onChange?.();
     } catch (error) { if (request === loadGeneration) setStatus('读取审核记录失败: ' + error, 'warn'); }
@@ -114,9 +119,9 @@ export function createReviewController({
     const rulesHeader = el('h3', '', '常用审核要求');
     ruleList = el('div', 'review-rules');ruleList.id = 'review-rules';
     const config = el('div', 'review-config');
-    agent = el('select');agent.id = 'review-agent';agent.addEventListener('change', () => {void loadModels();});
-    model = el('select');model.id = 'review-model';model.addEventListener('change', updateEfforts);
-    effort = el('select');effort.id = 'review-effort';
+    agent = el('select');agent.id = 'review-agent';agent.addEventListener('change', () => {userEditedConfig = true;pendingSelection = null;void loadModels();});
+    model = el('select');model.id = 'review-model';model.addEventListener('change', () => {userEditedConfig = true;pendingSelection = null;updateEfforts();});
+    effort = el('select');effort.id = 'review-effort';effort.addEventListener('change', () => {userEditedConfig = true;pendingSelection = null;updateButtons();});
     config.append(field('Agent', agent), field('模型', model), field('思考等级', effort));
     const modelStatus = el('div', 'review-model-status');
     modelNote = el('span', 'review-model-note');modelNote.setAttribute('role', 'status');
@@ -255,6 +260,60 @@ export function createReviewController({
     }
   }
 
+  function sourceProviderOf(session) {
+    return session?.provider || 'claude';
+  }
+  function savedDefaultFor(session) {
+    const pref = savedDefaults?.[sourceProviderOf(session)];
+    if (!pref || typeof pref !== 'object' || typeof pref.provider !== 'string' || !pref.provider) return null;
+    return {
+      provider: pref.provider,
+      model: typeof pref.model === 'string' ? pref.model : '',
+      effort: typeof pref.effort === 'string' ? pref.effort : '',
+    };
+  }
+  function findModelEntry(savedModel) {
+    if (!savedModel) return null;
+    return models.find(entry => entry.id === savedModel
+      || Object.values(entry.effortModels || {}).includes(savedModel)) || null;
+  }
+  function applyPendingSelection() {
+    if (!pendingSelection || pendingSelection.provider !== agent.value) return;
+    const pref = pendingSelection;
+    pendingSelection = null;
+    const entry = findModelEntry(pref.model);
+    if (!entry) return;
+    model.value = entry.id;
+    updateEfforts();
+    const levels = (entry.efforts || []).filter(value => reviewEfforts(agent.value).includes(value));
+    if (pref.effort && levels.includes(pref.effort)) {
+      effort.value = pref.effort;
+    } else if (pref.model && entry.effortModels) {
+      const matched = Object.entries(entry.effortModels).find(([, id]) => id === pref.model)?.[0];
+      if (matched && levels.includes(matched)) effort.value = matched;
+    }
+    updateButtons();
+  }
+  function syncOpenDefaults() {
+    if (!target || !overlay || overlay.hidden || mode !== 'new' || busy || userEditedConfig) return;
+    const saved = savedDefaultFor(target);
+    if (!saved || !state.agentProviders.has(saved.provider)) return;
+    if (agent.value !== saved.provider) {
+      agent.value = saved.provider;
+      pendingSelection = {...saved};
+      void loadModels();
+      return;
+    }
+    if (modelLoading) {
+      pendingSelection = {...saved};
+      return;
+    }
+    if (!model.value && saved.model && models.length) {
+      pendingSelection = {...saved};
+      applyPendingSelection();
+    }
+  }
+
   function updateEfforts() {
     effort.innerHTML = '';
     const entry = models.find(v => v.id === model.value);
@@ -293,6 +352,7 @@ export function createReviewController({
       modelNote.textContent = models.length ? '' : 'CLI 暂未提供其他可选模型，可使用默认模型。';
       modelRetry.hidden = models.length > 0;
       renderModels();
+      applyPendingSelection();
     } catch(error) {
       if (!current()) return;
       modelNote.textContent = '模型列表读取失败，可使用默认模型或重试。';modelRetry.hidden = false;
@@ -456,10 +516,19 @@ export function createReviewController({
     try {
       // A late list response must not replace the newly created child record.
       ++loadGeneration;
+      const sourceProvider = sourceProviderOf(target);
+      const selectedProvider = agent.value;
+      const selectedModel = selected?.effortModels?.[effort.value] || model.value;
+      const selectedEffort = effort.value;
       const rec = await backend.StartReviewSession({parentId: target.id, parentName: target.name,
-        dir: target.dir, provider: agent.value, model: selected?.effortModels?.[effort.value] || model.value,
-        effort: effort.value, requirement: input.value, handoff: handoff.value});
+        dir: target.dir, provider: selectedProvider, model: selectedModel,
+        effort: selectedEffort, requirement: input.value, handoff: handoff.value});
       if (lifecycle !== generation) return;
+      savedDefaults = {
+        ...savedDefaults,
+        [sourceProvider]: {provider: selectedProvider, model: selectedModel, effort: selectedEffort},
+      };
+      signature = '';
       onStarted(rec);
       busy = false;close();
       setStatus('审核会话已打开，可在原会话下方继续交流', 'ok');
@@ -469,6 +538,7 @@ export function createReviewController({
   function open(session) {
     ensureView();if (busy) return;
     generation++;mode = 'new';dismissConfirmation = null;
+    userEditedConfig = false;pendingSelection = null;
     target = {...session};editingID = '';input.value = '';handoff.value = '';handoffNote.textContent = '';nameInput.value = '';model.value = '';errorNode.textContent = '';
     reviewPicker.value = '';
     renderReviewOptions();
@@ -478,13 +548,22 @@ export function createReviewController({
       if (!['claude', 'codex', 'antigravity'].includes(provider.id)) continue;
       const option = el('option', '', provider.name);option.value = provider.id;agent.appendChild(option);
     }
-    agent.value = state.agentProviders.has(session.provider || 'claude') ? session.provider || 'claude' : agent.options[0]?.value || 'claude';
+    const source = sourceProviderOf(session);
+    const saved = savedDefaultFor(session);
+    const preferredProvider = saved?.provider && state.agentProviders.has(saved.provider)
+      ? saved.provider
+      : (state.agentProviders.has(source) ? source : agent.options[0]?.value || 'claude');
+    agent.value = preferredProvider;
+    if (saved && saved.provider === preferredProvider) {
+      pendingSelection = {...saved};
+    }
     renderRules();
     modal.open(input);void loadModels();void load();void readHandoff(false);
   }
   function close() {
     if (!overlay || busy) return;
     generation++;target = null;dismissConfirmation = null;
+    pendingSelection = null;userEditedConfig = false;
     ++handoffGeneration;
     ++modelGeneration;modelLoading = false;
     modal.close();

@@ -69,3 +69,58 @@ func TestReviewStoresPreserveOtherMutationsAndCorruption(t *testing.T) {
 		t.Fatal("corrupt document changed")
 	}
 }
+
+func TestReviewStatePersistsPerSourceDefaultsAndRejectsInvalid(t *testing.T) {
+	root := t.TempDir()
+	s := NewStore(root)
+
+	// Legacy reviews.json without defaults field loads cleanly.
+	legacy := filepath.Join(root, "reviews.json")
+	if err := os.WriteFile(legacy, []byte(`{"rules":[],"sessions":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := s.Reviews()
+	if err != nil || len(doc.Defaults) != 0 {
+		t.Fatalf("legacy load: %+v %v", doc, err)
+	}
+
+	if err := s.PutReviewDefault("antigravity", ReviewDefault{Provider: "codex", Model: "gpt-5.4", Effort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutReviewDefault("codex", ReviewDefault{Provider: "claude", Model: "opus", Effort: "max"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutReviewDefault("antigravity", ReviewDefault{Provider: "codex", Model: "gpt-5.4", Effort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Update one source without touching another.
+	if err := s.PutReviewDefault("antigravity", ReviewDefault{Provider: "codex", Model: "gpt-5.4-mini", Effort: "medium"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		source string
+		pref   ReviewDefault
+	}{
+		{"", ReviewDefault{Provider: "codex"}},
+		{"../bad", ReviewDefault{Provider: "codex"}},
+		{"claude", ReviewDefault{Provider: ""}},
+		{"claude", ReviewDefault{Provider: "codex", Model: "bad\nmodel"}},
+		{"claude", ReviewDefault{Provider: "codex", Effort: "bad\x00effort"}},
+	} {
+		if err := s.PutReviewDefault(tc.source, tc.pref); err == nil {
+			t.Fatalf("invalid default accepted: %q %+v", tc.source, tc.pref)
+		}
+	}
+
+	restarted, err := NewStore(root).Reviews()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAG := ReviewDefault{Provider: "codex", Model: "gpt-5.4-mini", Effort: "medium"}
+	wantCodex := ReviewDefault{Provider: "claude", Model: "opus", Effort: "max"}
+	if restarted.Defaults["antigravity"] != wantAG || restarted.Defaults["codex"] != wantCodex || len(restarted.Defaults) != 2 {
+		t.Fatalf("restarted defaults = %+v", restarted.Defaults)
+	}
+}

@@ -12,6 +12,11 @@ type ReviewRule struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
 }
+type ReviewDefault struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+}
 type ReviewSession struct {
 	ID           string `json:"id"`
 	ParentID     string `json:"parentId"`
@@ -29,11 +34,12 @@ type ReviewSession struct {
 	CreatedAt    string `json:"createdAt"`
 }
 type ReviewState struct {
-	Rules     []ReviewRule     `json:"rules"`
-	Sessions  []ReviewSession  `json:"sessions"`
-	Deletions []ReviewDeletion `json:"deletions,omitempty"`
-	Reports   []ReviewReport   `json:"reports,omitempty"`
-	Feedback  []ReviewFeedback `json:"feedback,omitempty"`
+	Rules     []ReviewRule             `json:"rules"`
+	Sessions  []ReviewSession          `json:"sessions"`
+	Defaults  map[string]ReviewDefault `json:"defaults,omitempty"`
+	Deletions []ReviewDeletion         `json:"deletions,omitempty"`
+	Reports   []ReviewReport           `json:"reports,omitempty"`
+	Feedback  []ReviewFeedback         `json:"feedback,omitempty"`
 }
 
 var reviewID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -102,6 +108,27 @@ func (s *Store) DeleteReviewRule(id string) error {
 		}
 		doc.Rules = rules
 		return nil
+	})
+}
+func (s *Store) PutReviewDefault(sourceProvider string, pref ReviewDefault) error {
+	sourceProvider = strings.TrimSpace(sourceProvider)
+	pref.Provider = strings.TrimSpace(pref.Provider)
+	pref.Model = strings.TrimSpace(pref.Model)
+	pref.Effort = strings.TrimSpace(pref.Effort)
+	if !reviewID.MatchString(sourceProvider) || !reviewID.MatchString(pref.Provider) ||
+		len(pref.Model) > 160 || strings.ContainsAny(pref.Model, "\x00\r\n") ||
+		len(pref.Effort) > 32 || strings.ContainsAny(pref.Effort, "\x00\r\n") {
+		return errors.New("审核默认配置无效")
+	}
+	return mutateJSONDocument(s, ".reviews.lock", "reviews.json", s.reviewsLocked, func(doc *ReviewState) (bool, error) {
+		if doc.Defaults == nil {
+			doc.Defaults = make(map[string]ReviewDefault)
+		}
+		if cur, ok := doc.Defaults[sourceProvider]; ok && cur == pref {
+			return false, nil
+		}
+		doc.Defaults[sourceProvider] = pref
+		return true, nil
 	})
 }
 func (s *Store) PutReviewSession(rec ReviewSession) error {
