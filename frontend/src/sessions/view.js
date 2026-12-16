@@ -5,6 +5,7 @@ import { beginReferenceDrag, endReferenceDrag, isDraggableReferenceProvider } fr
 import { sessionPresentation, projectNavigationStats, shouldFoldSession } from './presentation.js';
 import { orderProjectGroups } from './order.js';
 import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
+import { syncSessionInlineMetadata } from './inline-meta.js';
 
 export function dirIdentity(dir) {
   if (typeof dir !== 'string') return '';
@@ -227,6 +228,7 @@ export function renderSessionList({
     listRoot.appendChild(group);
   }
   mountReviewConnections({ listRoot, state, agentController });
+  syncSessionInlineMetadata(listRoot, { onLayoutChange: updateReviewConnections, remount: true });
   updateNavigationPresentation({ listRoot, state, agentController, projectStats });
 }
 
@@ -278,6 +280,7 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
       attention.hidden = !collapsed || (!info.attention && !info.unread);
     }
   }
+  syncSessionInlineMetadata(listRoot, { onLayoutChange: updateReviewConnections });
   updateReviewConnections(listRoot);
 }
 

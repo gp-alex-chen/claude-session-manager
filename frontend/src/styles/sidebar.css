@@ -410,6 +410,17 @@ html[data-theme="light"] .session-item.active:hover {
   gap: 5px;
   min-width: 0;
 }
+.session-item.inline-meta .s-time {
+  margin-top: -16px;
+  line-height: 16px;
+  padding-left: calc(26px + var(--inline-meta-offset, 0px));
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+.session-item.inline-meta .s-time > * {
+  pointer-events: auto;
+}
 .session-item:not(.review-context):is(:hover, :focus-within, .active):has(.s-more:not([hidden])):has(.s-close:not([hidden])) .s-time {
   padding-right: 44px;
 }

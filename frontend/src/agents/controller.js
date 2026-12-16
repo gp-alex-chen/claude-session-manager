@@ -1,5 +1,7 @@
 import { paintProviderStatusIcon } from '../sessions/provider-icons.js';
 import { terminalForSession } from '../sessions/pairing.js';
+import { syncSessionInlineMetadata } from '../sessions/inline-meta.js';
+import { updateReviewConnections } from '../reviews/flow.js';
 import {providerCapabilities} from './capabilities.js';
 
 const BUSY_STATES = new Set(['working', 'queued']);
@@ -206,6 +208,7 @@ export function createAgentController(deps) {
         repaintBadge(badge);
       }
     }
+    syncSessionInlineMetadata(listRoot, { onLayoutChange: updateReviewConnections });
   }
 
   function markEnded(id, name, wasWorking, nativeID) {

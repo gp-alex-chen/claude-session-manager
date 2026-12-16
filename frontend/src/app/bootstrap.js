@@ -5,6 +5,7 @@ import { createAppState } from '../state/app-state.js';
 import { createTermOptions, THEMES } from '../themes/catalog.js';
 import { createAgentController } from '../agents/controller.js';
 import { playReviewReturn, disposeReviewConnections } from '../reviews/flow.js';
+import { disposeSessionInlineMetadata } from '../sessions/inline-meta.js';
 import { DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_STEP } from '../terminal/options.js';
 import { createTerminalController } from '../terminal/controller.js';
 import { createSessionController } from '../sessions/controller.js';
@@ -571,6 +572,7 @@ export function createApplication(deps) {
     usageController.stop();
     agentController.stop();
     disposeReviewConnections(nodes['session-list']);
+    disposeSessionInlineMetadata(nodes['session-list']);
     readyPromise = null;
   }
 

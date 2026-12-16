@@ -65,6 +65,7 @@ test('all CSS variable references have a token declaration or dynamic ownership'
     'terminal-split-columns-first', 'terminal-split-columns-second',
     'terminal-split-rows-first', 'terminal-split-rows-second',
     'sidebar-width',
+    'inline-meta-offset',
     'agent-ring-x', 'agent-ring-y',
   ]);
   for (const file of fs.readdirSync(stylesDir).filter((name) => name.endsWith('.css'))) {
@@ -322,4 +323,10 @@ test('compact session cards omit redundant text tags, keep single-line metadata,
   const coarse = sidebar.match(/@media\s*\(pointer:\s*coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] || '';
   assert.match(coarse, /\.s-close\s*\{\s*visibility:\s*visible;/);
   assert.match(coarse, /:has\(\.s-close:not\(\[hidden\]\)\)\s+\.s-time\s*\{\s*padding-right:\s*24px;/);
+  // Multi-line titles that have spare room on line 2 pull metadata inline after the wrapped text.
+  const inlineMeta = splitBlock(sidebar, '\\.session-item\\.inline-meta\\s+\\.s-time');
+  assert.match(inlineMeta, /margin-top:\s*-16px/);
+  assert.match(inlineMeta, /padding-left:\s*calc\(26px\s*\+\s*var\(--inline-meta-offset,\s*0px\)\)/);
+  assert.match(inlineMeta, /pointer-events:\s*none/);
+  assert.match(splitBlock(sidebar, '\\.session-item\\.inline-meta\\s+\\.s-time\\s*>\\s*\\*'), /pointer-events:\s*auto/);
 });
