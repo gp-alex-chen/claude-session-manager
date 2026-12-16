@@ -127,11 +127,11 @@ function makeDomFixture() {
 
 test('matchCommands ranks exact, prefix, keyword, multi-token, subsequence and MRU ordering', () => {
   const commands = [
-    { id: 'session.review', group: '当前会话', title: '发起审核…', detail: '默认: Codex · gpt-5.4', keywords: ['review', 'audit', 'sh'] },
-    { id: 'session.rename', group: '当前会话', title: '重命名当前会话…', keywords: ['rename'] },
-    { id: 'view.toggle-sidebar', group: '视图', title: '收起侧栏', keywords: ['sidebar', 'toggle'] },
-    { id: 'ui.toggle-theme', group: '界面', title: '切换为浅色主题', keywords: ['theme', 'light'] },
-    { id: 'layout.split-cols-2', group: '分屏布局', title: '切换为左右双分屏', keywords: ['layout', 'split', 'cols'] },
+    { id: 'session.review', group: '当前会话', title: '发起审核…', english: 'Start Review', detail: '默认: Codex · gpt-5.4', keywords: ['review', 'audit', 'sh'] },
+    { id: 'session.rename', group: '当前会话', title: '重命名当前会话…', english: 'Rename Session', keywords: ['rename'] },
+    { id: 'view.toggle-sidebar', group: '视图', title: '收起侧栏', english: 'Hide Sidebar', keywords: ['sidebar', 'toggle'] },
+    { id: 'ui.toggle-theme', group: '界面', title: '切换为浅色主题', english: 'Light Theme', keywords: ['theme', 'light'] },
+    { id: 'layout.split-cols-2', group: '分屏布局', title: '切换为左右双分屏', english: 'Split Columns', keywords: ['layout', 'split', 'cols'] },
     null,
     { id: '', title: 'ignored' },
   ];
@@ -146,6 +146,10 @@ test('matchCommands ranks exact, prefix, keyword, multi-token, subsequence and M
   // Chinese substring & multi-token AND match across title + detail.
   assert.deepEqual(matchCommands(commands, '审核 codex').map((c) => c.id), ['session.review']);
   assert.deepEqual(matchCommands(commands, '分屏 左右').map((c) => c.id), ['layout.split-cols-2']);
+
+  // Visible English label match.
+  assert.equal(matchCommands(commands, 'hide sidebar')[0].id, 'view.toggle-sidebar');
+  assert.equal(matchCommands(commands, 'split columns')[0].id, 'layout.split-cols-2');
 
   // Keyword match.
   assert.equal(matchCommands(commands, 'theme')[0].id, 'ui.toggle-theme');
@@ -166,13 +170,13 @@ test('createCommandPalette supports Emacs navigation, IME safety, focus restorat
   let inertDuringRun = null;
 
   const commands = [
-    { id: 'cmd.first', group: '当前会话', title: '发起审核…', keywords: ['review'], run: () => {
+    { id: 'cmd.first', group: '当前会话', title: '发起审核…', english: 'Start Review', keywords: ['review'], run: () => {
       focusDuringRun = f.documentRef.activeElement;
       inertDuringRun = f.workspaceRoot.inert;
       executed.push('first');
     } },
-    { id: 'cmd.second', group: '视图', title: '收起侧栏', keywords: ['sidebar'], run: () => { executed.push('second'); } },
-    { id: 'cmd.third', group: '界面', title: '切换深浅主题', keywords: ['theme'], run: () => { executed.push('third'); } },
+    { id: 'cmd.second', group: '视图', title: '收起侧栏', english: 'Hide Sidebar', keywords: ['sidebar'], run: () => { executed.push('second'); } },
+    { id: 'cmd.third', group: '界面', title: '切换深浅主题', english: 'Toggle Theme', keywords: ['theme'], run: () => { executed.push('third'); } },
   ];
 
   const palette = createCommandPalette({
@@ -194,6 +198,15 @@ test('createCommandPalette supports Emacs navigation, IME safety, focus restorat
   assert.equal(rows().length, 3);
   assert.equal(rows()[0].getAttribute('aria-selected'), 'true');
   assert.equal(input.getAttribute('aria-activedescendant'), 'command-palette-opt-0');
+  const firstHeadChildren = rows()[0].querySelector('.command-palette-item-head').children;
+  assert.deepEqual(
+    firstHeadChildren.map((n) => [n.className, n.textContent]),
+    [
+      ['command-palette-group', '当前会话'],
+      ['command-palette-title', '发起审核…'],
+      ['command-palette-english', 'Start Review'],
+    ],
+  );
 
   // Ctrl+N moves down, Ctrl+P wraps back up.
   input.dispatch('keydown', { key: 'n', ctrlKey: true });
@@ -379,6 +392,9 @@ test('buildWorkspaceCommands adapts to regular, review child, exited, temporary 
   });
 
   const byId = (list, id) => list.find((c) => c.id === id);
+  for (const cmd of regularCommands) {
+    assert.ok(cmd.english && /^[A-Za-z0-9 ]+$/.test(cmd.english), `expected English label for ${cmd.id}, got ${cmd.english}`);
+  }
   const reviewCmd = byId(regularCommands, 'session.review');
   assert.ok(reviewCmd);
   assert.match(reviewCmd.detail, /默认: Codex · gpt-5\.4 · high/);

@@ -892,12 +892,26 @@ textarea.notification-input { min-height: 76px; resize: vertical; font-family: m
   line-height: 1.5;
 }
 .command-palette-title {
+  flex: 0 1 auto;
   min-width: 0;
   font-size: 13px;
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.command-palette-english {
+  flex: 0 2 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.command-palette-item.is-selected .command-palette-english {
+  color: var(--text-dim);
 }
 .command-palette-detail {
   font-size: 11.5px;

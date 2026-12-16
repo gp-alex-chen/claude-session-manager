@@ -36,6 +36,15 @@ function scoreToken(entry, token) {
     if (idx !== -1) best = Math.max(best, 76 - Math.min(14, idx));
   }
 
+  if (entry.english) {
+    if (entry.english === token) best = Math.max(best, 84);
+    else if (entry.english.startsWith(token)) best = Math.max(best, 72);
+    else {
+      const idx = entry.english.indexOf(token);
+      if (idx !== -1) best = Math.max(best, 60 - Math.min(10, idx));
+    }
+  }
+
   for (const kw of entry.keywords) {
     if (kw === token) best = Math.max(best, 70);
     else if (kw.startsWith(token)) best = Math.max(best, 60);
@@ -49,6 +58,8 @@ function scoreToken(entry, token) {
   if (best === 0) {
     const titleSub = subsequenceScore(entry.title, token);
     if (titleSub) best = Math.max(best, titleSub);
+    const englishSub = subsequenceScore(entry.english, token);
+    if (englishSub) best = Math.max(best, englishSub);
     for (const kw of entry.keywords) {
       const kwSub = subsequenceScore(kw, token);
       if (kwSub) best = Math.max(best, kwSub - 2);
@@ -83,6 +94,7 @@ export function matchCommands(commands, query = '', recentIds = []) {
     const entry = {
       id: normalizeText(cmd.id),
       title: normalizeText(cmd.title),
+      english: normalizeText(cmd.english),
       group: normalizeText(cmd.group),
       detail: normalizeText(cmd.detail),
       keywords: (Array.isArray(cmd.keywords) ? cmd.keywords : []).map(normalizeText).filter(Boolean),
@@ -208,6 +220,7 @@ export function createCommandPalette({
       const head = el('span', 'command-palette-item-head');
       if (cmd.group) head.appendChild(el('span', 'command-palette-group', cmd.group));
       head.appendChild(el('span', 'command-palette-title', cmd.title));
+      if (cmd.english) head.appendChild(el('span', 'command-palette-english', cmd.english));
       main.appendChild(head);
       if (cmd.detail) {
         const detail = el('span', 'command-palette-detail', cmd.detail);
