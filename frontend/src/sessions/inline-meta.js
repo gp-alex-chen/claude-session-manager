@@ -1,5 +1,4 @@
 const INLINE_GAP_PX = 8;
-const META_GAP_PX = 5;
 const TWO_ACTIONS_RESERVE_PX = 44;
 const ONE_ACTION_RESERVE_PX = 24;
 
@@ -44,19 +43,10 @@ function actionReserveFor(item) {
 }
 
 function intrinsicMetaWidth(item) {
-  let width = 0;
-  let visible = 0;
-  for (const selector of ['.s-status', '.s-unread', '.s-time-value']) {
-    const part = item.querySelector?.(selector);
-    if (!part || part.hidden) continue;
-    const rectWidth = part.getBoundingClientRect?.()?.width || 0;
-    const partWidth = Math.ceil(Math.max(part.scrollWidth || 0, rectWidth));
-    if (partWidth <= 0) continue;
-    if (visible > 0) width += META_GAP_PX;
-    width += partWidth;
-    visible += 1;
-  }
-  return width;
+  const part = item.querySelector?.('.s-status');
+  if (!part || part.hidden) return 0;
+  const rectWidth = part.getBoundingClientRect?.()?.width || 0;
+  return Math.ceil(Math.max(part.scrollWidth || 0, rectWidth));
 }
 
 function clearInlineMeta(item) {
@@ -68,6 +58,7 @@ function clearInlineMeta(item) {
 
 function computeInlineOffset(item) {
   if (!item || item.classList?.contains?.('fold-hidden')) return null;
+  if (item.querySelector?.('.s-time')?.hidden) return null;
   const nameText = item.querySelector?.('.s-name-text');
   if (!nameText?.getBoundingClientRect) return null;
   const box = nameText.getBoundingClientRect();
@@ -118,24 +109,37 @@ export function syncSessionInlineMetadata(listRoot, { onLayoutChange, remount = 
   return changed;
 }
 
+function measureContentWidth(listRoot, entries) {
+  if (typeof listRoot?.clientWidth === 'number' && listRoot.clientWidth > 0) {
+    return Math.round(listRoot.clientWidth);
+  }
+  const entryWidth = entries?.[0]?.contentRect?.width;
+  if (typeof entryWidth === 'number' && entryWidth > 0) {
+    return Math.round(entryWidth);
+  }
+  return Math.round(listRoot?.getBoundingClientRect?.()?.width || 0);
+}
+
 function ensureWidthObserver(listRoot, onLayoutChange) {
   const existing = observers.get(listRoot);
   if (existing) {
     if (onLayoutChange) existing.onLayoutChange = onLayoutChange;
+    const width = measureContentWidth(listRoot);
+    if (width > 0) existing.lastWidth = width;
     return;
   }
   const doc = listRoot.ownerDocument;
   const windowRef = doc?.defaultView;
   if (!doc?.createRange || !windowRef?.ResizeObserver) return;
   const state = {
-    lastWidth: Math.round(listRoot.getBoundingClientRect?.()?.width || 0),
+    lastWidth: measureContentWidth(listRoot),
     frame: null,
     onLayoutChange,
     observer: null,
     windowRef,
   };
-  state.observer = new windowRef.ResizeObserver(() => {
-    const width = Math.round(listRoot.getBoundingClientRect?.()?.width || 0);
+  state.observer = new windowRef.ResizeObserver((entries) => {
+    const width = measureContentWidth(listRoot, entries);
     if (width <= 0 || width === state.lastWidth) return;
     state.lastWidth = width;
     if (state.frame !== null) return;

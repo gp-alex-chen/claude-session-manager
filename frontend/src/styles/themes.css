@@ -23,6 +23,7 @@
   --idle: #63605a;
   --live-green: #7fd97f;
   --live-orange: #ffb347;
+  --unread-dot: #5aa9ff;
   --glow-green: rgba(127,217,127,.5);
   --glow-orange: rgba(255,179,71,.45);
   --btn-bg: rgba(255,255,255,.06);
@@ -68,6 +69,7 @@ html[data-theme="light"] {
   --idle: #b3afa7;
   --live-green: #2e8b4e;
   --live-orange: #c06f1a;
+  --unread-dot: #2563eb;
   --glow-green: rgba(46,139,78,.4);
   --glow-orange: rgba(192,111,26,.4);
   --btn-bg: rgba(0,0,0,.05);

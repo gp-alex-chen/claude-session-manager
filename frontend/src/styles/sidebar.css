@@ -141,7 +141,7 @@
   border-color: var(--border-strong);
   color: var(--accent);
 }
-#session-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 20px; }
+#session-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 0 4px 20px 8px; }
 .group { margin-bottom: 10px; }
 .group-head {
   display: flex;
@@ -262,6 +262,7 @@
 #btn-eye svg { display: block; }
 
 .session-item {
+  --session-surface: var(--panel);
   max-height: 160px;
   overflow: hidden;
   padding: 5px 8px;
@@ -274,16 +275,27 @@
     opacity .14s ease, transform .18s cubic-bezier(.2, 0, 0, 1),
     padding .18s cubic-bezier(.2, 0, 0, 1), margin .18s cubic-bezier(.2, 0, 0, 1);
 }
-.session-item:hover { background: var(--hover-bg); }
-.session-item:active { background: var(--active-bg); }
+.session-item:hover {
+  --session-surface: color-mix(in srgb, var(--text) 5%, var(--panel));
+  background: var(--session-surface);
+}
+.session-item:active {
+  --session-surface: color-mix(in srgb, var(--text) 8%, var(--panel));
+  background: var(--session-surface);
+}
 .session-item.active {
+  --session-surface: color-mix(in srgb, var(--panel-2) 60%, var(--panel-3));
   background: color-mix(in srgb, var(--panel-2) 60%, var(--panel-3));
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   box-shadow: 0 1px 2px var(--border-faint);
 }
-.session-item.active:hover { background: color-mix(in srgb, var(--panel-2) 60%, var(--panel-3)); }
+.session-item.active:hover {
+  --session-surface: color-mix(in srgb, var(--panel-2) 60%, var(--panel-3));
+  background: color-mix(in srgb, var(--panel-2) 60%, var(--panel-3));
+}
 html[data-theme="light"] .session-item.active,
 html[data-theme="light"] .session-item.active:hover {
+  --session-surface: var(--panel-2);
   background: var(--panel-2);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 }
@@ -308,11 +320,73 @@ html[data-theme="light"] .session-item.active:hover {
   padding-top: 1px;
   color: var(--text);
 }
+.s-indicator {
+  position: relative;
+  z-index: 4;
+  flex: 0 0 auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+.s-indicator[hidden] { display: none; }
+.s-indicator[data-indicator="working"]::before {
+  content: '';
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live-green);
+  animation: working-dot-breathe 2.2s ease-in-out infinite;
+}
+@keyframes working-dot-breathe {
+  0%, 100% { opacity: .55; box-shadow: 0 0 0 0 transparent; }
+  50% { opacity: 1; box-shadow: 0 0 0 3px var(--glow-green); }
+}
+.s-indicator[data-indicator="unread"]::before {
+  content: '';
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--unread-dot);
+}
+.s-indicator[data-indicator="attention"] {
+  color: var(--live-orange);
+  animation: blocked-blink 1.4s ease-in-out infinite;
+}
+.s-indicator[data-indicator="error"] { color: var(--danger); }
+.s-indicator svg { display: block; width: 14px; height: 14px; }
+.s-indicator.ended-anim::before { animation: unread-dot-arrive .7s ease-out both; }
+@keyframes unread-dot-arrive {
+  0% { transform: scale(.6); opacity: .5; }
+  55% { transform: scale(1.25); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.s-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px 0 18px;
+  background: linear-gradient(to right, transparent, var(--session-surface) 16px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease;
+}
+.session-item:has(.s-indicator:not([hidden])) .s-actions {
+  right: 26px;
+  padding: 0 2px 0 18px;
+}
+.s-actions[hidden] { display: none; }
 .s-more,
 .s-close {
-  position: absolute;
-  bottom: 4px;
-  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -326,12 +400,9 @@ html[data-theme="light"] .session-item.active:hover {
   line-height: 1;
   padding: 0;
   border-radius: 4px;
-  visibility: hidden;
-  transition: color .12s, background .12s, visibility .12s;
+  transition: color .12s, background .12s;
 }
-.s-close { right: 5px; }
-.s-more { right: 26px; font-size: 13px; letter-spacing: -.5px; }
-.s-name:has(.s-close[hidden]) .s-more { right: 5px; }
+.s-more { font-size: 13px; letter-spacing: -.5px; }
 .s-more[hidden],
 .s-close[hidden] { display: none; }
 .s-provider {
@@ -352,12 +423,12 @@ html[data-theme="light"] .session-item.active:hover {
   width: 18px;
   height: 18px;
 }
-.session-item:hover .s-more,
-.session-item:focus-within .s-more,
-.session-item.active .s-more,
-.session-item:hover .s-close,
-.session-item:focus-within .s-close,
-.session-item.active .s-close { visibility: visible; }
+.session-item:not(.review-context):hover .s-actions,
+.session-item:not(.review-context):focus-visible .s-actions,
+.session-item:not(.review-context) .s-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
 .s-more:hover { color: var(--text); background: var(--btn-bg-hover); }
 .s-close:hover { color: var(--danger); background: var(--danger-soft); }
 .s-more:focus-visible, .s-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -392,12 +463,11 @@ html[data-theme="light"] .session-item.active:hover {
   background-color: color-mix(in srgb, var(--provider-color, var(--live-green)) 11%, var(--panel-2));
   text-shadow: none;
 }
-.badge.unread { /* Brand icon keeps its idle/open color; unread cues live on .s-unread. */ }
+.badge.unread { /* Brand icon keeps its idle/open color; unread cues live on .s-indicator. */ }
 @keyframes status-ended-flash {
   0%   { color: var(--ok-strong); background: color-mix(in srgb, var(--ok) 22%, transparent); }
   100% { background: transparent; }
 }
-@keyframes unread-pulse { 0%, 100% { opacity: .68; } 50% { opacity: 1; } }
 .s-time {
   font-size: 10.5px;
   line-height: 15px;
@@ -410,6 +480,7 @@ html[data-theme="light"] .session-item.active:hover {
   gap: 5px;
   min-width: 0;
 }
+.s-time[hidden] { display: none; }
 .session-item.inline-meta .s-time {
   margin-top: -16px;
   line-height: 16px;
@@ -421,90 +492,31 @@ html[data-theme="light"] .session-item.active:hover {
 .session-item.inline-meta .s-time > * {
   pointer-events: auto;
 }
-.session-item:not(.review-context):is(:hover, :focus-within, .active):has(.s-more:not([hidden])):has(.s-close:not([hidden])) .s-time {
-  padding-right: 44px;
+.s-status {
+  font-size: 10.5px;
+  border-radius: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.session-item:not(.review-context):is(:hover, :focus-within, .active):has(.s-more:not([hidden])):has(.s-close[hidden]) .s-time,
-.session-item:not(.review-context):is(:hover, :focus-within, .active):has(.s-more[hidden]):has(.s-close:not([hidden])) .s-time {
-  padding-right: 24px;
-}
-.s-status, .s-unread { font-size: 10.5px; border-radius: 4px; }
-.s-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.s-unread { flex: 0 0 auto; }
 .s-status::before { content: ''; display: inline-block; width: 5px; height: 5px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: middle; }
 .s-status[data-status="working"] { color: var(--text); }
-.s-status[data-status="working"]::before {
-  background: var(--provider-color, var(--ok));
-  animation: working-status-pulse 4s ease-in-out infinite;
-}
+.s-status[data-status="working"]::before { background: var(--live-green); }
 .s-status[data-status="bg"]::before { background: var(--live-orange); }
-/* Keep the dot and logo still. Only a small halo breathes for one second,
-   followed by three seconds with no visible motion. */
-@keyframes working-status-pulse {
-  0%, 25%, 100% { box-shadow: 0 0 0 0 transparent; }
-  12.5% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--provider-color, var(--ok)) 35%, transparent); }
-}
-.s-status[data-status="blocked"] {
-  padding: 0 4px;
-  color: var(--live-orange);
-  background: color-mix(in srgb, var(--live-orange) 13%, transparent);
-}
-.s-status[data-status="blocked"]::before {
-  content: '⚠';
-  width: auto;
-  height: auto;
-  background: transparent;
-  border-radius: 0;
-  font-size: 10px;
-  line-height: 1;
-  color: var(--live-orange);
-  animation: blocked-blink 1.2s ease-in-out infinite;
-}
-.s-status[data-status="failed"] {
-  padding: 0 4px;
-  color: var(--danger);
-  background: var(--danger-soft);
-}
-.s-status[data-status="failed"]::before {
-  content: '⚠';
-  width: auto;
-  height: auto;
-  background: transparent;
-  border-radius: 0;
-  font-size: 10px;
-  line-height: 1;
-  color: var(--danger);
-}
-.s-status[data-status="interrupted"] {
-  padding: 0 4px;
-  color: var(--warn);
-  background: var(--accent-soft);
-}
-.s-status[data-status="interrupted"]::before {
-  content: '■';
-  width: auto;
-  height: auto;
-  background: transparent;
-  border-radius: 0;
-  font-size: 8.5px;
-  line-height: 1;
-  color: currentColor;
-}
 .s-status.ended-anim { animation: status-ended-flash .9s ease-out both; }
-.s-unread {
-  padding: 0 4px;
-  color: var(--accent);
-  background: var(--accent-soft);
-  animation: unread-pulse 2s ease-in-out infinite;
-}
-.s-unread[hidden], .s-time-value[hidden] { display: none; }
-.s-time-value { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); }
-.session-item.has-unread .s-name-text { font-weight: 600; }
 @media (pointer: coarse) {
-  .s-close { visibility: visible; }
-  .session-item:not(.review-context):has(.s-close:not([hidden])) .s-time { padding-right: 24px; }
-  .session-item:not(.review-context):is(:hover, :focus-within, .active):has(.s-more:not([hidden])):has(.s-close:not([hidden])) .s-time {
-    padding-right: 44px;
+  .session-item:not(.review-context) .s-actions,
+  .session-item:not(.review-context):has(.s-indicator:not([hidden])) .s-actions {
+    position: static;
+    right: auto;
+    padding: 0;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+    flex: 0 0 auto;
+    align-self: center;
   }
 }
 

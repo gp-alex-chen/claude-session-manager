@@ -90,7 +90,7 @@ test('controller-driven classes and states remain represented in split styles', 
   }
 });
 
-test('working status retains the shared provider color, with a quiet pulse on the small status dot instead of a spinning logo', () => {
+test('working status keeps brand SVG calm and uses a green breathing dot alongside blue unread and alert indicators', () => {
   const themes = read('themes.css');
   for (const [provider, color] of [['claude', '#d97757'], ['codex', '#3b82f6'], ['antigravity', '#4285f4']]) {
     const definition = splitBlock(themes, `\\[data-provider="${provider}"\\]`);
@@ -103,13 +103,14 @@ test('working status retains the shared provider color, with a quiet pulse on th
   assert.doesNotMatch(working, /(?:animation|transform)\s*:/);
   assert.doesNotMatch(splitBlock(sidebar, '\\.badge\\.working\\.provider-status-icon svg'), /(?:animation|transform)\s*:/);
   assert.doesNotMatch(sidebar, /provider-spin/);
-  const dot = splitBlock(sidebar, '\\.s-status\\[data-status="working"\\]::before');
-  assert.match(dot, /background:\s*var\(--provider-color/);
-  assert.match(dot, /animation:\s*working-status-pulse\s+4s\s+[^;]*\binfinite\b/);
-  assert.match(sidebar, /@keyframes working-status-pulse\s*\{\s*0%,\s*25%,\s*100%\s*\{[^}]*transparent/,
-    'the final three quarters of the cycle must be quiet');
-  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="working"\\]'), /color:\s*var\(--text\)/,
-    'small status text must use a readable foreground rather than the logo color');
+  const workingDot = splitBlock(sidebar, '\\.s-indicator\\[data-indicator="working"\\]::before');
+  assert.match(workingDot, /background:\s*var\(--live-green\)/);
+  assert.match(workingDot, /animation:\s*working-dot-breathe\b/);
+  const unreadDot = splitBlock(sidebar, '\\.s-indicator\\[data-indicator="unread"\\]::before');
+  assert.match(unreadDot, /background:\s*var\(--unread-dot\)/);
+  assert.doesNotMatch(unreadDot, /animation\s*:/);
+  assert.match(splitBlock(sidebar, '\\.s-indicator\\[data-indicator="attention"\\]'), /color:\s*var\(--live-orange\)/);
+  assert.match(splitBlock(sidebar, '\\.s-indicator\\[data-indicator="error"\\]'), /color:\s*var\(--danger\)/);
 });
 
 test('review flow uses the sender brand color and includes a quiet interval in the forward cycle', () => {
@@ -297,37 +298,36 @@ test('exited terminal reserves bottom xterm padding above the exit banner so fin
   assert.match(exitedScroll, /bottom:\s*[4-9]\dpx/);
 });
 
-test('compact session cards omit redundant text tags, keep single-line metadata, and anchor actions on the metadata row', () => {
+test('pure session cards float hover actions clear of status indicators and reserve a stable scrollbar gutter', () => {
   const sidebar = read('sidebar.css');
   const item = splitBlock(sidebar, '\\.session-item');
   const verticalPadding = Number(item.match(/padding:\s*(\d+)px\s+\d+px/)?.[1]);
   assert.ok(verticalPadding <= 6, 'session card vertical padding should stay compact');
-  const meta = splitBlock(sidebar, '\\.s-time');
-  assert.match(meta, /flex-wrap:\s*nowrap/);
-  assert.match(meta, /margin-top:\s*[0-2]px/);
-  assert.doesNotMatch(sidebar, /\.s-provider-name\b|\.s-review-tag\b/);
-  const actions = splitBlock(sidebar, '\\.s-more,\\s*\\.s-close');
+  assert.doesNotMatch(sidebar, /\.s-provider-name\b|\.s-review-tag\b|\.session-item\.has-unread\s+\.s-name-text/);
+  assert.match(sidebar, /\.s-time\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
+  const indicator = splitBlock(sidebar, '\\.s-indicator');
+  assert.match(indicator, /position:\s*relative/);
+  assert.match(indicator, /z-index:\s*4/);
+  const actions = splitBlock(sidebar, '\\.s-actions');
   assert.match(actions, /position:\s*absolute/);
-  assert.match(actions, /bottom:\s*\d+px/);
-  // Secondary time/recovery hint must shrink before primary status and background task count.
-  const timeVal = splitBlock(sidebar, '\\.s-time-value');
-  assert.match(timeVal, /flex:\s*1\s+1\s+0/);
-  // Status row takes over state glyphs and animations while left brand icon stays intact.
-  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="blocked"\\]::before'), /content:\s*'⚠'/);
-  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="blocked"\\]::before'), /color:\s*var\(--live-orange\)/);
-  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="failed"\\]::before'), /content:\s*'⚠'/);
-  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="failed"\\]::before'), /color:\s*var\(--danger\)/);
-  assert.match(splitBlock(sidebar, '\\.s-status\\[data-status="interrupted"\\]::before'), /content:\s*'■'/);
-  assert.match(splitBlock(sidebar, '\\.s-status\\.ended-anim'), /animation:\s*status-ended-flash/);
-  assert.match(sidebar, /(?:^|\n)\.s-unread\s*\{[^}]*animation:\s*unread-pulse/);
-  // Coarse pointer always reserves space for visible close buttons even on unselected rows.
+  assert.match(actions, /opacity:\s*0/);
+  assert.match(actions, /pointer-events:\s*none/);
+  assert.match(actions, /linear-gradient\([^;]+--session-surface/);
+  const offsetActions = splitBlock(sidebar, '\\.session-item:has\\(\\.s-indicator:not\\(\\[hidden\\]\\)\\)\\s+\\.s-actions');
+  assert.match(offsetActions, /right:\s*26px/, 'floating actions must shift left of visible status indicators to avoid close misclicks');
+  assert.doesNotMatch(sidebar, /\.session-item\.active\s+\.(?:s-actions|s-more|s-close)\b/,
+    'selected cards must not pin action buttons open without hover or keyboard focus');
+  assert.match(sidebar, /\.session-item:not\(\.review-context\):hover\s+\.s-actions/);
+  assert.match(sidebar, /\.session-item:not\(\.review-context\):focus-visible\s+\.s-actions/);
+  assert.match(sidebar, /\.session-item:not\(\.review-context\)\s+\.s-actions:focus-within/);
   const coarse = sidebar.match(/@media\s*\(pointer:\s*coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] || '';
-  assert.match(coarse, /\.s-close\s*\{\s*visibility:\s*visible;/);
-  assert.match(coarse, /:has\(\.s-close:not\(\[hidden\]\)\)\s+\.s-time\s*\{\s*padding-right:\s*24px;/);
-  // Multi-line titles that have spare room on line 2 pull metadata inline after the wrapped text.
+  assert.match(coarse, /position:\s*static/, 'coarse pointer must keep actions in flow so they never overlap indicators or titles');
+  assert.match(coarse, /opacity:\s*1/);
+  assert.match(coarse, /pointer-events:\s*auto/);
   const inlineMeta = splitBlock(sidebar, '\\.session-item\\.inline-meta\\s+\\.s-time');
   assert.match(inlineMeta, /margin-top:\s*-16px/);
   assert.match(inlineMeta, /padding-left:\s*calc\(26px\s*\+\s*var\(--inline-meta-offset,\s*0px\)\)/);
   assert.match(inlineMeta, /pointer-events:\s*none/);
   assert.match(splitBlock(sidebar, '\\.session-item\\.inline-meta\\s+\\.s-time\\s*>\\s*\\*'), /pointer-events:\s*auto/);
+  assert.match(splitBlock(sidebar, '#session-list'), /scrollbar-gutter:\s*stable/);
 });

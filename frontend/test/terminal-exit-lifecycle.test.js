@@ -635,3 +635,74 @@ test('early exit events arriving before StartNewAgent or StartSession resolves a
   assert.deepEqual(t4.term.writes, ['formal instant crash\n']);
   assert.ok(t4.host.querySelector('.term-exit-reopen'));
 });
+
+test('abnormal exit shows red error indicator and stays visible when collapsed for formal, paired, and unpaired sessions, clearing on reopen', async () => {
+  const h = createHarness({
+    history: [
+      { id: 'antigravity:formal-err', provider: 'antigravity', dir: 'D:/work', name: 'Formal Err' },
+      { id: 'antigravity:paired-err', provider: 'antigravity', dir: 'D:/work', name: 'Paired Err' },
+      { id: 'antigravity:normal-exit', provider: 'antigravity', dir: 'D:/work', name: 'Normal Exit' },
+      { id: 'antigravity:manual-kill', provider: 'antigravity', dir: 'D:/work', name: 'Manual Kill' },
+    ],
+  });
+  await h.init();
+  // Fold project group to verify abnormal exits stay visible while normal/manual exits fold away.
+  h.state.collapsedDirs.add('d:/work');
+
+  const rowOf = (id) => h.listRoot.querySelectorAll('.session-item').find((r) => r.dataset.id === id);
+
+  // 1. Formal history session exits abnormally (code 42), even with unread set -> red error exclamation, not folded.
+  await h.sessionController.openFromList({ id: 'antigravity:formal-err', provider: 'antigravity', dir: 'D:/work', name: 'Formal Err' });
+  h.state.unreadSessions.add('antigravity:formal-err');
+  h.terminalController.handleExit('antigravity:formal-err', { code: 42, hasCode: true });
+  let formalRow = rowOf('antigravity:formal-err');
+  assert.equal(formalRow.classList.contains('fold-hidden'), false);
+  assert.equal(formalRow.querySelector('.s-indicator').dataset.indicator, 'error');
+  assert.equal(formalRow.querySelector('.s-indicator').hidden, false);
+  assert.match(formalRow.title, /异常退出 · 42/);
+
+  // Reopening formal session succeeds -> clears abnormal error indicator.
+  h.state.unreadSessions.delete('antigravity:formal-err');
+  await h.sessionController.reopenSession(h.state.terminals.get('antigravity:formal-err'));
+  formalRow = rowOf('antigravity:formal-err');
+  assert.equal(formalRow.querySelector('.s-indicator').dataset.indicator, 'none');
+  assert.equal(formalRow.querySelector('.s-indicator').hidden, true);
+
+  // 2. Paired temporary terminal exits abnormally (code 42) -> formal history row matches via reopenId.
+  await h.sessionController.startNew('D:/work', 'antigravity');
+  const pairedToken = [...h.state.terminals.keys()].find((k) => k.startsWith('new-antigravity-'));
+  h.state.newToReal.set(pairedToken, 'antigravity:paired-err');
+  h.state.realToNew.set('antigravity:paired-err', pairedToken);
+  h.terminalController.handleExit(pairedToken, { code: 42, hasCode: true });
+  let pairedRow = rowOf('antigravity:paired-err');
+  assert.equal(pairedRow.classList.contains('fold-hidden'), false);
+  assert.equal(pairedRow.querySelector('.s-indicator').dataset.indicator, 'error');
+  assert.equal(pairedRow.querySelector('.s-indicator').hidden, false);
+  assert.match(pairedRow.title, /异常退出 · 42/);
+
+  // Reopening paired session clears the retained ghost error.
+  await h.sessionController.openFromList({ id: 'antigravity:paired-err', provider: 'antigravity', dir: 'D:/work', name: 'Paired Err' });
+  pairedRow = rowOf('antigravity:paired-err');
+  assert.equal(pairedRow.querySelector('.s-indicator').dataset.indicator, 'none');
+
+  // 3. Unpaired temporary terminal exits abnormally -> stays visible with error indicator.
+  await h.sessionController.startNew('D:/work', 'antigravity');
+  const unpairedToken = [...h.state.terminals.keys()].find((k) => k.startsWith('new-antigravity-') && k !== pairedToken);
+  h.terminalController.handleExit(unpairedToken, { code: 7, hasCode: true });
+  const unpairedRow = rowOf(unpairedToken);
+  assert.equal(unpairedRow.classList.contains('fold-hidden'), false);
+  assert.equal(unpairedRow.querySelector('.s-indicator').dataset.indicator, 'error');
+
+  // 4. Normal exit (code 0) and manual close stay non-error and fold cleanly.
+  await h.sessionController.openFromList({ id: 'antigravity:normal-exit', provider: 'antigravity', dir: 'D:/work', name: 'Normal Exit' });
+  h.terminalController.handleExit('antigravity:normal-exit', { code: 0, hasCode: true });
+  const normalRow = rowOf('antigravity:normal-exit');
+  assert.equal(normalRow.querySelector('.s-indicator').dataset.indicator, 'none');
+  assert.equal(normalRow.classList.contains('fold-hidden'), true);
+
+  await h.sessionController.openFromList({ id: 'antigravity:manual-kill', provider: 'antigravity', dir: 'D:/work', name: 'Manual Kill' });
+  h.sessionController.closeRealSession('antigravity:manual-kill');
+  const killedRow = rowOf('antigravity:manual-kill');
+  assert.equal(killedRow.querySelector('.s-indicator').dataset.indicator, 'none');
+  assert.equal(killedRow.classList.contains('fold-hidden'), true);
+});

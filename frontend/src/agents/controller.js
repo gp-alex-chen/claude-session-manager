@@ -1,6 +1,7 @@
 import { paintProviderStatusIcon } from '../sessions/provider-icons.js';
 import { terminalForSession } from '../sessions/pairing.js';
 import { syncSessionInlineMetadata } from '../sessions/inline-meta.js';
+import { sessionPresentation, sidebarIndicator, paintSessionIndicator, syncSessionRowTitle } from '../sessions/presentation.js';
 import { updateReviewConnections } from '../reviews/flow.js';
 import {providerCapabilities} from './capabilities.js';
 
@@ -147,12 +148,16 @@ export function createAgentController(deps) {
     const id = badge.dataset.id;
     const kind = classifyAgent(id);
     const provider = badge.dataset.provider || state.sessionProviders.get(id) || 'claude';
+    const deletionPending = badge.dataset.deletionPending === 'true';
     badge.dataset.provider = provider;
     badge.classList.remove('open', 'running', 'blocked', 'idle', 'ended-anim', 'unread');
     // Keep a working badge's class and identity SVG stable across status samples.
     if (kind !== 'working') badge.classList.remove('working');
     paintProviderStatusIcon(badge, provider);
-    if (kind === 'working') {
+    if (deletionPending) {
+      badge.classList.add(kind === 'idle' ? 'idle' : 'open');
+      badge.title = '删除待核验';
+    } else if (kind === 'working') {
       badge.classList.add('working');
       badge.title = '正在执行任务';
     } else if (kind === 'open') {
@@ -172,7 +177,8 @@ export function createAgentController(deps) {
       badge.title = '后台待命/排队';
     } else {
       badge.classList.add('idle');
-      badge.title = '未打开';
+      const presentation = sessionPresentation(state, id, kind);
+      badge.title = presentation.kind === 'failed' ? presentation.statusText : '未打开';
     }
     if (state.unreadSessions.has(id)) {
       badge.classList.add('unread');
@@ -198,13 +204,16 @@ export function createAgentController(deps) {
       const id = item.dataset.id;
       const hasUnread = state.unreadSessions.has(id);
       item.classList?.toggle?.('has-unread', hasUnread);
-      const unread = item.querySelector?.('.s-unread');
-      if (unread) unread.hidden = !hasUnread;
+      const info = sessionPresentation(state, id, classifyAgent(id));
+      const deletionPending = item.dataset?.deletionPending === 'true';
+      const indicator = item.querySelector?.('.s-indicator');
+      if (indicator) {
+        paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending }));
+      }
+      syncSessionRowTitle(item, info, deletionPending);
       const badge = item.querySelector?.('.badge');
-      if (!badge) continue;
-      if (hasUnread) {
-        if (!badge.classList.contains('unread')) repaintBadge(badge);
-      } else if (badge.classList.contains('unread') || badge.classList.contains('ended-anim')) {
+      if (badge) {
+        if (badge.dataset) badge.dataset.deletionPending = String(deletionPending);
         repaintBadge(badge);
       }
     }
@@ -220,11 +229,11 @@ export function createAgentController(deps) {
     const item = listRoot?.querySelector(`.session-item[data-id="${id}"]`);
     const badge = item?.querySelector?.('.badge');
     if (badge) repaintBadge(badge);
-    const statusTarget = item?.querySelector?.('.s-status') || null;
-    if (statusTarget && !statusTarget.classList?.contains?.('ended-anim')) {
-      statusTarget.classList?.add?.('ended-anim');
+    const pulseTarget = item?.querySelector?.('.s-indicator') || item?.querySelector?.('.s-status') || null;
+    if (pulseTarget && !pulseTarget.classList?.contains?.('ended-anim')) {
+      pulseTarget.classList?.add?.('ended-anim');
       setTimeoutFn(() => {
-        statusTarget.classList?.remove?.('ended-anim');
+        pulseTarget.classList?.remove?.('ended-anim');
         renderUnreadMarks();
       }, 900);
     }
@@ -252,6 +261,7 @@ export function createAgentController(deps) {
     }
     DebugLog('应用 agents=' + safeList.length + ' 条, 可识别' + next.size + ' 个');
 
+    const endedTriggers = [];
     if (baselineReady) {
       for (const [id, previous] of state.previousRunningAgents) {
         if (providerCapabilities(state, previous.provider || state.sessionProviders?.get(id) || 'claude').completionMode !== 'state_diff') continue;
@@ -269,7 +279,7 @@ export function createAgentController(deps) {
         if (ended && !state.endedAgents.has(id) && !skip) {
           state.endedAgents.add(id);
           DebugLog(`>>> 触发提示 ${id} 类型=${previousBusy ? '任务完成' : '会话结束'}`);
-          markEnded(id, state.sessionNames.get(id) || id, previousBusy);
+          endedTriggers.push([id, state.sessionNames.get(id) || id, previousBusy, undefined]);
         }
       }
     }
@@ -282,7 +292,7 @@ export function createAgentController(deps) {
       completedNativeTurns.set(turnKey, current.turnId);
       if (baselineReady && !state.closedTokens.has(id)) {
         state.endedAgents.add(id);
-        markEnded(id, state.sessionNames.get(id) || id, true, current.sessionId);
+        endedTriggers.push([id, state.sessionNames.get(id) || id, true, current.sessionId]);
       }
     }
 
@@ -295,6 +305,8 @@ export function createAgentController(deps) {
       if (isBusy(state.runningAgents.get(id))) state.endedAgents.delete(id);
     }
 
+    for (const trigger of endedTriggers) markEnded(...trigger);
+
     renderUnreadMarks();
     refreshFoldState?.();
     repaintAllBadges();
@@ -303,7 +315,6 @@ export function createAgentController(deps) {
   function repaintAllBadges() {
     if (!listRoot) return;
     for (const badge of listRoot.querySelectorAll('.badge')) {
-      if (badge.classList.contains('ended-anim') || state.unreadSessions.has(badge.dataset.id)) continue;
       repaintBadge(badge);
     }
   }

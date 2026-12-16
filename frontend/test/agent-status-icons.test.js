@@ -38,11 +38,18 @@ function fixture(provider) {
   const state = createAppState();
   const badge = badgeNode('session', provider);
   const status = { classList: classListOf(['s-status']), dataset: {}, title: '', textContent: '' };
-  const unread = { classList: classListOf(['s-unread']), hidden: true, textContent: '未读' };
+  const indicator = { classList: classListOf(['s-indicator']), dataset: {}, hidden: true, title: '', innerHTML: '' };
   const item = {
-    dataset: { id: 'session' },
+    dataset: {
+      id: 'session',
+      name: 'Title',
+      providerName: provider === 'claude' ? 'Claude' : provider === 'antigravity' ? 'Antigravity' : 'Codex',
+      time: '刚刚',
+      rawDir: 'D:/work',
+    },
+    title: '',
     classList: classListOf(['session-item']),
-    querySelector: (selector) => selector === '.badge' ? badge : selector === '.s-status' ? status : selector === '.s-unread' ? unread : null,
+    querySelector: (selector) => selector === '.badge' ? badge : selector === '.s-indicator' ? indicator : selector === '.s-status' ? status : null,
   };
   const listRoot = {
     querySelector: () => item,
@@ -58,7 +65,7 @@ function fixture(provider) {
     state, listRoot, documentRef: null, GetAgents: async () => [], DebugLog() {}, setStatus() {},
     setTimeoutFn: (callback) => { timeouts.push(callback); return timeouts.length; }, clearTimeoutFn() {},
   });
-  return { state, item, badge, status, unread, controller, timeouts };
+  return { state, item, badge, status, indicator, controller, timeouts };
 }
 
 test('open and idle states use a provider SVG that inherits the status color', () => {
@@ -144,7 +151,7 @@ test('special agent states preserve brand SVG with open brand color while leavin
   assert.equal(f.badge.classList.contains('open'), false);
 });
 
-test('completion feedback animates the status row and unread tag coexists without overwriting the brand icon', () => {
+test('completion feedback animates the indicator and unread blue dot coexists without overwriting the brand icon', () => {
   const f = fixture('claude');
   f.state.runningAgents.set('session', { kind: 'interactive', state: 'working' });
   f.controller.repaintBadge(f.badge);
@@ -156,21 +163,24 @@ test('completion feedback animates the status row and unread tag coexists withou
   assert.ok(f.badge.classList.contains('provider-status-icon'));
   assert.ok(f.badge.classList.contains('open'));
   assert.equal(f.badge.classList.contains('ended-anim'), false);
-  assert.ok(f.status.classList.contains('ended-anim'), 'completion pulse lives on the status row');
-  assert.equal(f.unread.hidden, false, 'unread pill displays alongside current status');
+  assert.ok(f.indicator.classList.contains('ended-anim'), 'completion pulse lives on the indicator');
+  assert.equal(f.indicator.hidden, false);
+  assert.equal(f.indicator.dataset.indicator, 'unread');
   assert.ok(f.item.classList.contains('has-unread'));
   assert.match(f.badge.title, /未读动态/);
 
   f.timeouts.at(-1)();
-  assert.equal(f.status.classList.contains('ended-anim'), false);
+  assert.equal(f.indicator.classList.contains('ended-anim'), false);
   assert.equal(f.badge.innerHTML, brandSvg);
-  assert.equal(f.unread.hidden, false);
+  assert.equal(f.indicator.hidden, false);
+  assert.equal(f.indicator.dataset.indicator, 'unread');
 
   f.state.unreadSessions.clear();
   f.controller.renderUnreadMarks();
   assert.equal(f.badge.innerHTML, brandSvg);
   assert.ok(f.badge.classList.contains('open'));
-  assert.equal(f.unread.hidden, true);
+  assert.equal(f.indicator.hidden, true);
+  assert.equal(f.indicator.dataset.indicator, 'none');
   assert.equal(f.item.classList.contains('has-unread'), false);
   assert.doesNotMatch(f.badge.title, /未读动态/);
 });
@@ -185,14 +195,16 @@ test('unread marks keep the working brand icon intact and clearing unread restor
   f.controller.renderUnreadMarks();
   assert.equal(f.badge.innerHTML, brandSvg);
   assert.ok(f.badge.classList.contains('working'), 'working state stays preserved while unread');
-  assert.equal(f.unread.hidden, false);
+  assert.equal(f.indicator.hidden, false);
+  assert.equal(f.indicator.dataset.indicator, 'working', 'working green dot takes precedence over unread');
   assert.match(f.badge.title, /Codex.*正在执行任务.*未读动态/);
 
   f.state.unreadSessions.clear();
   f.controller.renderUnreadMarks();
   assert.equal(f.badge.innerHTML, brandSvg);
   assert.ok(f.badge.classList.contains('working'));
-  assert.equal(f.unread.hidden, true);
+  assert.equal(f.indicator.hidden, false);
+  assert.equal(f.indicator.dataset.indicator, 'working');
   assert.doesNotMatch(f.badge.title, /未读动态/);
 });
 
@@ -210,4 +222,51 @@ test('custom temporary-session notes control badge wording and allow an explicit
   f.controller.repaintBadge(f.badge);assert.match(f.badge.title, /自定义退出恢复提示/);
   f.state.agentProviders.get('custom').temporarySessionNote = '';f.controller.repaintBadge(f.badge);
   assert.doesNotMatch(f.badge.title, /临时终端|重启不自动恢复|自定义退出/);
+});
+
+test('applyAgents progression keeps badge aria-label, card tooltip, and sidebar indicator synchronized while unread', () => {
+  const f = fixture('claude');
+  f.state.terminals.set('session', { exited: false });
+
+  // Snapshot 1 (baseline): working with 2 background tasks.
+  f.controller.applyAgents([{ sessionId: 'session', provider: 'claude', kind: 'interactive', state: 'working', backgroundTasks: 2 }]);
+  const brandSvg = f.badge.innerHTML;
+  assert.equal(f.indicator.hidden, false);
+  assert.equal(f.indicator.dataset.indicator, 'working');
+  assert.match(f.badge.title, /正在执行任务/);
+  assert.match(f.badge.attributes.get('aria-label'), /正在执行任务/);
+  assert.match(f.item.title, /执行中 · 2 个后台任务运行中/);
+
+  // Snapshot 2: transitions to idle -> triggers markEnded + unread; brand icon & card must NOT stay stuck on "正在执行任务".
+  f.controller.applyAgents([{ sessionId: 'session', provider: 'claude', kind: 'interactive', state: 'idle' }]);
+  assert.equal(f.badge.innerHTML, brandSvg, 'brand SVG must stay intact across state updates');
+  assert.equal(f.indicator.hidden, false);
+  assert.equal(f.indicator.dataset.indicator, 'unread');
+  assert.equal(f.indicator.classList.contains('ended-anim'), true);
+  assert.match(f.badge.title, /空闲等待输入.*未读动态/);
+  assert.doesNotMatch(f.badge.title, /正在执行任务/);
+  assert.match(f.item.title, /等待输入 · 有未读动态/);
+
+  // After 900ms pulse timer ends, badge and card still describe idle + unread accurately.
+  f.timeouts.at(-1)();
+  assert.equal(f.indicator.classList.contains('ended-anim'), false);
+  assert.equal(f.indicator.dataset.indicator, 'unread');
+  assert.match(f.badge.title, /空闲等待输入.*未读动态/);
+
+  // Snapshot 3: while still unread, session blocks waiting for user input -> badge & card immediately update to userInput.
+  f.controller.applyAgents([{ sessionId: 'session', provider: 'claude', kind: 'interactive', state: 'blocked', waitingFor: 'userInput' }]);
+  assert.equal(f.indicator.hidden, false);
+  assert.equal(f.indicator.dataset.indicator, 'attention');
+  assert.match(f.badge.title, /等待用户输入.*未读动态/);
+  assert.match(f.badge.attributes.get('aria-label'), /等待用户输入.*未读动态/);
+  assert.match(f.item.title, /等待回答 · 有未读动态/);
+
+  // Clearing unread drops the unread suffix while keeping blocked attention state.
+  f.state.unreadSessions.clear();
+  f.controller.renderUnreadMarks();
+  assert.equal(f.indicator.dataset.indicator, 'attention');
+  assert.match(f.badge.title, /等待用户输入/);
+  assert.doesNotMatch(f.badge.title, /未读动态/);
+  assert.match(f.item.title, /等待回答/);
+  assert.doesNotMatch(f.item.title, /有未读动态/);
 });

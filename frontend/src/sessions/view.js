@@ -2,7 +2,14 @@ import { leafOf } from '../utils.js';
 import { formatProjectUsage, formatProjectUsageTitle } from '../usage/format.js';
 import { paintProviderStatusIcon, renderProviderBadge } from './provider-icons.js';
 import { beginReferenceDrag, endReferenceDrag, isDraggableReferenceProvider } from './reference-drag.js';
-import { sessionPresentation, projectNavigationStats, shouldFoldSession } from './presentation.js';
+import {
+  sessionPresentation,
+  sidebarIndicator,
+  paintSessionIndicator,
+  syncSessionRowTitle,
+  projectNavigationStats,
+  shouldFoldSession,
+} from './presentation.js';
 import { orderProjectGroups } from './order.js';
 import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
 import { syncSessionInlineMetadata } from './inline-meta.js';
@@ -235,17 +242,23 @@ export function renderSessionList({
 export function updateNavigationPresentation({ listRoot, state, agentController, projectStats, historyIncomplete = false }) {
   for (const item of listRoot.querySelectorAll('.session-item')) {
     const info = sessionPresentation(state, item.dataset.id, agentController.classifyAgent(item.dataset.id));
+    const deletionPending = item.dataset.deletionPending === 'true';
+    paintSessionIndicator(item.querySelector('.s-indicator'), sidebarIndicator(info, { deletionPending }));
+    syncSessionRowTitle(item, info, deletionPending);
+    const badge = item.querySelector('.badge');
+    if (badge) {
+      if (badge.dataset) badge.dataset.deletionPending = String(deletionPending);
+      agentController.repaintBadge?.(badge);
+    }
+    const meta = item.querySelector('.s-time');
+    const showBackgroundRow = info.backgroundTasks > 0;
+    if (meta) meta.hidden = !showBackgroundRow;
     const status = item.querySelector('.s-status');
     if (status) {
-      const deletionPending = item.dataset.deletionPending === 'true';
       status.textContent = deletionPending ? '删除待核验' : (info.compactStatusText || info.statusText);
       status.title = deletionPending ? '删除待核验' : info.statusText;
       status.dataset.status = deletionPending ? 'pending' : info.kind;
     }
-    const unread = item.querySelector('.s-unread');
-    if (unread) unread.hidden = !info.unread;
-    const time = item.querySelector('.s-time-value');
-    if (time) time.hidden = info.hideTime && item.dataset.temporary !== 'true';
     item.classList.toggle('has-unread', info.unread);
     const folded = item.classList.contains('fold-hidden');
     const reviewContext = item.classList.contains('review-context');
@@ -255,11 +268,13 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
     if (more) more.tabIndex = folded || more.hidden ? -1 : 0;
     const close = item.querySelector('.s-close');
     const exitedTemporary = item.dataset.exitedTemporary === 'true';
-    const showClose = Boolean((info.live || exitedTemporary) && !reviewContext && item.dataset.deletionPending !== 'true');
+    const showClose = Boolean((info.live || exitedTemporary) && !reviewContext && !deletionPending);
     if (close) {
       close.hidden = !showClose;
       close.tabIndex = folded || !showClose ? -1 : 0;
     }
+    const actions = item.querySelector('.s-actions');
+    if (actions) actions.hidden = (!more || more.hidden) && (!close || close.hidden);
     item.setAttribute('aria-hidden', String(folded));
     item.setAttribute('aria-current', String(item.classList.contains('active')));
   }
@@ -312,6 +327,10 @@ function renderSessionRow({
   const providerName = state.agentProviders?.get(provider)?.name || provider[0].toUpperCase() + provider.slice(1);
   item.dataset.id = session.id;
   item.dataset.provider = provider;
+  item.dataset.name = session.name || '';
+  item.dataset.providerName = providerName;
+  item.dataset.time = session.time || '';
+  item.dataset.rawDir = session.dir || '';
   item.dataset.temporary = String(Boolean(session.temporary));
   item.dataset.exitedTemporary = String(Boolean(session.exitedTemporary));
   item.dataset.deletionPending = String(Boolean(session.deletionPending));
@@ -323,12 +342,9 @@ function renderSessionRow({
   if (session.reviewContext) {
     item.classList.add('review-context');
     item.tabIndex = -1;
-    item.title = session.name + '\n原会话已被当前来源筛选隐藏或已归档，仅作审核上下文展示';
   } else {
     item.tabIndex = 0;
     item.setAttribute('role', 'button');
-    const metaTitle = session.reviewParentId ? '审核会话 · ' + providerName : providerName;
-    item.title = session.name + '\n' + metaTitle + ' · ' + session.time + '\n' + session.dir;
   }
   item.dataset.dir = dirIdentity(session.dir);
   if (shouldFoldSession({
@@ -341,18 +357,20 @@ function renderSessionRow({
     item.classList.add('fold-hidden');
   }
 
+  const info = sessionPresentation(state, session.id, agentController.classifyAgent(session.id));
   const nameRow = el('div', 's-name');
   const badge = el('span', 'badge idle', '●');
   badge.dataset.id = session.id;
+  badge.dataset.deletionPending = String(Boolean(session.deletionPending));
   item.draggable = isDraggableReferenceProvider(provider) && !session.reviewContext && !session.temporary && !session.deletionPending;
   if (item.draggable) {
-    item.title += '\n拖到任意已打开的终端：导出会话记录并插入引用到输入框';
     item.addEventListener('dragstart', event => beginReferenceDrag(session, event));
     item.addEventListener('dragend', endReferenceDrag);
   }
+  syncSessionRowTitle(item, info, Boolean(session.deletionPending));
   badge.dataset.provider = provider;
   badge.dataset.temporary = String(Boolean(session.temporary));
-  badge.title = providerName + ' · 未打开' + (session.temporary
+  badge.title = providerName + ' · ' + (session.deletionPending ? '删除待核验' : info.statusText) + (session.temporary
     ? provider === 'antigravity' ? ' · 退出时确认保存后恢复' : ' · 临时终端，重启不自动恢复' : '');
   badge.setAttribute('role', 'img');
   badge.setAttribute('aria-label', badge.title);
@@ -381,7 +399,9 @@ function renderSessionRow({
     onContextMenu(rect ? rect.left : event.clientX ?? 40, rect ? rect.bottom + 2 : event.clientY ?? 40, menuTarget());
   });
 
-  const info = sessionPresentation(state, session.id, agentController.classifyAgent(session.id));
+  const indicator = el('span', 's-indicator');
+  indicator.setAttribute('aria-hidden', 'true');
+  paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending: Boolean(session.deletionPending) }));
   const showClose = Boolean(info.live && !session.reviewContext && !session.deletionPending);
   const closeButton = el('button', 's-close', '×');
   closeButton.type = 'button';
@@ -393,19 +413,17 @@ function renderSessionRow({
     event.stopPropagation();
     onClose(session.id);
   });
-  nameRow.append(moreButton, closeButton);
+  const actions = el('span', 's-actions');
+  actions.hidden = !canOpenMenu && !showClose;
+  actions.append(moreButton, closeButton);
+  nameRow.append(indicator, actions);
   item.appendChild(nameRow);
   const metadata = el('div', 's-time');
+  metadata.hidden = !(info.backgroundTasks > 0);
   const status = el('span', 's-status', info.compactStatusText || info.statusText);
-  status.dataset.status = info.kind;
+  status.dataset.status = session.deletionPending ? 'pending' : info.kind;
   status.title = info.statusText;
-  const unread = el('span', 's-unread', '未读');
-  unread.hidden = !info.unread;
-  unread.title = '有未读动态（任务完成或会话结束），点击查看';
-  const time = el('span', 's-time-value', session.time);
-  time.hidden = info.hideTime && !session.temporary;
-  time.title = session.temporary ? session.time : '历史最近活动：' + session.time;
-  metadata.append(status, unread, time);
+  metadata.appendChild(status);
   item.appendChild(metadata);
   item.addEventListener('click', () => { if (!session.reviewContext) onOpen(session); });
   item.addEventListener('keydown', event => {

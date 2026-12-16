@@ -343,15 +343,19 @@ test('session rows combine provider and status on the left without a duplicate r
   const rows = listRoot.children[0].children[1].children;
   for (const [index, provider] of ['Claude', 'Codex'].entries()) {
     const nameRow = rows[index].children[0];
-    assert.equal(nameRow.children.length, 4); // status, name, more, close
+    assert.equal(nameRow.children.length, 4); // badge, name, indicator, floating actions
     const source = nameRow.children[0];
     assert.equal(source.attributes.get('role'), 'img');
     assert.match(source.attributes.get('aria-label'), new RegExp(provider + ' · 未打开'));
     assert.match(source.innerHTML, /<svg aria-hidden="true" focusable="false"/);
     assert.match(source.innerHTML, /fill="currentColor"/);
     assert.equal(nameRow.children[1].textContent, provider.toLowerCase());
-    assert.equal(nameRow.children[2].textContent, '⋯');
-    assert.equal(nameRow.children[3].textContent, '×');
+    assert.equal(nameRow.children[2].className, 's-indicator');
+    assert.equal(nameRow.children[2].hidden, true);
+    const actions = nameRow.children[3];
+    assert.equal(actions.className, 's-actions');
+    assert.equal(actions.children[0].textContent, '⋯');
+    assert.equal(actions.children[1].textContent, '×');
   }
   assert.equal(rows[0].children[0].children[0].title, 'Claude · 未打开');
   assert.match(rows[1].children[0].children[0].title, /Codex.*临时终端，重启不自动恢复/);
@@ -374,14 +378,17 @@ test('sidebar shows and clears Antigravity background tasks while the session wa
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const row = listRoot.children[0].children[1].children[0];
-  const status = row.children[1].children.find(child => child.className === 's-status');
+  const meta = row.children[1];
+  const status = meta.children.find(child => child.className === 's-status');
+  assert.equal(meta.hidden, false);
   assert.equal(status.textContent, '等待输入 · 后台 1');
   assert.equal(status.title, '等待输入 · 1 个后台任务运行中');
 
-  row.querySelector = selector => selector === '.s-status' ? status : null;
+  row.querySelector = selector => selector === '.s-status' ? status : selector === '.s-time' ? meta : null;
   listRoot.querySelectorAll = selector => selector === '.session-item' ? [row] : [];
   state.runningAgents.set(id, { provider: 'antigravity' });
   updateNavigationPresentation({ listRoot, state, agentController, projectStats: new Map() });
+  assert.equal(meta.hidden, true);
   assert.equal(status.textContent, '等待输入');
   assert.equal(status.title, '等待输入');
   assert.equal(status.dataset.status, 'open');
@@ -414,8 +421,8 @@ test('unopened session rows hide the close button while opened rows expose it', 
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const [openRow, closedRow] = listRoot.children[0].children[1].children;
-  const openClose = openRow.children[0].children[3];
-  const closedClose = closedRow.children[0].children[3];
+  const openClose = openRow.children[0].children[3].children[1];
+  const closedClose = closedRow.children[0].children[3].children[1];
   assert.equal(openClose.hidden, false);
   assert.equal(openClose.tabIndex, 0);
   assert.equal(closedClose.hidden, true);
@@ -469,8 +476,9 @@ test('more action button and Shift+F10 open session context menu while review-co
     onContextMenu: (x, y, target) => opened.push({ x, y, target }),
   });
   const [normalRow, ctxRow] = listRoot.children[0].children[1].children;
-  const moreBtn = normalRow.children[0].children[2];
+  const moreBtn = normalRow.children[0].children[3].children[0];
   assert.equal(moreBtn.hidden, false);
+  assert.equal(normalRow.children[0].children[3].hidden, false);
   moreBtn.click();
   normalRow.listeners.get('keydown')({ target: normalRow, key: 'F10', shiftKey: true, preventDefault() {} });
   assert.equal(opened.length, 2);
@@ -479,7 +487,8 @@ test('more action button and Shift+F10 open session context menu while review-co
 
   assert.equal(ctxRow.tabIndex, -1);
   assert.equal(ctxRow.attributes.get('role'), undefined);
-  assert.equal(ctxRow.children[0].children[2].hidden, true);
+  assert.equal(ctxRow.children[0].children[3].children[0].hidden, true);
+  assert.equal(ctxRow.children[0].children[3].hidden, true);
 });
 
 test('normal Claude, Codex and Antigravity rows are draggable while review-context and temporary rows are not', () => {
@@ -509,7 +518,7 @@ test('normal Claude, Codex and Antigravity rows are draggable while review-conte
   }
 });
 
-test('compact session metadata relies on icon and review line instead of repeating provider or review text tags', () => {
+test('pure session cards hide time and idle text rows while preserving full metadata in tooltips', () => {
   const listRoot = new FakeNode();
   const state = createAppState();
   state.terminals.set('parent-ag', { exited: false });
@@ -532,25 +541,32 @@ test('compact session metadata relies on icon and review line instead of repeati
   });
   const [parentRow, childRow] = listRoot.children[0].children[1].children;
   for (const row of [parentRow, childRow]) {
-    const metaClasses = row.children[1].children.map((node) => node.className);
-    assert.deepEqual(metaClasses, ['s-status', 's-unread', 's-time-value']);
+    assert.equal(row.children[0].children[2].hidden, true, 'normal idle/open cards show no indicator dot');
+    assert.equal(row.children[1].hidden, true, 'metadata row stays hidden without background tasks');
   }
   assert.match(parentRow.title, /Antigravity/);
   assert.match(childRow.title, /审核会话 · Codex/);
   assert.equal(childRow.classList.contains('review-session'), true);
 });
 
-test('same-title cross-agent sessions stay distinguishable via brand SVGs across blocked, failed, interrupted, and unread states', () => {
+test('same-title cross-agent sessions stay distinguishable via brand SVGs and map states to pure indicators', () => {
   const listRoot = new FakeNode();
   const state = createAppState();
   state.agentProviders.set('codex', { id: 'codex', name: 'Codex', hasStatus: true, statusMode: 'runtime' });
   state.agentProviders.set('antigravity', { id: 'antigravity', name: 'Antigravity', hasStatus: true, statusMode: 'runtime' });
+  state.agentProviders.set('claude', { id: 'claude', name: 'Claude', hasStatus: true });
   state.terminals.set('codex:same', { exited: false });
   state.terminals.set('antigravity:same', { exited: false });
+  state.terminals.set('claude-working', { exited: false });
+  state.terminals.set('claude-unread', { exited: false });
   state.runningAgents.set('codex:same', { provider: 'codex', runtimeToken: 'codex:same', state: 'blocked', waitingFor: 'approval' });
   state.runningAgents.set('antigravity:same', { provider: 'antigravity', runtimeToken: 'antigravity:same', state: 'failed' });
+  state.runningAgents.set('claude-working', { provider: 'claude', state: 'working' });
+  state.runningAgents.set('claude-unread', { provider: 'claude', kind: 'interactive', state: 'idle' });
   state.unreadSessions.add('codex:same');
   state.unreadSessions.add('antigravity:same');
+  state.unreadSessions.add('claude-working');
+  state.unreadSessions.add('claude-unread');
   const agentController = createAgentController({
     state, listRoot, documentRef: null, GetAgents: async () => [], DebugLog() {}, setStatus() {},
   });
@@ -559,29 +575,85 @@ test('same-title cross-agent sessions stay distinguishable via brand SVGs across
     list: [
       { ...session('codex:same', 'D:/work', '整理工作区'), provider: 'codex' },
       { ...session('antigravity:same', 'D:/work', '整理工作区'), provider: 'antigravity' },
+      { ...session('claude-working', 'D:/work', '运行中会话'), provider: 'claude' },
+      { ...session('claude-unread', 'D:/work', '未读会话'), provider: 'claude' },
     ],
     state,
     agentController,
     el: iconTestElement,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
-  const [codexRow, agRow] = listRoot.children[0].children[1].children;
+  const [codexRow, agRow, workingRow, unreadRow] = listRoot.children[0].children[1].children;
   const codexBadge = codexRow.children[0].children[0];
   const agBadge = agRow.children[0].children[0];
   assert.match(codexBadge.innerHTML, /<svg/);
   assert.match(agBadge.innerHTML, /<svg/);
   assert.notEqual(codexBadge.innerHTML, agBadge.innerHTML, 'cross-agent rows must keep distinct brand SVGs');
-  assert.ok(codexBadge.classList.contains('open'));
-  assert.ok(agBadge.classList.contains('open'));
 
-  const codexStatus = codexRow.children[1].children.find((n) => n.className === 's-status');
-  const codexUnread = codexRow.children[1].children.find((n) => n.className === 's-unread');
-  const agStatus = agRow.children[1].children.find((n) => n.className === 's-status');
-  const agUnread = agRow.children[1].children.find((n) => n.className === 's-unread');
-  assert.equal(codexStatus.textContent, '待审批');
-  assert.equal(codexStatus.dataset.status, 'blocked');
-  assert.equal(codexUnread.hidden, false);
-  assert.equal(agStatus.textContent, '任务失败');
-  assert.equal(agStatus.dataset.status, 'failed');
-  assert.equal(agUnread.hidden, false);
+  const indicatorOf = (row) => row.children[0].children[2];
+  // Blocked -> orange attention exclamation SVG (takes precedence over unread).
+  assert.equal(indicatorOf(codexRow).hidden, false);
+  assert.equal(indicatorOf(codexRow).dataset.indicator, 'attention');
+  assert.match(indicatorOf(codexRow).innerHTML, /<svg/);
+  assert.equal(indicatorOf(codexRow).title, '待审批');
+  assert.match(codexRow.title, /待审批/);
+
+  // Failed -> red error exclamation SVG (takes precedence over unread).
+  assert.equal(indicatorOf(agRow).hidden, false);
+  assert.equal(indicatorOf(agRow).dataset.indicator, 'error');
+  assert.match(indicatorOf(agRow).innerHTML, /<svg/);
+  assert.equal(indicatorOf(agRow).title, '任务失败');
+  assert.match(agRow.title, /任务失败/);
+
+  // Working -> green breathing dot (takes precedence over unread, no SVG).
+  assert.equal(indicatorOf(workingRow).hidden, false);
+  assert.equal(indicatorOf(workingRow).dataset.indicator, 'working');
+  assert.equal(indicatorOf(workingRow).innerHTML, '');
+  assert.match(workingRow.title, /执行中/);
+
+  // Unread only -> blue static dot (no SVG), disappears after reading.
+  assert.equal(indicatorOf(unreadRow).hidden, false);
+  assert.equal(indicatorOf(unreadRow).dataset.indicator, 'unread');
+  assert.equal(indicatorOf(unreadRow).innerHTML, '');
+  assert.match(unreadRow.title, /有未读动态/);
+
+  unreadRow.querySelector = (sel) => sel === '.s-indicator' ? indicatorOf(unreadRow) : null;
+  listRoot.querySelectorAll = (sel) => sel === '.session-item' ? [unreadRow] : [];
+  state.unreadSessions.delete('claude-unread');
+  updateNavigationPresentation({ listRoot, state, agentController, projectStats: new Map() });
+  assert.equal(indicatorOf(unreadRow).hidden, true);
+  assert.equal(indicatorOf(unreadRow).dataset.indicator, 'none');
+  assert.doesNotMatch(unreadRow.title, /有未读动态/);
+});
+
+test('historical review child entering deletionPending exposes readable card tooltip and badge aria-label', () => {
+  const listRoot = new FakeNode();
+  const state = createAppState();
+  state.agentProviders.set('codex', { id: 'codex', name: 'Codex', hasStatus: true, statusMode: 'runtime' });
+  const agentController = createAgentController({
+    state, listRoot, documentRef: null, GetAgents: async () => [], DebugLog() {}, setStatus() {},
+  });
+  renderSessionList({
+    listRoot,
+    list: [{
+      ...session('codex:review-del', 'D:/work', '审核 · 主会话'),
+      provider: 'codex',
+      reviewParentId: 'parent-1',
+      reviewId: 'rev-del',
+      deletionPending: true,
+    }],
+    state,
+    agentController,
+    el: iconTestElement,
+    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
+  });
+  const row = listRoot.children[0].children[1].children[0];
+  const badge = row.children[0].children[0];
+  const indicator = row.children[0].children[2];
+  assert.equal(indicator.hidden, false);
+  assert.equal(indicator.dataset.indicator, 'attention');
+  assert.equal(indicator.title, '删除待核验');
+  assert.match(row.title, /审核会话 · Codex · 删除待核验/);
+  assert.match(badge.title, /Codex · 删除待核验/);
+  assert.match(badge.attributes.get('aria-label'), /Codex · 删除待核验/);
 });
