@@ -39,10 +39,12 @@ func (m *Manager) ClaimCloseSession(token string, validate func() bool) (func() 
 	delete(m.terms, token)
 	delete(m.persistIDByToken, token)
 	m.mu.Unlock()
+	r.discardOutput()
 	var once sync.Once
 	var closeErr error
 	return func() error {
 		once.Do(func() {
+			r.discardOutput()
 			closeErr = r.closeWithError()
 			m.lifecycleMu.Lock()
 			defer m.lifecycleMu.Unlock()

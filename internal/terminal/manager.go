@@ -45,20 +45,46 @@ type Pty interface {
 type StartFunc func(cmdLine, dir string, cols, rows int, env []string) (Pty, error)
 
 type ptyRef struct {
-	mu            sync.Mutex
-	opMu          sync.Mutex // Write/Resize/Close are mutually exclusive at the call site.
-	pty           Pty
-	dir           string
-	closed        bool
-	resourceClose func()
-	closeErr      error
-	inputRevision uint64 // protected by opMu, includes manual and file-task input.
-	waitCancel    context.CancelFunc
-	waitDone      chan struct{}
-	readDone      chan struct{}
-	lastReadAt    time.Time
-	exitRecorded  bool
-	exitInfo      ExitInfo
+	mu              sync.Mutex
+	opMu            sync.Mutex // Write/Resize/Close are mutually exclusive at the call site.
+	pty             Pty
+	dir             string
+	closed          bool
+	resourceClose   func()
+	closeErr        error
+	inputRevision   uint64 // protected by opMu, includes manual and file-task input.
+	waitCancel      context.CancelFunc
+	waitDone        chan struct{}
+	readDone        chan struct{}
+	lastReadAt      time.Time
+	exitRecorded    bool
+	exitInfo        ExitInfo
+	batcher         *outputBatcher
+	outputDiscarded bool
+}
+
+func (r *ptyRef) attachBatcher(b *outputBatcher) *outputBatcher {
+	r.mu.Lock()
+	if r.batcher == nil {
+		r.batcher = b
+	}
+	chosen := r.batcher
+	discarded := r.outputDiscarded
+	r.mu.Unlock()
+	if discarded && chosen != nil {
+		chosen.Discard()
+	}
+	return chosen
+}
+
+func (r *ptyRef) discardOutput() {
+	r.mu.Lock()
+	r.outputDiscarded = true
+	b := r.batcher
+	r.mu.Unlock()
+	if b != nil {
+		b.Discard()
+	}
 }
 
 func (r *ptyRef) Close() {
@@ -185,20 +211,25 @@ type Callbacks struct {
 }
 
 type Manager struct {
-	lifecycleMu      sync.Mutex // Start/Kill/CloseAll/identity binding are serialized by this lock.
-	mu               sync.Mutex // protects terms, dimensions, callbacks, and hooks.
-	terms            map[string]*ptyRef
-	persistIDByToken map[string]string
-	cols, rows       int
-	cb               Callbacks
-	start            StartFunc
-	persist          func([]string) error
-	persistErr       func(error)
-	persistDirty     bool // protected by mu; a failed snapshot needs a retry.
-	persistRetryIDs  []string
-	exitSnapshot     bool // an empty manager must not replace a previously captured exit snapshot.
-	drainQuiet       time.Duration
-	drainMax         time.Duration
+	lifecycleMu           sync.Mutex // Start/Kill/CloseAll/identity binding are serialized by this lock.
+	mu                    sync.Mutex // protects terms, dimensions, callbacks, and hooks.
+	terms                 map[string]*ptyRef
+	persistIDByToken      map[string]string
+	cols, rows            int
+	cb                    Callbacks
+	start                 StartFunc
+	persist               func([]string) error
+	persistErr            func(error)
+	persistDirty          bool // protected by mu; a failed snapshot needs a retry.
+	persistRetryIDs       []string
+	exitSnapshot          bool // an empty manager must not replace a previously captured exit snapshot.
+	drainQuiet            time.Duration
+	drainMax              time.Duration
+	outputBatchWindow     time.Duration
+	outputBatchMaxBytes   int
+	outputBatchMaxPending int
+	outputBatchDisabled   bool
+	outputClock           batchClock
 }
 
 func NewManager(cb Callbacks, persist func([]string) error) *Manager {
@@ -210,15 +241,19 @@ func NewManagerWithStart(cb Callbacks, persist func([]string) error, start Start
 		start = productionStart
 	}
 	return &Manager{
-		terms:            make(map[string]*ptyRef),
-		persistIDByToken: make(map[string]string),
-		cols:             120,
-		rows:             32,
-		cb:               cb,
-		start:            start,
-		persist:          persist,
-		drainQuiet:       defaultDrainQuiet,
-		drainMax:         defaultDrainMax,
+		terms:                 make(map[string]*ptyRef),
+		persistIDByToken:      make(map[string]string),
+		cols:                  120,
+		rows:                  32,
+		cb:                    cb,
+		start:                 start,
+		persist:               persist,
+		drainQuiet:            defaultDrainQuiet,
+		drainMax:              defaultDrainMax,
+		outputBatchWindow:     defaultOutputBatchWindow,
+		outputBatchMaxBytes:   defaultOutputBatchMaxBytes,
+		outputBatchMaxPending: defaultOutputBatchMaxPending,
+		outputClock:           realBatchClock{},
 	}
 }
 
@@ -528,6 +563,7 @@ func (m *Manager) Kill(token string) {
 		return
 	}
 	if r != nil {
+		r.discardOutput()
 		r.Close()
 	}
 	m.persistWithRetry(ids)
@@ -605,6 +641,7 @@ func (m *Manager) CloseAllWithOptions(options CloseAllOptions) error {
 	m.mu.Unlock()
 	for _, r := range terms {
 		if r != nil {
+			r.discardOutput()
 			r.Close()
 		}
 	}
@@ -681,7 +718,13 @@ func (m *Manager) startWithOptions(token, cmdLine, dir string, overrides []strin
 	if err != nil {
 		return err
 	}
-	r := &ptyRef{pty: pty, dir: dir, resourceClose: cleanup, readDone: make(chan struct{})}
+	r := &ptyRef{
+		pty:           pty,
+		dir:           dir,
+		resourceClose: cleanup,
+		readDone:      make(chan struct{}),
+		batcher:       m.newOutputBatcher(token),
+	}
 	var waiter exitWaiter
 	var waitCtx context.Context
 	if w, ok := pty.(exitWaiter); ok {
@@ -700,6 +743,7 @@ func (m *Manager) startWithOptions(token, cmdLine, dir string, overrides []strin
 	ids := m.openIDsLocked()
 	m.mu.Unlock()
 	if old != nil {
+		old.discardOutput()
 		old.Close()
 	}
 	// Persistence is auxiliary state. A disk error must not tear down the
@@ -811,21 +855,43 @@ func (m *Manager) drainBeforeClose(ctx context.Context, r *ptyRef) {
 	}
 }
 
+func (m *Manager) newOutputBatcher(token string) *outputBatcher {
+	window := m.outputBatchWindow
+	if m.outputBatchDisabled {
+		window = 0
+	} else if window <= 0 {
+		window = defaultOutputBatchWindow
+	}
+	maxBytes := m.outputBatchMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultOutputBatchMaxBytes
+	}
+	maxPending := m.outputBatchMaxPending
+	if maxPending <= 0 {
+		maxPending = 2 * maxBytes
+	}
+	return newOutputBatcher(window, maxBytes, maxPending, m.outputClock, func(chunk []byte) {
+		if cb := m.callbacks(); cb.Data != nil {
+			cb.Data(token, base64.StdEncoding.EncodeToString(chunk))
+		}
+	})
+}
+
 func (m *Manager) readLoop(token string, r *ptyRef) {
+	batcher := r.attachBatcher(m.newOutputBatcher(token))
 	go func() {
-		buf := make([]byte, 8192)
+		buf := make([]byte, 16384)
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
 				r.noteRead()
-				if cb := m.callbacks(); cb.Data != nil {
-					cb.Data(token, base64.StdEncoding.EncodeToString(buf[:n]))
-				}
+				batcher.Write(buf[:n])
 			}
 			if err != nil {
 				break
 			}
 		}
+		batcher.Close()
 		if r.readDone != nil {
 			close(r.readDone)
 		}
