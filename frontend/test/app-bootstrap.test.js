@@ -280,7 +280,7 @@ test('start is idempotent and initializes session/settings once', async () => {
   const first = fixture.app.start();
   const second = fixture.app.start();
   assert.equal(first, second);
-  assert.equal(fixture.runtimeListeners.size, 9);
+  assert.equal(fixture.runtimeListeners.size, 10);
   assert.equal(fixture.windowListeners.size, 1);
   assert.deepEqual(fixture.calls.starts, { agent: 0, terminal: 0, session: 0, settings: 0, usage: 0 });
   await first;
@@ -404,7 +404,7 @@ test('stop falls back to EventsOff when EventsOn returns no cancel function', ()
   fixture.app.start();
   fixture.app.stop();
   assert.deepEqual(fixture.eventsOff, [
-    'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'delivery:changed', 'usage:changed', 'quota:changed', 'agents:update',
+    'dev:css-updated', 'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'delivery:changed', 'usage:changed', 'quota:changed', 'agents:update',
   ]);
 });
 
@@ -416,7 +416,7 @@ test('stop permits a clean second start and fresh initialization', async () => {
   await ready;
   assert.deepEqual(fixture.calls.starts, { agent: 2, terminal: 0, session: 2, settings: 2, usage: 2 });
   assert.deepEqual(fixture.calls.initializes, { agent: 0, terminal: 0, session: 2, settings: 2, usage: 0 });
-  assert.equal(fixture.runtimeListeners.size, 9);
+  assert.equal(fixture.runtimeListeners.size, 10);
 });
 
 test('initializer failure is contained while the other initializer still runs', async () => {
@@ -697,7 +697,7 @@ test('all retired Wails handlers stay inactive after stop and restart', async ()
     ['agents:update', [[]]], ['quota:changed', [{provider: 'codex', revision: 9}]],
     ['usage:changed', [[{provider: 'claude'}]]], ['delivery:changed', [{kind: 'file_instruction', targetId: 'one'}]],
     ['sessions:history-changed', [['claude']]], ['term:data', ['one', 'data']], ['term:exit', ['one']],
-    ['update:state', ['late']], ['update:progress', [77]],
+    ['update:state', ['late']], ['update:progress', [77]], ['dev:css-updated', [{file: 'main.css', updatedAt: 1}]],
   ]);
   f.app.stop();const stopped = f.calls.routed.length;
   for (const [name, handler] of retired) await handler(...payloads.get(name));
@@ -1024,4 +1024,50 @@ test('bootstrap wires Alt+X and Ctrl+Shift+P to command palette, intercepts xter
 
   f.app.stop();
   assert.equal(docListeners.size, 0);
+});
+
+test('bootstrap subscribes to dev:css-updated, hot-swaps stylesheet, resizes workspace, and cleans up on stop', async () => {
+  const f = makeFixture();
+  const head = new FakeNode('head');
+  head.removeChild = (child) => {
+    const idx = head.children.indexOf(child);
+    if (idx >= 0) {
+      head.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  };
+  head.insertBefore = (child, ref) => {
+    child.parentNode = head;
+    const idx = ref ? head.children.indexOf(ref) : -1;
+    if (idx >= 0) head.children.splice(idx, 0, child);
+    else head.children.push(child);
+    return child;
+  };
+  const initialLink = new FakeNode('link');
+  initialLink.setAttribute('rel', 'stylesheet');
+  initialLink.setAttribute('href', 'main.css');
+  head.appendChild(initialLink);
+  f.documentRef.head = head;
+
+  await f.app.start();
+  const listener = f.runtimeListeners.get('dev:css-updated');
+  assert.equal(typeof listener, 'function');
+
+  listener({ file: 'main.css', updatedAt: 1700000001234 });
+  assert.equal(head.children.length, 2);
+  const nextLink = head.children[1];
+  assert.equal(nextLink.getAttribute('href'), 'main.css?t=1700000001234-1');
+
+  const resizeBefore = f.calls.resize;
+  nextLink.listeners.get('load')();
+  assert.deepEqual(head.children, [nextLink]);
+  assert.equal(f.calls.resize, resizeBefore + 1);
+
+  // Starting an in-flight CSS swap and stopping the app must remove the pending link and unsubscribe.
+  listener({ file: 'main.css', updatedAt: 1700000005678 });
+  assert.equal(head.children.length, 2);
+  f.app.stop();
+  assert.deepEqual(head.children, [nextLink]);
+  assert.equal(f.runtimeListeners.has('dev:css-updated'), false);
 });

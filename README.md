@@ -51,6 +51,26 @@ go build -tags "webview2 production" `
   -o .codex-build/TheOne-dev.exe .
 ```
 
+### UI 样式开发热更新
+
+开发或微调前端样式时，无需每次改完 CSS 都重编 Go 可执行文件：
+
+```powershell
+# 终端 1：实时监听并构建前端 dist/main.js、dist/main.css，并在首次构建成功后持续同步 dist/index.html
+cd frontend
+npm run watch
+
+# 终端 2：待首次构建完成后，指向本地 dist 目录启动
+$env:THEONE_FRONTEND_DIR = "$PWD\frontend\dist"
+.\.codex-build\TheOne-dev.exe
+
+# 或直接运行并开启 WebView2 DevTools（Ctrl+Shift+F12 呼出开发者工具）
+$env:THEONE_FRONTEND_DIR = "$PWD\frontend\dist"
+go run -tags "webview2 production devtools" .
+```
+
+启用 `THEONE_FRONTEND_DIR` 后，Wails `AssetServer` 会以无缓存模式读取该目录（目录无效、缺少 `index.html` 或其引用的本地脚本/样式依赖缺失时自动告警并回退内置资源）；后端通过 `winwatch` 监听 `main.css`（并在整目录替换后自动重绑）推送 `dev:css-updated`，前端自动无刷新热替换样式表，不会断开运行中的 PTY 终端。修改 JS 或 `src/index.html` 后，待 `npm run watch` 同步完成重启应用（或在 DevTools 中重载页面）即可生效。
+
 ## 常见提示
 
 - ConPTY 下 Claude 的 `/theme auto` 可能误判亮色背景，可在 Claude 内手动执行 `/theme light`。

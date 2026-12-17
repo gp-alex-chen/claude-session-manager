@@ -110,7 +110,7 @@ Claude `settings.disableAllHooks` 禁止用户/项目/插件 hooks 和 status li
 
 前端目录：
 
-- `app/bootstrap.js` 统一创建 controller、DOM、Wails 订阅边界和生命周期；`app/events.js` 是零依赖前端领域事件总线，订阅按注册顺序同步执行并隔离各自同步异常/异步失败，stop 统一释放，restart 重新订阅；旧订阅及旧异步失败不回写新生命周期，状态推送使旧 GetAgents 在途读取失效，重新启动建立新完成提示基线。状态广播与命令分离：终端激活/退出/释放、身份配对、未读、窗格、审核和各失效事件按主题联动；打开、聚焦、关闭前确认、原生身份配对的关键顺序保持显式同步编排。
+- `app/bootstrap.js` 统一创建 controller、DOM、Wails 订阅边界和生命周期；`app/events.js` 是零依赖前端领域事件总线，订阅按注册顺序同步执行并隔离各自同步异常/异步失败，stop 统一释放，restart 重新订阅；旧订阅及旧异步失败不回写新生命周期，状态推送使旧 GetAgents 在途读取失效，重新启动建立新完成提示基线。状态广播与命令分离：终端激活/退出/释放、身份配对、未读、窗格、审核和各失效事件按主题联动；打开、聚焦、关闭前确认、原生身份配对的关键顺序保持显式同步编排。外置前端开发模式由 `internal/app/dev_assets.go` 的 `ConfigureDevFrontend`（包级函数，不新增 `*App` 导出 Wails RPC 绑定）按 `THEONE_FRONTEND_DIR` 解析目录，校验 `index.html` 及其引用的本地脚本/样式资源可读且非空后（保留无外链自包含 HTML 兼容），以无缓存 `Handler`（基于 `os.DirFS` 按请求读取并即时关闭句柄，规避 Wails `NewAssetHandler` `Open(".")` 在 Windows 泄漏目录句柄同时保留 `/wails/runtime.js` 与 `/wails/ipc.js` 注入）覆盖内置 `embed.FS`（无效或依赖缺失时安全回退）；未设置环境变量时不启动外置资源服务与文件监听。启用后在 `Startup` 复用 `winwatch.WatchDir` 同时监听 `main.css` 与父目录目标名，经 75ms 尾沿防抖且确认 `main.css` 非空后推送 `dev:css-updated`，整目录改名/替换后自动释放旧句柄、重绑新目录并同步最新样式；`frontend/scripts/watch-frontend.js` 在首次 esbuild 构建无错后再写入 `dist/index.html` 并持续监听同步 `src/index.html`；前端 `app/dev-css-reload.js` 在收到事件后插入带时间戳的新 `<link>` 并在 `load` 后原子替换旧样式表、重算行内元信息/审核连线/窗格尺寸，失败或并发新事件自动清理挂起节点且不中断存活 PTY。
 - `terminal/` 处理 xterm、输入、粘贴、resize、主题和 terminal token。
 - `agents/` 处理状态分类、完成边沿、未读徽标和提示动画。
 - `sessions/` 处理项目入口、会话列表目录分组、折叠、归档、恢复和新会话 FIFO 配对；`pairing.js` 和 `view.js` 保持纯逻辑/DOM 边界。

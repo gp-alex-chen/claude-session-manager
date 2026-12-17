@@ -14,7 +14,6 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
@@ -49,6 +48,10 @@ func main() {
 	}
 	webviewPath := filepath.Join(dataDir, "WebView2")
 	a := app.NewApp()
+	assetOpts, devNotice := app.ConfigureDevFrontend(a, assets, os.Getenv(app.FrontendDirEnv))
+	if devNotice != "" {
+		log.Println(devNotice)
+	}
 	if err := wails.Run(&options.App{
 		Title:            "TheOne",
 		Frameless:        true,
@@ -56,7 +59,7 @@ func main() {
 		Height:           800,
 		MinWidth:         800,
 		MinHeight:        560,
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      assetOpts,
 		Windows:          &windows.Options{WebviewUserDataPath: webviewPath, WindowClassName: notify.WindowClassName},
 		BackgroundColour: &options.RGBA{R: 15, G: 15, B: 15, A: 255},
 		OnStartup:        a.Startup,

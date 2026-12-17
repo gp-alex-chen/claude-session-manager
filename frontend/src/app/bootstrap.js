@@ -1,13 +1,14 @@
 import {createEventBus} from './events.js';
 import { buildWorkspaceCommands } from './commands.js';
+import { createDevCssReloader } from './dev-css-reload.js';
 import { registerModalDismissal } from '../ui/modal.js';
 import { createCommandPalette } from '../ui/command-palette.js';
 import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { createAppState } from '../state/app-state.js';
 import { createTermOptions, THEMES } from '../themes/catalog.js';
 import { createAgentController } from '../agents/controller.js';
-import { playReviewReturn, disposeReviewConnections } from '../reviews/flow.js';
-import { disposeSessionInlineMetadata } from '../sessions/inline-meta.js';
+import { playReviewReturn, updateReviewConnections, disposeReviewConnections } from '../reviews/flow.js';
+import { syncSessionInlineMetadata, disposeSessionInlineMetadata } from '../sessions/inline-meta.js';
 import { DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_STEP } from '../terminal/options.js';
 import { createTerminalController } from '../terminal/controller.js';
 import { createSessionController } from '../sessions/controller.js';
@@ -337,6 +338,19 @@ export function createApplication(deps) {
       searchInput: nodes['session-search'],
     }),
   });
+  const devCssReloader = createDevCssReloader({
+    documentRef,
+    onApplied: () => {
+      if (!started) return;
+      syncSessionInlineMetadata(nodes['session-list'], {
+        onLayoutChange: () => updateReviewConnections(nodes['session-list']),
+      });
+      updateReviewConnections(nodes['session-list']);
+      workspaceController.onWindowResize?.();
+      if (typeof paneController.resizeVisible === 'function') paneController.resizeVisible();
+      else terminalController.resizeActive?.();
+    },
+  });
 
   const controllers = { agent: agentController, terminal: terminalController, panes: paneController, session: sessionController,
     settings: settingsController, update: updateController, usage: usageController, workspace: workspaceController, quota: quotaController,
@@ -549,6 +563,7 @@ export function createApplication(deps) {
     subscribe('term:exit', (...args) => terminalController.handleExit(...args));
     subscribe('update:state', (phase) => updateController.handleState(phase));
     subscribe('update:progress', (progress) => updateController.handleProgress(progress));
+    subscribe('dev:css-updated', (payload) => devCssReloader.reload(payload));
     readyPromise = preferences.initialize().then(async () => {
       if (!current()) return;
       workspaceController.initialize();
@@ -594,6 +609,7 @@ export function createApplication(deps) {
       else runtime.EventsOff?.(name);
     }
     commandPalette.stop();
+    devCssReloader.stop();
     settingsController.stop();
     reviewController.stop();
     reviewDeletionController.stop();

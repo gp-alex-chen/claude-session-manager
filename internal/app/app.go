@@ -81,6 +81,7 @@ type App struct {
 	resetCredits        *provider.ResetCreditService // guarded by lifecycle.mu
 	resetCreditsEpoch   uint64                       // guarded by lifecycle.mu
 	notificationProgram *notify.ProgramService       // guarded by lifecycle.mu
+	devFrontendDir      string                       // guarded by lifecycle.mu
 	sessionCatalog      *session.Catalog
 }
 
@@ -210,6 +211,7 @@ func (a *App) startup(ctx context.Context) {
 	a.notificationMu.Unlock()
 	if current {
 		a.startClaudeProjectsWatch(ctx, dispatcher)
+		a.startDevCSSWatch(ctx)
 		a.initializeReviewIdentities(identityState)
 		go a.runIdentityReconciler(ctx, identityState)
 		a.identities.signal()

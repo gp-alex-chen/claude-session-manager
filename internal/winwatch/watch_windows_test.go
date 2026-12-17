@@ -130,3 +130,25 @@ func TestWatchDirCancellationWithoutActivityReleasesPinnedPendingRequests(t *tes
 		t.Fatal("missing directory registration succeeded", err)
 	}
 }
+func TestWatchDirObservesDirectoryRenameWithDirNamesOption(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "dist")
+	renamed := filepath.Join(root, "dist-old")
+	if err := os.Mkdir(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes, err := WatchDir(ctx, root, func(name string) bool {
+		return strings.EqualFold(name, "dist")
+	}, Options{DirNames: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(child, renamed); err != nil {
+		t.Fatal(err)
+	}
+	awaitChange(t, changes)
+	cancel()
+	awaitClosed(t, changes)
+}

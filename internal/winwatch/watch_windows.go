@@ -18,6 +18,7 @@ type directoryWatch struct {
 	buffer     [32 << 10]byte
 	match      func(string) bool
 	recursive  bool
+	dirNames   bool
 	pinner     runtime.Pinner
 	pending    bool
 }
@@ -27,8 +28,12 @@ func (w *directoryWatch) arm() error {
 		return err
 	}
 	w.overlapped = windows.Overlapped{HEvent: w.event}
+	filter := uint32(windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_LAST_WRITE | windows.FILE_NOTIFY_CHANGE_SIZE)
+	if w.dirNames {
+		filter |= windows.FILE_NOTIFY_CHANGE_DIR_NAME
+	}
 	err := windows.ReadDirectoryChanges(w.dir, &w.buffer[0], uint32(len(w.buffer)), w.recursive,
-		windows.FILE_NOTIFY_CHANGE_FILE_NAME|windows.FILE_NOTIFY_CHANGE_LAST_WRITE|windows.FILE_NOTIFY_CHANGE_SIZE,
+		filter,
 		nil, &w.overlapped, 0)
 	if err != nil && !errors.Is(err, windows.ERROR_IO_PENDING) {
 		return err
@@ -93,7 +98,8 @@ func WatchDir(ctx context.Context, directory string, match func(string) bool, op
 		return nil, err
 	}
 	recursive := len(options) > 0 && options[0].Recursive
-	w := &directoryWatch{dir: dir, event: event, match: match, recursive: recursive}
+	dirNames := len(options) > 0 && options[0].DirNames
+	w := &directoryWatch{dir: dir, event: event, match: match, recursive: recursive, dirNames: dirNames}
 	w.pinner.Pin(&w.overlapped)
 	w.pinner.Pin(&w.buffer[0])
 	if err := w.arm(); err != nil {
