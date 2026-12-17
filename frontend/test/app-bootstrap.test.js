@@ -204,9 +204,11 @@ function makeFixture(options = {}) {
   });
   return {
     app,
+    backend,
     calls,
     documentRef,
     elements,
+    windowRef,
     windowListeners,
     runtimeListeners,
     eventsOff,
@@ -280,7 +282,7 @@ test('start is idempotent and initializes session/settings once', async () => {
   const first = fixture.app.start();
   const second = fixture.app.start();
   assert.equal(first, second);
-  assert.equal(fixture.runtimeListeners.size, 10);
+  assert.equal(fixture.runtimeListeners.size, 11);
   assert.equal(fixture.windowListeners.size, 1);
   assert.deepEqual(fixture.calls.starts, { agent: 0, terminal: 0, session: 0, settings: 0, usage: 0 });
   await first;
@@ -404,7 +406,7 @@ test('stop falls back to EventsOff when EventsOn returns no cancel function', ()
   fixture.app.start();
   fixture.app.stop();
   assert.deepEqual(fixture.eventsOff, [
-    'dev:css-updated', 'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'delivery:changed', 'usage:changed', 'quota:changed', 'agents:update',
+    'dev:reload', 'dev:css-updated', 'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'delivery:changed', 'usage:changed', 'quota:changed', 'agents:update',
   ]);
 });
 
@@ -416,7 +418,7 @@ test('stop permits a clean second start and fresh initialization', async () => {
   await ready;
   assert.deepEqual(fixture.calls.starts, { agent: 2, terminal: 0, session: 2, settings: 2, usage: 2 });
   assert.deepEqual(fixture.calls.initializes, { agent: 0, terminal: 0, session: 2, settings: 2, usage: 0 });
-  assert.equal(fixture.runtimeListeners.size, 10);
+  assert.equal(fixture.runtimeListeners.size, 11);
 });
 
 test('initializer failure is contained while the other initializer still runs', async () => {
@@ -697,7 +699,7 @@ test('all retired Wails handlers stay inactive after stop and restart', async ()
     ['agents:update', [[]]], ['quota:changed', [{provider: 'codex', revision: 9}]],
     ['usage:changed', [[{provider: 'claude'}]]], ['delivery:changed', [{kind: 'file_instruction', targetId: 'one'}]],
     ['sessions:history-changed', [['claude']]], ['term:data', ['one', 'data']], ['term:exit', ['one']],
-    ['update:state', ['late']], ['update:progress', [77]], ['dev:css-updated', [{file: 'main.css', updatedAt: 1}]],
+    ['update:state', ['late']], ['update:progress', [77]], ['dev:css-updated', [{file: 'main.css', updatedAt: 1}]], ['dev:reload', [{files: ['main.js'], updatedAt: 1}]],
   ]);
   f.app.stop();const stopped = f.calls.routed.length;
   for (const [name, handler] of retired) await handler(...payloads.get(name));
@@ -1070,4 +1072,42 @@ test('bootstrap subscribes to dev:css-updated, hot-swaps stylesheet, resizes wor
   f.app.stop();
   assert.deepEqual(head.children, [nextLink]);
   assert.equal(f.runtimeListeners.has('dev:css-updated'), false);
+});
+
+test('bootstrap handles dev:reload by flushing preferences, deduplicating triggers, and aborting if stopped mid-flush', async () => {
+  let releaseFlush = null;
+  const f = makeFixture({
+    SetPreference: () => new Promise((resolve) => { releaseFlush = resolve; }),
+  });
+  let reloadCalls = 0;
+  f.windowRef.location = { reload: () => { reloadCalls += 1; } };
+
+  await f.app.start();
+  // Trigger a pending preference write so flushPreferences awaits it.
+  f.calls.factories.settings.storage.setItem('ui-theme', 'light');
+  await Promise.resolve();
+  const reloadListener = f.runtimeListeners.get('dev:reload');
+  assert.equal(typeof reloadListener, 'function');
+
+  // Rapid duplicate dev:reload events must trigger only one location.reload after flush completes.
+  reloadListener({ files: ['main.js'], updatedAt: 1 });
+  reloadListener({ files: ['index.html'], updatedAt: 2 });
+  assert.equal(reloadCalls, 0);
+  releaseFlush();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reloadCalls, 1);
+
+  f.app.stop();
+  assert.equal(f.runtimeListeners.has('dev:reload'), false);
+
+  // Stopping the app while flush is in-flight must abort location.reload.
+  releaseFlush = null;
+  await f.app.start();
+  f.calls.factories.settings.storage.setItem('ui-theme', 'dark');
+  await Promise.resolve();
+  f.runtimeListeners.get('dev:reload')({ files: ['main.js'], updatedAt: 3 });
+  f.app.stop();
+  releaseFlush();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(reloadCalls, 1);
 });

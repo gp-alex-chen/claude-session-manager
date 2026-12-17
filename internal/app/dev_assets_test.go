@@ -236,7 +236,7 @@ func TestDevFrontendAssetServerServesLiveUpdatesAndInjectsWailsRuntime(t *testin
 	}
 }
 
-func TestDevCSSWatchDebouncesTrailingBurstAndMatchesOnlyMainCSS(t *testing.T) {
+func TestDevFrontendWatchDebouncesTrailingBurstAndMatchesEntryAssets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		changes := make(chan struct{}, 8)
@@ -246,10 +246,10 @@ func TestDevCSSWatchDebouncesTrailingBurstAndMatchesOnlyMainCSS(t *testing.T) {
 			if root != "fixture-dist" || len(opts) != 0 {
 				t.Errorf("unexpected watch args: root=%q opts=%+v", root, opts)
 			}
-			if !match("main.css") || !match("MAIN.CSS") || !match("./main.css") {
-				t.Error("matcher rejected main.css")
+			if !match("main.css") || !match("MAIN.CSS") || !match("./main.css") || !match("main.js") || !match("index.html") {
+				t.Error("matcher rejected entry asset")
 			}
-			if match("main.js") || match("main.css.map") || match("index.html") || match("nested\\main.css") {
+			if match("main.css.map") || match("main.js.map") || match("other.txt") || match("nested\\main.css") {
 				t.Error("matcher accepted unrelated file")
 			}
 			close(registered)
@@ -439,8 +439,8 @@ func TestDevCSSWatchHandlesSingleFileAndWholeDirectoryReplacement(t *testing.T) 
 		t.Fatal("initial dist watch did not bind")
 	}
 
-	// 1. Single-file replacement inside the same directory triggers dev:css-updated.
-	if err := os.WriteFile(filepath.Join(distDir, "main.js"), []byte("console.log(1)"), 0o600); err != nil {
+	// 1. Single-file CSS replacement inside the same directory triggers dev:css-updated.
+	if err := os.WriteFile(filepath.Join(distDir, "other.txt"), []byte("ignore"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(distDir, "main.css"), []byte("body { color: #222; }"), 0o600); err != nil {
@@ -508,5 +508,142 @@ func TestDevCSSWatchHandlesSingleFileAndWholeDirectoryReplacement(t *testing.T) 
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("write to replacement dist/main.css did not emit dev:css-updated")
+	}
+}
+
+func TestDevFrontendWatchRoutesCSSHotSwapVsJSAndHTMLReload(t *testing.T) {
+	a, _, _, _ := testApp(t)
+	distDir := t.TempDir()
+	indexPath := filepath.Join(distDir, "index.html")
+	jsPath := filepath.Join(distDir, "main.js")
+	cssPath := filepath.Join(distDir, "main.css")
+
+	initialHTML := `<!doctype html><html><head><link rel="stylesheet" href="main.css"></head><body><script src="main.js"></script></body></html>`
+	initialJS := `console.log("v1");`
+	initialCSS := `body { color: #111; }`
+	for p, body := range map[string]string{indexPath: initialHTML, jsPath: initialJS, cssPath: initialCSS} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	opts, _ := ConfigureDevFrontend(a, fstest.MapFS{"index.html": {Data: []byte("<html></html>")}}, distDir)
+	if opts.Handler == nil {
+		t.Fatal("ConfigureDevFrontend did not activate external dir")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a.lifecycle.mu.Lock()
+	a.lifecycle.ctx = ctx
+	a.lifecycle.stopping = false
+	a.lifecycle.mu.Unlock()
+
+	type devEvent struct {
+		name    string
+		payload map[string]interface{}
+	}
+	events := make(chan devEvent, 8)
+	a.emitEventFn = func(_ context.Context, name string, args ...interface{}) {
+		if name != DevCSSUpdatedEvent && name != DevReloadEvent {
+			return
+		}
+		payload, _ := args[0].(map[string]interface{})
+		events <- devEvent{name: name, payload: payload}
+	}
+
+	registered := make(chan error, 4)
+	done := make(chan struct{})
+	open := func(wctx context.Context, dir string, match func(string) bool, opts ...winwatch.Options) (<-chan struct{}, error) {
+		ch, err := winwatch.WatchDir(wctx, dir, match, opts...)
+		if strings.EqualFold(dir, distDir) {
+			registered <- err
+		}
+		return ch, err
+	}
+	go func() {
+		defer close(done)
+		a.watchDevCSS(ctx, a.devFrontendDirPath(), open)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("dev frontend watch did not exit cleanly after cancel")
+		}
+	}()
+
+	select {
+	case err := <-registered:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("dev frontend watch did not register")
+	}
+
+	// 1. CSS-only change (even when esbuild rewrites main.js with identical bytes) emits only dev:css-updated.
+	if err := os.WriteFile(jsPath, []byte(initialJS), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cssPath, []byte(`body { color: #222; }`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-events:
+		if ev.name != DevCSSUpdatedEvent {
+			t.Fatalf("CSS-only edit emitted %q, want %q", ev.name, DevCSSUpdatedEvent)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CSS-only edit did not emit dev:css-updated")
+	}
+
+	// 2. JS content change emits dev:reload.
+	if err := os.WriteFile(jsPath, []byte(`console.log("v2");`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-events:
+		if ev.name != DevReloadEvent {
+			t.Fatalf("JS edit emitted %q, want %q", ev.name, DevReloadEvent)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("JS edit did not emit dev:reload")
+	}
+
+	// 3. HTML content change emits dev:reload.
+	if err := os.WriteFile(indexPath, []byte(`<!doctype html><html><head><title>v2</title><link rel="stylesheet" href="main.css"></head><body><script src="main.js"></script></body></html>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-events:
+		if ev.name != DevReloadEvent {
+			t.Fatalf("HTML edit emitted %q, want %q", ev.name, DevReloadEvent)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTML edit did not emit dev:reload")
+	}
+
+	// 4. Broken build (main.js removed by esbuild error) must NOT reload into a dead page.
+	if err := os.Remove(jsPath); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-events:
+		t.Fatalf("broken build unexpectedly emitted %+v", ev)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	// Restoring a valid updated main.js triggers dev:reload cleanly.
+	if err := os.WriteFile(jsPath, []byte(`console.log("v3");`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-events:
+		if ev.name != DevReloadEvent {
+			t.Fatalf("recovered JS edit emitted %q, want %q", ev.name, DevReloadEvent)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("recovered JS edit did not emit dev:reload")
 	}
 }

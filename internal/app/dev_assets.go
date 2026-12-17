@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io/fs"
 	"mime"
@@ -23,9 +24,13 @@ const (
 	// to override the embedded Wails assets during UI development.
 	FrontendDirEnv = "THEONE_FRONTEND_DIR"
 
-	// DevCSSUpdatedEvent is emitted when main.css changes in the external
+	// DevCSSUpdatedEvent is emitted when only main.css changes in the external
 	// frontend directory so the UI can hot-swap styles without reloading.
 	DevCSSUpdatedEvent = "dev:css-updated"
+
+	// DevReloadEvent is emitted when main.js or index.html content changes in
+	// the external frontend directory so the UI can perform a controlled reload.
+	DevReloadEvent = "dev:reload"
 
 	devCSSDebounce   = 75 * time.Millisecond
 	devCSSWatchRetry = 2 * time.Second
@@ -419,9 +424,11 @@ func devAssetContentType(name string, data []byte) string {
 	return http.DetectContentType(data)
 }
 
-func matchDevCSSFile(filename string) bool {
+func matchDevFrontendFile(filename string) bool {
 	normalized := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(filename), "\\", "/"), "./")
-	return strings.EqualFold(normalized, "main.css")
+	return strings.EqualFold(normalized, "main.css") ||
+		strings.EqualFold(normalized, "main.js") ||
+		strings.EqualFold(normalized, "index.html")
 }
 
 func matchDevDirName(targetBase string) func(string) bool {
@@ -431,9 +438,60 @@ func matchDevDirName(targetBase string) func(string) bool {
 	}
 }
 
-func devCSSReady(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, "main.css"))
-	return err == nil && !info.IsDir() && info.Size() > 0
+type devFrontendSnapshot struct {
+	indexHash [sha256.Size]byte
+	hasIndex  bool
+	jsHash    [sha256.Size]byte
+	hasJS     bool
+	cssHash   [sha256.Size]byte
+	hasCSS    bool
+}
+
+func captureDevFrontendSnapshot(dir string) (devFrontendSnapshot, bool) {
+	var snap devFrontendSnapshot
+	indexData, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	if err != nil || len(indexData) == 0 {
+		return snap, false
+	}
+	if missing := validateFrontendEntryAssets(dir, indexData); len(missing) > 0 {
+		return snap, false
+	}
+	snap.indexHash = sha256.Sum256(indexData)
+	snap.hasIndex = true
+
+	if jsData, err := os.ReadFile(filepath.Join(dir, "main.js")); err == nil && len(jsData) > 0 {
+		snap.jsHash = sha256.Sum256(jsData)
+		snap.hasJS = true
+	}
+	if cssData, err := os.ReadFile(filepath.Join(dir, "main.css")); err == nil && len(cssData) > 0 {
+		snap.cssHash = sha256.Sum256(cssData)
+		snap.hasCSS = true
+	}
+	return snap, true
+}
+
+func diffDevFrontendSnapshot(prev, next devFrontendSnapshot) (string, []string) {
+	indexChanged := next.hasIndex && (!prev.hasIndex || prev.indexHash != next.indexHash)
+	jsChanged := next.hasJS && (!prev.hasJS || prev.jsHash != next.jsHash)
+	cssChanged := next.hasCSS && (!prev.hasCSS || prev.cssHash != next.cssHash)
+
+	if indexChanged || jsChanged {
+		var files []string
+		if indexChanged {
+			files = append(files, "index.html")
+		}
+		if jsChanged {
+			files = append(files, "main.js")
+		}
+		if cssChanged {
+			files = append(files, "main.css")
+		}
+		return DevReloadEvent, files
+	}
+	if cssChanged {
+		return DevCSSUpdatedEvent, []string{"main.css"}
+	}
+	return "", nil
 }
 
 func statDevDirIdentity(dir string) (os.FileInfo, error) {
@@ -464,13 +522,39 @@ func (a *App) startDevCSSWatch(ctx context.Context) {
 }
 
 func (a *App) watchDevCSS(ctx context.Context, dir string, open devWatchOpen) {
+	baseline, hasBaseline := captureDevFrontendSnapshot(dir)
 	runDevCSSWatch(ctx, dir, devCSSDebounce, devCSSWatchRetry, open, statDevDirIdentity, func() {
-		if !devCSSReady(dir) {
+		next, ok := captureDevFrontendSnapshot(dir)
+		if !ok {
+			return
+		}
+		if !hasBaseline {
+			baseline = next
+			hasBaseline = true
+			if next.hasCSS {
+				a.publishProviderEvent(ctx, DevCSSUpdatedEvent, map[string]interface{}{
+					"file":      "main.css",
+					"updatedAt": time.Now().UnixMilli(),
+				})
+			}
+			return
+		}
+		eventName, files := diffDevFrontendSnapshot(baseline, next)
+		if eventName == "" {
+			return
+		}
+		baseline = next
+		nowMs := time.Now().UnixMilli()
+		if eventName == DevReloadEvent {
+			a.publishProviderEvent(ctx, DevReloadEvent, map[string]interface{}{
+				"files":     files,
+				"updatedAt": nowMs,
+			})
 			return
 		}
 		a.publishProviderEvent(ctx, DevCSSUpdatedEvent, map[string]interface{}{
 			"file":      "main.css",
-			"updatedAt": time.Now().UnixMilli(),
+			"updatedAt": nowMs,
 		})
 	})
 }
@@ -517,7 +601,7 @@ func runDevCSSWatch(ctx context.Context, dir string, debounce, retryInterval tim
 			}
 		}
 		watchCtx, watchCancel := context.WithCancel(ctx)
-		changes, err := open(watchCtx, dir, matchDevCSSFile)
+		changes, err := open(watchCtx, dir, matchDevFrontendFile)
 		if err == nil && changes != nil {
 			replacedBeforeBind := false
 			if statDir != nil && boundInfo != nil {

@@ -45,6 +45,7 @@ export async function startFrontendWatch({
     entryPoints: [absEntry],
     bundle: true,
     outfile: path.join(absOutDir, 'main.js'),
+    loader: { '.png': 'dataurl' },
     sourcemap: true,
     logLevel,
     plugins: [{

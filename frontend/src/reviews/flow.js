@@ -24,8 +24,13 @@ export function mountReviewConnections({listRoot, state, agentController}) {
   const windowRef = documentRef?.defaultView;
   if (!documentRef?.createElementNS || !windowRef) return;
 
-  const view = {listRoot, state, agentController, windowRef, phases, groups: [], observer: null, timer: null, expiry: null};
+  const view = {listRoot, state, agentController, windowRef, phases, groups: [], observer: null, timer: null, expiry: null, hoveredKey: null, cleanups: []};
   const keys = new Set();
+  const bind = (target, type, handler) => {
+    if (typeof target?.addEventListener !== 'function') return;
+    target.addEventListener(type, handler);
+    view.cleanups.push(() => target.removeEventListener?.(type, handler));
+  };
   for (const body of listRoot.querySelectorAll('.group-body')) {
     const rows = [...body.children].filter(row => row.classList.contains('session-item'));
     const byID = new Map(rows.map(row => [row.dataset.id, row]));
@@ -40,19 +45,34 @@ export function mountReviewConnections({listRoot, state, agentController}) {
       const node = svg(documentRef, 'g', {class: 'review-connection'});
       node.dataset.reviewId = key;
       node.dataset.visible = 'false';
-      const paths = ['line', 'trail', 'middle', 'head'].map(name => svg(documentRef, 'path', {
+      const line = svg(documentRef, 'path', {class: 'review-connection-line', pathLength: '100'});
+      const circuit = svg(documentRef, 'path', {class: 'review-connection-circuit', pathLength: '100'});
+      const flowPaths = ['trail', 'middle', 'head'].map(name => svg(documentRef, 'path', {
         class: 'review-connection-' + name, pathLength: '100',
       }));
-      // Siblings share the gutter. Paint every quiet guide before any moving
-      // highlight so a later sibling cannot obscure an earlier delivery.
-      paths[0].dataset.reviewId = key;
-      paths[0].dataset.visible = 'false';
-      guides.appendChild(paths[0]);
+      const paths = [line, circuit, ...flowPaths];
+      // Siblings share the gutter. Paint every quiet guide before any hover
+      // circuit or moving highlight so a later sibling cannot obscure an earlier one.
+      line.dataset.reviewId = key;
+      line.dataset.visible = 'false';
+      guides.appendChild(line);
       const arrival = svg(documentRef, 'circle', {class: 'review-connection-arrival', r: '2.5'});
-      node.append(...paths.slice(1), arrival);
+      node.append(circuit, ...flowPaths, arrival);
       overlay.appendChild(node);
-      links.push({key, parent, child, node, paths, arrival, applied: undefined});
+      const link = {key, parent, child, node, paths, flowPaths, arrival, applied: undefined};
+      links.push(link);
       keys.add(key);
+      if (typeof child.matches === 'function' && child.matches(':hover')) view.hoveredKey = key;
+      bind(child, 'mouseenter', () => {
+        if (lists.get(listRoot) !== view || child.classList.contains('fold-hidden')) return;
+        view.hoveredKey = key;
+        applyHover(view);
+      });
+      bind(child, 'mouseleave', () => {
+        if (lists.get(listRoot) !== view || view.hoveredKey !== key) return;
+        view.hoveredKey = null;
+        applyHover(view);
+      });
     }
     if (!links.length) continue;
     body.appendChild(overlay);
@@ -60,6 +80,11 @@ export function mountReviewConnections({listRoot, state, agentController}) {
   }
   for (const key of phases.keys()) if (!keys.has(key)) phases.delete(key);
   if (!view.groups.length) return;
+  bind(listRoot, 'mouseleave', () => {
+    if (lists.get(listRoot) !== view || !view.hoveredKey) return;
+    view.hoveredKey = null;
+    applyHover(view);
+  });
   lists.set(listRoot, view);
   if (windowRef.ResizeObserver) {
     view.observer = new windowRef.ResizeObserver(() => {
@@ -130,11 +155,29 @@ function liveRuntime(state, link) {
   return child.dataset.temporary === 'true' ? (isLiveTerminal(state, id) ? id : null) : resolveLiveSessionToken(state, id);
 }
 
+function applyHover(view) {
+  let matchedVisible = false;
+  for (const {links} of view.groups) {
+    for (const link of links) {
+      const active = Boolean(view.hoveredKey) && link.key === view.hoveredKey && link.node.dataset.visible === 'true';
+      if (active) {
+        matchedVisible = true;
+        link.node.dataset.hovered = 'true';
+        link.paths[0].dataset.hovered = 'true';
+      } else {
+        delete link.node.dataset.hovered;
+        delete link.paths[0].dataset.hovered;
+      }
+    }
+  }
+  if (!matchedVisible) view.hoveredKey = null;
+}
+
 function applyPhase(link, phase, now) {
   if (link.applied === phase) return;
   const elapsed = phase ? Math.max(0, now - phase.since) : 0;
   const delay = phase?.mode === 'forward' ? elapsed % FORWARD_MS : elapsed;
-  for (const node of [...link.paths.slice(1), link.arrival]) node.style.setProperty('animation-delay', `${-delay}ms`);
+  for (const node of [...link.flowPaths, link.arrival]) node.style.setProperty('animation-delay', `${-delay}ms`);
   link.node.dataset.flow = phase?.mode || 'idle';
   // The color describes the sender, not the currently selected UI theme or
   // the agent whose task status happens to be working.
@@ -146,6 +189,7 @@ function applyPhase(link, phase, now) {
 
 function sync(view) {
   layout(view);
+  applyHover(view);
   const now = view.windowRef.performance.now();
   let expiry = null;
   for (const {links} of view.groups) for (const link of links) {
@@ -216,6 +260,8 @@ function detachReviewConnections(listRoot) {
   const view = lists.get(listRoot);
   if (!view) return;
   lists.delete(listRoot);
+  for (const cleanup of view.cleanups) cleanup();
+  view.cleanups.length = 0;
   view.observer?.disconnect();
   view.windowRef.clearTimeout(view.timer);
   for (const {overlay} of view.groups) overlay.remove();

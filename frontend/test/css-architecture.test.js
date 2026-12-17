@@ -361,3 +361,44 @@ test('sidebar filter pills, quota bars, review child spacing, pane context divid
   assert.match(terminal, /\.term-scrollbar:hover:not\(\[hidden\]\)/);
   assert.match(splitBlock(terminal, '\\.term-scrollbar-thumb'), /width:\s*6px/);
 });
+
+test('wrapped session rows align badge, first line, status indicator, and hover actions along the first-line midline, and review hover circuits light up smoothly', () => {
+  const sidebar = read('sidebar.css');
+  const themes = read('themes.css');
+
+  // First-line midline alignment: badge (20px), title line 1 (padding-top 2px + line-height 16px), indicator (20px flex-start), actions (top 5px, 20px).
+  assert.match(splitBlock(sidebar, '\\.badge'), /height:\s*20px/);
+  const nameText = splitBlock(sidebar, '\\.s-name-text');
+  assert.match(nameText, /line-height:\s*16px/);
+  assert.match(nameText, /padding-top:\s*2px/);
+  const indicator = splitBlock(sidebar, '\\.s-indicator');
+  assert.match(indicator, /align-self:\s*flex-start/);
+  assert.match(indicator, /height:\s*20px/);
+  const actions = splitBlock(sidebar, '\\.s-actions');
+  assert.match(actions, /top:\s*5px/);
+  assert.match(actions, /height:\s*20px/);
+
+  // Hover circuit highlight transitions in 150ms into the soft theme blue token defined in both dark and light themes.
+  const darkBlock = splitBlock(themes, ':root');
+  const lightBlock = splitBlock(themes, 'html\\[data-theme="light"\\]');
+  assert.match(darkBlock, /--review-circuit:\s*#[0-9a-f]{6}/i);
+  assert.match(lightBlock, /--review-circuit:\s*#[0-9a-f]{6}/i);
+  const circuit = splitBlock(sidebar, '\\.review-connection-circuit');
+  assert.match(circuit, /stroke:\s*var\(--review-circuit/);
+  assert.match(circuit, /opacity:\s*0/);
+  assert.match(circuit, /transition:\s*opacity\s+150ms\s+ease/);
+  assert.match(splitBlock(sidebar, '\\.review-connection\\[data-hovered="true"\\]\\s+\\.review-connection-circuit'), /opacity:\s*\.92/);
+});
+
+test('search bar replaces the magnifier with the inverted brand icon for light and dark UI themes', () => {
+  const html = fs.readFileSync(path.join(sourceDir, 'index.html'), 'utf8');
+  const searchBox = html.match(/<label id="session-search-control">([\s\S]*?)<\/label>/)?.[1] || '';
+  assert.match(searchBox, /class="search-brand-icon"/);
+  assert.doesNotMatch(searchBox, /⌕/);
+
+  const sidebar = read('sidebar.css');
+  assert.match(splitBlock(sidebar, '\\n\\.search-brand-icon'), /background-image:\s*url\(['"]\.\.\/assets\/one-white\.png['"]\)/);
+  assert.match(splitBlock(sidebar, 'html\\[data-theme="light"\\]\\s+\\.search-brand-icon'), /background-image:\s*url\(['"]\.\.\/assets\/one-night\.png['"]\)/);
+  assert.equal(fs.existsSync(path.join(sourceDir, 'assets/one-night.png')), true);
+  assert.equal(fs.existsSync(path.join(sourceDir, 'assets/one-white.png')), true);
+});

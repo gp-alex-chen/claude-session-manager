@@ -361,7 +361,25 @@ export function createApplication(deps) {
   let keydownHandler = null;
   let unregisterModalDismissal = null;
   let readyPromise = null;
+  let devReloading = false;
   constructed = true;
+
+  async function handleDevReload() {
+    if (!started || devReloading) return;
+    devReloading = true;
+    const reloadGeneration = generation;
+    devCssReloader.stop();
+    try {
+      await preferences.flush?.();
+    } catch {
+      // Preference flush failure must not block a requested dev reload.
+    }
+    if (!started || generation !== reloadGeneration) {
+      devReloading = false;
+      return;
+    }
+    windowRef?.location?.reload?.();
+  }
 
   function dismissTransientMenus() {
     sessionController?.dismissTransientMenus?.();
@@ -563,7 +581,12 @@ export function createApplication(deps) {
     subscribe('term:exit', (...args) => terminalController.handleExit(...args));
     subscribe('update:state', (phase) => updateController.handleState(phase));
     subscribe('update:progress', (progress) => updateController.handleProgress(progress));
-    subscribe('dev:css-updated', (payload) => devCssReloader.reload(payload));
+    subscribe('dev:css-updated', (payload) => {
+      if (!devReloading) devCssReloader.reload(payload);
+    });
+    subscribe('dev:reload', () => {
+      void handleDevReload();
+    });
     readyPromise = preferences.initialize().then(async () => {
       if (!current()) return;
       workspaceController.initialize();
@@ -595,6 +618,7 @@ export function createApplication(deps) {
       return;
     }
     started = false;
+    devReloading = false;
     generation += 1;
     nodes.terminal.inert = false;
     if (resizeHandler) windowRef.removeEventListener?.('resize', resizeHandler);

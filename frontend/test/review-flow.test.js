@@ -42,6 +42,9 @@ class LayoutNode extends FakeNode {
     if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this);
     this.parentNode = null;
   }
+  removeEventListener(name, callback) {
+    if (this.listeners.get(name) === callback) this.listeners.delete(name);
+  }
 }
 
 function fixture(firstProvider = 'codex') {
@@ -370,4 +373,50 @@ test('a receipt belongs to its review relationship rather than the live terminal
   assert.equal(f.link().dataset.flow, 'idle');
   f.deliver('other-report', 'review-1');
   assert.equal(f.link(1).dataset.flow, 'return');
+});
+
+test('hovering a review child lights only its circuit path back to parent, survives re-render while hovered, clears on fold/leave, and cleans up listeners', () => {
+  const f = fixture();
+  f.render();
+  const firstRow = f.listRoot.querySelector(`.session-item[data-id="${f.first.id}"]`);
+  const secondRow = f.listRoot.querySelector(`.session-item[data-id="${f.second.id}"]`);
+  const firstCircuit = f.link(0).querySelector('.review-connection-circuit');
+  const secondCircuit = f.link(1).querySelector('.review-connection-circuit');
+
+  assert.ok(firstCircuit && secondCircuit, 'each connection renders a dedicated hover circuit above sibling guides');
+  assert.equal(firstCircuit.getAttribute('d'), f.guide(0).getAttribute('d'));
+  assert.equal(secondCircuit.getAttribute('d'), f.guide(1).getAttribute('d'));
+  assert.equal(f.link(0).dataset.hovered, undefined);
+  assert.equal(f.link(1).dataset.hovered, undefined);
+
+  // Hovering the bottom child lights only its own circuit back to the parent.
+  secondRow.dispatchEvent({type: 'mouseenter'});
+  assert.equal(f.link(1).dataset.hovered, 'true');
+  assert.equal(f.guide(1).dataset.hovered, 'true');
+  assert.equal(f.link(0).dataset.hovered, undefined);
+  assert.equal(f.link(1).dataset.flow, 'idle', 'hovering must not trigger flow pulse animations');
+
+  // Switching hover to the first sibling transfers the lit circuit cleanly.
+  firstRow.dispatchEvent({type: 'mouseenter'});
+  assert.equal(f.link(0).dataset.hovered, 'true');
+  assert.equal(f.link(1).dataset.hovered, undefined);
+
+  // Folding the hovered child clears the lit circuit immediately.
+  firstRow.classList.add('fold-hidden');
+  f.refresh();
+  assert.equal(f.link(0).dataset.hovered, undefined);
+
+  // Unfolding, re-hovering, and leaving turns the circuit off cleanly.
+  firstRow.classList.remove('fold-hidden');
+  f.refresh();
+  firstRow.dispatchEvent({type: 'mouseenter'});
+  assert.equal(f.link(0).dataset.hovered, 'true');
+  firstRow.dispatchEvent({type: 'mouseleave'});
+  assert.equal(f.link(0).dataset.hovered, undefined);
+
+  // Disposing review connections removes hover listeners from rows and listRoot.
+  disposeReviewConnections(f.listRoot);
+  assert.equal(firstRow.listeners.has('mouseenter'), false);
+  assert.equal(secondRow.listeners.has('mouseenter'), false);
+  assert.equal(f.listRoot.listeners.has('mouseleave'), false);
 });

@@ -190,6 +190,7 @@ func (a *App) startup(ctx context.Context) {
 		notificationConfig = state.DefaultNotificationConfig()
 	}
 	a.lifecycle.mu.Lock()
+	var oldWindowIcon *notify.WindowIcon
 	current := a.lifecycle.id == lifecycleID && a.lifecycle.watcher == watcher
 	if current {
 		a.beginProviderServices()
@@ -199,6 +200,9 @@ func (a *App) startup(ctx context.Context) {
 		}
 		a.lifecycle.completionBadge = notify.NewTaskbarBadge()
 		go a.lifecycle.completionBadge.Run(ctx)
+		oldWindowIcon = a.lifecycle.windowIcon
+		a.lifecycle.windowIcon = notify.NewWindowIcon()
+		go a.lifecycle.windowIcon.Run(ctx)
 		a.terms.SetCallbacks(terminal.Callbacks{
 			Data: func(token, data string) { runtime.EventsEmit(ctx, "term:data", token, data) },
 			Exit: func(token string, info terminal.ExitInfo) { runtime.EventsEmit(ctx, "term:exit", token, info) },
@@ -209,6 +213,9 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.lifecycle.mu.Unlock()
 	a.notificationMu.Unlock()
+	if oldWindowIcon != nil {
+		oldWindowIcon.Close()
+	}
 	if current {
 		a.startClaudeProjectsWatch(ctx, dispatcher)
 		a.startDevCSSWatch(ctx)
@@ -276,9 +283,14 @@ func (a *App) shutdown(context.Context) {
 	a.lifecycle.cancel = nil
 	badge := a.lifecycle.completionBadge
 	a.lifecycle.completionBadge = nil
+	icon := a.lifecycle.windowIcon
+	a.lifecycle.windowIcon = nil
 	a.lifecycle.mu.Unlock()
 	if badge != nil {
 		badge.Close()
+	}
+	if icon != nil {
+		icon.Close()
 	}
 	if watcher != nil {
 		watcher.Stop()

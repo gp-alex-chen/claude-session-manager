@@ -2957,3 +2957,138 @@ test('reopenSession restores an exited paired session in the same pane and sideb
   assert.equal(f.state.terminals.has('new-antigravity-ghost'), false);
   assert.equal(shown.at(-1)[1].paneId, 'pane-2');
 });
+
+test('open parent session keeps its closed review children visible under collapsed fold and opened-only filter', async () => {
+  const parent = { id: 'antigravity:parent', provider: 'antigravity', dir: 'work', name: '主会话' };
+  const reviewClosed = { id: 'codex:review-closed', provider: 'codex', dir: 'work', name: '已关闭的审核' };
+  const reviewSecond = { id: 'codex:review-second', provider: 'codex', dir: 'work', name: '第二条审核' };
+  const unrelated = { id: 'claude:other', provider: 'claude', dir: 'work', name: '无关历史' };
+  const f = makeFixture({
+    projectResults: [['work']],
+    listResults: [[parent, reviewClosed, reviewSecond, unrelated]],
+    ListAgentProviders: async () => [
+      { id: 'claude', name: 'Claude' },
+      { id: 'codex', name: 'Codex' },
+      { id: 'antigravity', name: 'Antigravity' },
+    ],
+  });
+  f.state.reviewSessions = [
+    { id: 'rev-1', parentId: parent.id, childId: reviewClosed.id, runtimeToken: reviewClosed.id, provider: 'codex', dir: 'work' },
+    { id: 'rev-2', parentId: parent.id, childId: reviewSecond.id, runtimeToken: reviewSecond.id, provider: 'codex', dir: 'work' },
+  ];
+  enableTreeQueries(f.listRoot);
+  await f.controller.initialize();
+
+  const rowById = (id) => f.listRoot.querySelectorAll('.session-item').find((row) => row.dataset.id === id) || null;
+  const visibleRowIds = () => f.listRoot.querySelectorAll('.session-item')
+    .filter((row) => !row.classList.contains('fold-hidden'))
+    .map((row) => row.dataset.id);
+
+  // Project starts collapsed (eye on). With nothing open, all rows are folded.
+  assert.equal(f.state.collapsedDirs.has('work'), true);
+  assert.deepEqual(visibleRowIds(), []);
+
+  // Opening the parent session keeps its closed review children visible while unrelated closed history stays folded.
+  f.state.terminals.set(parent.id, { exited: false, provider: 'antigravity' });
+  f.controller.refreshFoldState();
+  assert.deepEqual(visibleRowIds(), [parent.id, reviewClosed.id, reviewSecond.id]);
+  assert.equal(rowById(reviewClosed.id).tabIndex, 0);
+  assert.equal(rowById(reviewClosed.id).attributes.get('aria-hidden'), 'false');
+  assert.equal(rowById(unrelated.id).classList.contains('fold-hidden'), true);
+
+  // Global eye-off hides the entire collapsed group, including the open parent and its review children.
+  f.state.eyeGlobalOff = true;
+  f.controller.refreshFoldState();
+  assert.deepEqual(visibleRowIds(), []);
+  f.state.eyeGlobalOff = false;
+  f.controller.refreshFoldState();
+  assert.deepEqual(visibleRowIds(), [parent.id, reviewClosed.id, reviewSecond.id]);
+
+  // Opened-only filter also retains closed review children of an open parent without inflating the live open count.
+  f.openedButton.click();
+  assert.deepEqual(f.listRoot.querySelectorAll('.session-item').map((row) => row.dataset.id), [parent.id, reviewClosed.id, reviewSecond.id]);
+  assert.equal(f.openedButton.textContent, '已打开 1');
+
+  // Closing the parent while one review child is open keeps only that open child + parent context, hiding the closed sibling.
+  f.state.terminals.delete(parent.id);
+  f.state.terminals.set(reviewClosed.id, { exited: false, provider: 'codex' });
+  f.controller.refreshSessionVisibility();
+  assert.deepEqual(f.listRoot.querySelectorAll('.session-item').map((row) => row.dataset.id), [parent.id, reviewClosed.id]);
+
+  // Turning off opened-only filter back to collapsed project also keeps only parent context + open review child visible.
+  f.openedButton.click();
+  assert.deepEqual(visibleRowIds(), [parent.id, reviewClosed.id]);
+  assert.equal(rowById(reviewSecond.id).classList.contains('fold-hidden'), true);
+
+  // Closing the last open review child folds the whole group again.
+  f.state.terminals.delete(reviewClosed.id);
+  f.controller.refreshFoldState();
+  assert.deepEqual(visibleRowIds(), []);
+});
+
+test('closing an open parent session cascades to its owned live review children while review children close independently', async () => {
+  const parent = { id: 'antigravity:parent', provider: 'antigravity', dir: 'work', name: '主会话' };
+  const reviewFormal = { id: 'codex:review-1', provider: 'codex', dir: 'work', name: '正式审核' };
+  const reviewSwitched = { id: 'codex:review-switched', provider: 'codex', dir: 'work', name: '已切走审核' };
+  const reviewIndependent = { id: 'codex:review-solo', provider: 'codex', dir: 'work', name: '可单独关闭审核' };
+  const unrelated = { id: 'claude:other', provider: 'claude', dir: 'work', name: '无关会话' };
+  const tempToken = 'new-antigravity-review-temp';
+  const switchedToken = 'new-codex-switched-away';
+
+  const f = makeFixture({
+    projectResults: [['work']],
+    listResults: [[parent, reviewFormal, reviewSwitched, reviewIndependent, unrelated]],
+    ListAgentProviders: async () => [
+      { id: 'claude', name: 'Claude' },
+      { id: 'codex', name: 'Codex' },
+      { id: 'antigravity', name: 'Antigravity' },
+    ],
+  });
+  f.state.reviewSessions = [
+    { id: 'rev-formal', parentId: parent.id, childId: reviewFormal.id, runtimeToken: reviewFormal.id, provider: 'codex', dir: 'work' },
+    { id: 'rev-temp', parentId: parent.id, childId: '', runtimeToken: tempToken, provider: 'antigravity', dir: 'work' },
+    { id: 'rev-switched', parentId: parent.id, childId: reviewSwitched.id, runtimeToken: switchedToken, provider: 'codex', dir: 'work' },
+    { id: 'rev-solo', parentId: parent.id, childId: reviewIndependent.id, runtimeToken: reviewIndependent.id, provider: 'codex', dir: 'work' },
+  ];
+  await f.controller.initialize();
+
+  f.state.terminals.set(parent.id, { token: parent.id, exited: false, provider: 'antigravity' });
+  f.state.terminals.set(reviewFormal.id, { token: reviewFormal.id, exited: false, provider: 'codex' });
+  f.state.terminals.set(reviewIndependent.id, { token: reviewIndependent.id, exited: false, provider: 'codex' });
+  f.state.terminals.set(unrelated.id, { token: unrelated.id, exited: false, provider: 'claude' });
+  f.state.terminals.set(tempToken, { token: tempToken, exited: false, provider: 'antigravity' });
+  f.state.pendingNew.push({ token: tempToken, dir: 'work', provider: 'antigravity', name: '临时审核' });
+  // Simulate a review terminal that switched via /new to a different conversation.
+  f.state.terminals.set(switchedToken, { token: switchedToken, exited: false, provider: 'codex' });
+  f.state.realToNew.set(reviewSwitched.id, switchedToken);
+  f.state.newToReal.set(switchedToken, 'codex:other-thread');
+
+  // 1. Closing a review child independently closes ONLY that review child; parent and siblings stay open.
+  f.controller.closeRealSession(reviewIndependent.id);
+  assert.deepEqual(f.terminalController.closed, [reviewIndependent.id]);
+  assert.equal(f.state.terminals.has(parent.id), true);
+  assert.equal(f.state.terminals.has(reviewFormal.id), true);
+  assert.equal(f.state.terminals.has(tempToken), true);
+
+  // 2. Closing the open parent cascades to owned live review children (formal + unpaired temp),
+  // skips the switched /new terminal and unrelated sessions, and preserves review records.
+  f.terminalController.closed.length = 0;
+  f.controller.closeRealSession(parent.id);
+  assert.deepEqual(f.terminalController.closed, [parent.id, reviewFormal.id, tempToken]);
+  assert.equal(f.state.terminals.has(parent.id), false);
+  assert.equal(f.state.terminals.has(reviewFormal.id), false);
+  assert.equal(f.state.terminals.has(tempToken), false);
+  assert.equal(f.state.pendingNew.some((item) => item.token === tempToken), false);
+  assert.equal(f.state.terminals.has(switchedToken), true, 'switched /new terminal must not be mis-killed');
+  assert.equal(f.state.terminals.has(unrelated.id), true, 'unrelated live session must stay open');
+  assert.equal(f.state.reviewSessions.length, 4, 'cascade close must not delete review relationships');
+  assert.match(f.statuses.at(-1).message, /已关闭主会话及 2 个关联审核会话/);
+
+  // 3. Closing an already-closed parent does not kill an independently reopened review child.
+  f.terminalController.closed.length = 0;
+  f.state.closedTokens.delete(reviewFormal.id);
+  f.state.terminals.set(reviewFormal.id, { token: reviewFormal.id, exited: false, provider: 'codex' });
+  f.controller.closeRealSession(parent.id);
+  assert.deepEqual(f.terminalController.closed, [parent.id]);
+  assert.equal(f.state.terminals.has(reviewFormal.id), true);
+});

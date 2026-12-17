@@ -53,7 +53,17 @@ go build -tags "webview2 production" `
 
 ### UI 样式开发热更新
 
-开发或微调前端样式时，无需每次改完 CSS 都重编 Go 可执行文件：
+开发或微调前端样式时，无需每次改完 CSS 都重编 Go 可执行文件。最简方式是一键启动脚本（自动起前端监听、按需编译并拉起带 DevTools 的开发窗口，关闭窗口或按 `Ctrl+C` 时自动清理监听进程）：
+
+```powershell
+# PowerShell 一键启动（资源管理器里也可直接双击 scripts\dev-hotreload.cmd）
+.\scripts\dev-hotreload.ps1
+
+# 可选参数：-Rebuild 强制重编 Go exe；-GoRun 改用 go run 直跑看后端控制台日志
+.\scripts\dev-hotreload.ps1 -Rebuild
+```
+
+也可以手动分终端运行：
 
 ```powershell
 # 终端 1：实时监听并构建前端 dist/main.js、dist/main.css，并在首次构建成功后持续同步 dist/index.html
@@ -62,14 +72,14 @@ npm run watch
 
 # 终端 2：待首次构建完成后，指向本地 dist 目录启动
 $env:THEONE_FRONTEND_DIR = "$PWD\frontend\dist"
-.\.codex-build\TheOne-dev.exe
+.\.codex-build\TheOne-hotdev.exe
 
 # 或直接运行并开启 WebView2 DevTools（Ctrl+Shift+F12 呼出开发者工具）
 $env:THEONE_FRONTEND_DIR = "$PWD\frontend\dist"
 go run -tags "webview2 production devtools" .
 ```
 
-启用 `THEONE_FRONTEND_DIR` 后，Wails `AssetServer` 会以无缓存模式读取该目录（目录无效、缺少 `index.html` 或其引用的本地脚本/样式依赖缺失时自动告警并回退内置资源）；后端通过 `winwatch` 监听 `main.css`（并在整目录替换后自动重绑）推送 `dev:css-updated`，前端自动无刷新热替换样式表，不会断开运行中的 PTY 终端。修改 JS 或 `src/index.html` 后，待 `npm run watch` 同步完成重启应用（或在 DevTools 中重载页面）即可生效。
+启用 `THEONE_FRONTEND_DIR` 后，Wails `AssetServer` 会以无缓存模式读取该目录（目录无效、缺少 `index.html` 或其引用的本地脚本/样式依赖缺失时自动告警并回退内置资源）；后端通过 `winwatch` 监听 `main.css` / `main.js` / `index.html`（整目录替换后自动重绑）并按内容哈希分流：仅 `main.css` 变更时推送 `dev:css-updated`，前端无刷新热替换样式表、不断开运行中的 PTY 终端；`main.js` 或 `index.html` 内容变更且入口产物完整非空时推送 `dev:reload`，前端先落盘偏好再自动执行受控页面重载。
 
 ## 常见提示
 

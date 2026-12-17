@@ -20,6 +20,7 @@ type lifecycleCoordinator struct {
 	stoppingDone    chan struct{}
 	watcher         *agent.Watcher
 	completionBadge *notify.TaskbarBadge
+	windowIcon      *notify.WindowIcon
 }
 
 type restoreCoordinator struct {

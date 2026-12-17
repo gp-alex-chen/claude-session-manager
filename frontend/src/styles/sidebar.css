@@ -341,19 +341,19 @@ html[data-theme="light"] .session-item.active:hover {
   -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
   line-height: 16px;
-  padding-top: 1px;
+  padding-top: 2px;
   color: var(--text);
 }
 .s-indicator {
   position: relative;
   z-index: 4;
   flex: 0 0 auto;
-  align-self: center;
+  align-self: flex-start;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 14px;
-  height: 14px;
+  height: 20px;
 }
 .s-indicator[hidden] { display: none; }
 .s-indicator[data-indicator="working"]::before {
@@ -391,9 +391,9 @@ html[data-theme="light"] .session-item.active:hover {
 }
 .s-actions {
   position: absolute;
-  top: 0;
+  top: 5px;
   right: 0;
-  bottom: 0;
+  height: 20px;
   z-index: 3;
   display: inline-flex;
   align-items: center;
@@ -540,7 +540,9 @@ html[data-theme="light"] .session-item.active:hover {
     opacity: 1;
     pointer-events: auto;
     flex: 0 0 auto;
-    align-self: center;
+    align-self: flex-start;
+    top: auto;
+    height: 20px;
   }
 }
 
@@ -588,9 +590,23 @@ html[data-theme="light"] .session-item.active:hover {
 #app.sidebar-resizing { user-select: none; cursor: col-resize; }
 #app.sidebar-resizing .term-host { pointer-events: none; }
 #session-search-control {
-  display: flex; align-items: center; gap: 6px; margin: 0;
-  padding: 8px 10px; color: var(--text-faint); background: var(--panel-2);
+  display: flex; align-items: center; gap: 7px; margin: 0;
+  padding: 7px 10px 7px 8px; color: var(--text-faint); background: var(--panel-2);
   border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.search-brand-icon {
+  flex: 0 0 auto;
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background-image: url('../assets/one-white.png');
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+html[data-theme="light"] .search-brand-icon {
+  background-image: url('../assets/one-night.png');
 }
 #session-search-control:focus-within { border-color: var(--accent); }
 #session-search { width: 100%; min-width: 0; color: var(--text); background: transparent; border: 0; font: inherit; }
@@ -646,6 +662,13 @@ html[data-theme="light"] .session-item.active:hover {
 .review-connection[data-visible="false"], .review-connection-line[data-visible="false"] { display: none; }
 .review-connection path, .review-connection-line { fill: none; stroke-linecap: round; }
 .review-connection-line { stroke: color-mix(in srgb, var(--border-strong) 55%, transparent); stroke-width: 1.2; }
+.review-connection-circuit {
+  stroke: var(--review-circuit, var(--unread-dot));
+  stroke-width: 1.5;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.review-connection[data-hovered="true"] .review-connection-circuit { opacity: .92; }
 .review-connection-trail, .review-connection-middle, .review-connection-head {
   stroke: var(--provider-color, var(--accent));
   opacity: 0;

@@ -201,6 +201,17 @@ export function createSessionController(deps) {
       });
       item.classList.toggle('fold-hidden', hidden);
     }
+    const openParents = new Set(rows
+      .filter(item => !item.classList.contains('fold-hidden') && isOpened({
+        id: item.dataset.id,
+        temporary: item.dataset.temporary === 'true',
+      }))
+      .map(item => item.dataset.id));
+    for (const item of rows) {
+      if (item.dataset.reviewParentId && openParents.has(item.dataset.reviewParentId)) {
+        item.classList.remove('fold-hidden');
+      }
+    }
     const parents = new Set(rows.filter(item => item.dataset.reviewParentId && !item.classList.contains('fold-hidden'))
       .map(item => item.dataset.reviewParentId));
     for (const item of rows) if (parents.has(item.dataset.id)) item.classList.remove('fold-hidden');
@@ -346,18 +357,48 @@ export function createSessionController(deps) {
     }
   }
 
-  function closeRealSession(id) {
+  function liveReviewChildTargets(parentId, excludedTokens) {
+    const targets = [];
+    const seenTokens = new Set(excludedTokens);
+    for (const rec of state.reviewSessions || []) {
+      if (!rec || rec.parentId !== parentId) continue;
+      if (rec.childId) {
+        const token = resolveLiveSessionToken(state, rec.childId);
+        if (!token || seenTokens.has(token)) continue;
+        seenTokens.add(token);
+        targets.push({ id: rec.childId, token });
+        continue;
+      }
+      const runtimeToken = rec.runtimeToken;
+      if (!isLiveTerminal(state, runtimeToken) || seenTokens.has(runtimeToken)) continue;
+      const pending = state.pendingNew.find((item) => item.token === runtimeToken);
+      if (pending?.ambiguous) continue;
+      const owner = state.newToReal.get(runtimeToken);
+      if (owner) {
+        const token = resolveLiveSessionToken(state, owner, runtimeToken);
+        if (!token || seenTokens.has(token)) continue;
+        seenTokens.add(token);
+        targets.push({ id: owner, token });
+        continue;
+      }
+      seenTokens.add(runtimeToken);
+      targets.push({ id: runtimeToken, token: runtimeToken });
+    }
+    return targets;
+  }
+
+  function closeSingleSession(id) {
     const temporary = state.pendingNew.find((item) => item.token === id);
     if (temporary) {
+      const wasLive = isOpened({ id, temporary: true });
       state.pendingNew = state.pendingNew.filter((item) => item !== temporary);
       terminalController.closeTab(id);
-      renderSessions(history.getRows());
-      return;
+      return wasLive;
     }
     if (state.newToReal.has(id) && state.newToReal.get(id) !== id) {
-      setStatus('此终端已切换会话，请从当前会话关闭终端', 'warn');
-      return;
+      return false;
     }
+    const wasLive = isOpened({ id, temporary: false });
     const mappedToken = state.realToNew.get(id);
     identities.dropPendingAdoption(mappedToken || id);
     if (mappedToken) {
@@ -366,7 +407,27 @@ export function createSessionController(deps) {
     } else {
       terminalController.closeTab(id);
     }
+    return wasLive;
+  }
+
+  function closeRealSession(id) {
+    const temporary = state.pendingNew.find((item) => item.token === id);
+    if (!temporary && state.newToReal.has(id) && state.newToReal.get(id) !== id) {
+      setStatus('此终端已切换会话，请从当前会话关闭终端', 'warn');
+      return;
+    }
+    const parentWasLive = isOpened({ id, temporary: Boolean(temporary) });
+    const parentToken = state.realToNew.get(id) || id;
+    const childTargets = parentWasLive ? liveReviewChildTargets(id, [parentToken]) : [];
+    closeSingleSession(id);
+    let closedReviews = 0;
+    for (const child of childTargets) {
+      if (closeSingleSession(child.id)) closedReviews += 1;
+    }
     renderSessions(history.getRows());
+    if (closedReviews > 0) {
+      setStatus('已关闭主会话及 ' + closedReviews + ' 个关联审核会话', 'ok');
+    }
   }
 
   function onHistoryRowsChanged(list) {
@@ -442,7 +503,11 @@ export function createSessionController(deps) {
     navigationEmpty = false;
     const snapshot = navigationSessions();
     const projectStats = projectNavigationStats(snapshot, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) });
-    const visibleList = retainReviewParents(snapshot, snapshot.filter(item => (!openedOnly || isOpened(item)) && matchesSearch(item)));
+    const openedParents = new Set(snapshot.filter(item => isOpened(item)).map(item => item.id));
+    const visibleList = retainReviewParents(
+      snapshot,
+      snapshot.filter(item => (!openedOnly || isOpened(item) || openedParents.has(item.reviewParentId)) && matchesSearch(item)),
+    );
     const projectDirs = state.projects.filter(dir => (!searchQuery || dir.toLocaleLowerCase().includes(searchQuery))
       && (!openedOnly || visibleList.some(item => dirIdentity(item.dir) === dirIdentity(dir))));
     const openRingDir = agentRing.getDirectory?.();
