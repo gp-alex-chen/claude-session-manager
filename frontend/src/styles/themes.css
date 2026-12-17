@@ -17,6 +17,7 @@
   --accent-glow: rgba(217,119,87,.55);
   --ok: #92c9a3;
   --ok-strong: #b7d9bd;
+  --quota-ok: #7ea38c;
   --warn: #e3bd78;
   --danger: #e58a8a;
   --danger-soft: rgba(229,138,138,.12);
@@ -63,6 +64,7 @@ html[data-theme="light"] {
   --accent-glow: rgba(201,106,75,.5);
   --ok: #31714e;
   --ok-strong: #2e6b40;
+  --quota-ok: #6b9078;
   --warn: #8a601b;
   --danger: #b3412f;
   --danger-soft: rgba(179,65,47,.12);

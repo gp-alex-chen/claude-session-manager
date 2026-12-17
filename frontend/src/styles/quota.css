@@ -2,14 +2,14 @@
 #account-quota[hidden] { display: none; }
 .quota-ring-button { display: flex; flex-direction: column; align-items: stretch; gap: 8px; width: 100%; padding: 6px 8px; max-height: 190px; overflow-y: auto; box-sizing: border-box; color: var(--text-dim); background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm); font: inherit; text-align: left; cursor: pointer; transition: background .12s ease, border-color .12s ease, color .12s ease; }
 .quota-ring-button:hover, .quota-ring-button[aria-expanded="true"] { background: var(--hover-bg); border-color: var(--border); color: var(--text); }
-.quota-summary { display: grid; gap: 9px; }
+.quota-summary { display: grid; gap: 12px; }
 .quota-summary:empty { display: none; }
 .quota-summary-row { display: grid; gap: 6px; }
 .quota-summary-caption { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; }
 .quota-summary-caption > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quota-summary-caption > span:last-child { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .quota-summary-track { display: block; height: 4px; border-radius: 4px; background: var(--border); overflow: hidden; }
-.quota-summary-fill { display: block; height: 100%; border-radius: inherit; background: var(--ok); transition: width .2s ease; }
+.quota-summary-fill { display: block; height: 100%; border-radius: inherit; background: var(--quota-ok); transition: width .2s ease; }
 .quota-summary-fill.is-warn { background: var(--warn); }
 .quota-summary-fill.is-danger { background: var(--danger); }
 .quota-summary-message { font-size: 10px; color: var(--text-dim); line-height: 1.5; overflow-wrap: anywhere; }

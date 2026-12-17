@@ -331,3 +331,33 @@ test('pure session cards float hover actions clear of status indicators and rese
   assert.match(splitBlock(sidebar, '\\.session-item\\.inline-meta\\s+\\.s-time\\s*>\\s*\\*'), /pointer-events:\s*auto/);
   assert.match(splitBlock(sidebar, '#session-list'), /scrollbar-gutter:\s*stable/);
 });
+
+test('sidebar filter pills, quota bars, review child spacing, pane context divider, and 6px auto-hide terminal scrollbar keep refined visual contrast', () => {
+  const sidebar = read('sidebar.css');
+  const quota = read('quota.css');
+  const terminal = read('terminal.css');
+
+  // 1. Provider filter pills clearly distinguish selected (filled indicator + tinted surface) from unselected (hollow ring).
+  assert.match(splitBlock(sidebar, '\\.provider-filter::before'), /border:\s*1\.5px\s+solid\s+var\(--border-strong\)/);
+  assert.match(splitBlock(sidebar, '\\.provider-filter\\.selected::before'), /background:\s*var\(--provider-color,\s*var\(--accent\)\)/);
+  assert.match(splitBlock(sidebar, '\\.provider-filter\\.selected'), /background:\s*color-mix\([^;]+--accent/);
+
+  // 2. Quota bars use desaturated sage green (--quota-ok) and wider vertical spacing between bars.
+  assert.match(splitBlock(quota, '\\.quota-summary-fill'), /background:\s*var\(--quota-ok\)/);
+  const summaryGap = Number(splitBlock(quota, '\\.quota-summary').match(/gap:\s*(\d+)px/)?.[1]);
+  assert.ok(summaryGap >= 11 && summaryGap <= 14, `expected wider quota bar gap, got ${summaryGap}px`);
+
+  // 3. Review child card gets top breathing room and softened connector line.
+  assert.match(splitBlock(sidebar, '\\.session-item\\.review-session'), /margin-top:\s*4px/);
+  assert.match(splitBlock(sidebar, '\\n\\.review-connection-line'), /stroke:\s*color-mix\([^;]+--border-strong[^;]+transparent\)/);
+
+  // 4. Right pane context is visually separated from the pane title with breathing room and a faint vertical hairline.
+  const paneContext = splitBlock(terminal, '\\n\\.terminal-pane-context');
+  assert.match(paneContext, /padding-left:\s*[89]px|padding-left:\s*10px/);
+  assert.match(paneContext, /border-left:\s*1px\s+solid\s+color-mix\(/);
+
+  // 5. Terminal overlay scrollbar uses a 6px translucent thumb hidden by default and shown only on scroll/scrollbar-hover/drag.
+  assert.doesNotMatch(terminal, /\.term-host:hover\s+\.term-scrollbar/, 'resting cursor inside terminal must keep scrollbar hidden');
+  assert.match(terminal, /\.term-scrollbar:hover:not\(\[hidden\]\)/);
+  assert.match(splitBlock(terminal, '\\.term-scrollbar-thumb'), /width:\s*6px/);
+});
