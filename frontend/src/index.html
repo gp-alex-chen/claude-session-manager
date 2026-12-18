@@ -10,11 +10,35 @@
   <div id="app">
     <aside id="sidebar">
       <div id="sidebar-header">
-      <label id="session-search-control">
-        <span class="search-brand-icon" aria-hidden="true"></span>
-        <input id="session-search" type="search" placeholder="搜索项目或会话" aria-label="搜索项目或会话" title="搜索项目或会话 (Ctrl+Shift+K)" autocomplete="off">
-      </label>
-        <div id="provider-filters" role="group" aria-label="会话来源筛选"></div>
+        <div id="sidebar-brand">
+          <button
+            id="btn-provider-filter"
+            type="button"
+            class="brand-filter-trigger"
+            aria-haspopup="true"
+            aria-expanded="false"
+            aria-controls="provider-filter-popover"
+            title="筛选 Agent（当前：全部）"
+          >
+            <span class="brand-filter-icon" aria-hidden="true"></span>
+            <span class="brand-filter-meta">
+              <span class="brand-filter-title">TheOne</span>
+              <span class="brand-filter-summary" aria-hidden="true">全部 Agent</span>
+            </span>
+            <span class="brand-filter-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="provider-filter-popover" class="provider-filter-popover" hidden>
+            <div class="provider-filter-popover-title">筛选 Agent</div>
+            <div id="provider-filters" role="group" aria-label="会话来源筛选"></div>
+          </div>
+        </div>
+        <label id="session-search-control">
+          <svg class="search-icon" aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="7" cy="7" r="4.6"/>
+            <path d="M10.5 10.5L13.8 13.8"/>
+          </svg>
+          <input id="session-search" type="search" placeholder="搜索项目或会话" aria-label="搜索项目或会话" title="搜索项目或会话 (Ctrl+Shift+K)" autocomplete="off">
+        </label>
       </div>
       <section id="project-bar" aria-label="项目">
         <div class="project-bar-header">

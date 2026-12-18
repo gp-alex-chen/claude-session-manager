@@ -392,6 +392,7 @@
   border-radius: var(--terminal-pane-radius);
   isolation: isolate;
   container-type: inline-size;
+  transition: border-color .14s ease, box-shadow .14s ease;
 }
 #terminal .terminal-pane-slot.is-visible { display: flex; }
 #terminal .terminal-pane-slot:focus { outline: none; }
@@ -404,7 +405,10 @@
   pointer-events: none;
   border-radius: var(--terminal-pane-radius);
 }
-#terminal .terminal-pane-slot.is-focused::after { border-color: var(--accent); }
+#terminal[data-layout-mode]:not([data-layout-mode="single"]) .terminal-pane-slot.is-focused {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
+}
 #terminal .terminal-pane-header {
   display: flex;
   align-items: center;
@@ -417,6 +421,14 @@
   background: var(--bar-bg);
   border-bottom: 1px solid var(--border);
   font-size: 11px;
+  transition: background .14s ease, border-color .14s ease;
+}
+#terminal[data-layout-mode]:not([data-layout-mode="single"]) .terminal-pane-slot.is-focused .terminal-pane-header {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bar-bg));
+  border-bottom-color: color-mix(in srgb, var(--accent) 24%, var(--border));
+}
+#terminal[data-layout-mode]:not([data-layout-mode="single"]) .terminal-pane-slot:not(.is-focused) .terminal-pane-title {
+  color: var(--text-dim);
 }
 #terminal .terminal-pane-provider {
   display: inline-flex;
@@ -429,7 +441,7 @@
 #terminal .terminal-pane-provider.is-dragging { cursor: grabbing; opacity: .55; }
 #terminal.is-session-dragging .terminal-pane-slot.is-drop-target::after {
   border: 2px solid var(--accent);
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 #terminal .terminal-pane-provider[hidden] { display: none; }
 #terminal .terminal-pane-provider[data-provider="codex"] .s-provider-icon { color: var(--provider-color); }
@@ -526,27 +538,17 @@
 .terminal-pane-empty span { font-size: 12px; line-height: 1.6; }
 .terminal-pane-empty[hidden] { display: none; }
 #terminal .terminal-pane-body .term-host.is-mounted { display: block; }
-.terminal-pane-state { display: flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; max-width: 45%; }
-.terminal-pane-state[hidden], .terminal-pane-status[hidden], .terminal-pane-note[hidden] { display: none; }
-.terminal-pane-status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.terminal-pane-status::before { content: ''; display: inline-block; width: 5px; height: 5px; margin-right: 4px; border-radius: 50%; background: currentColor; vertical-align: middle; }
-.terminal-pane-status[data-status="working"] { color: var(--text); }
-.terminal-pane-status[data-status="working"]::before { background: var(--provider-color, var(--ok)); }
-.terminal-pane-status[data-status="blocked"], .terminal-pane-status[data-status="failed"], .terminal-pane-status[data-status="interrupted"] { color: var(--warn); }
-.terminal-pane-note { flex: 0 3 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); font-size: 10px; }
 
 /* The pane width, not the window width, decides which secondary labels fit.
-   Titles, approval guidance and full usage values retain their tooltips. */
+   Titles and full usage values retain their tooltips. */
 @container (max-width: 420px) {
   #terminal .terminal-pane-header { gap: 4px; padding-inline: 4px; }
-  .terminal-pane-context, .terminal-pane-note, .usage-pane-scope { display: none; }
-  .terminal-pane-state { max-width: 40%; }
+  .terminal-pane-context, .usage-pane-scope { display: none; }
 }
 @container (max-width: 200px) {
   #terminal .terminal-pane-header { gap: 3px; padding-inline: 2px; }
   #terminal .terminal-pane-identity { min-width: 16px; padding: 0; }
   #terminal .terminal-pane-usage-summary { max-width: 56px; padding-inline: 2px; }
-  .terminal-pane-state { max-width: 36%; }
 }
 
 #terminal .terminal-pane-divider {

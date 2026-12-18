@@ -114,15 +114,11 @@ function layout(view) {
         const endY = target.top + child.querySelector('.badge').offsetHeight / 2 - bounds.top;
         if (x >= 0 && endX > x && endY > y && endY <= bounds.height) {
           const radius = Math.min(5, endX - x, endY - y);
-          const entry = Math.min(8, Math.max(0, endY - radius - y));
-          // The line begins beneath the icon centre, then eases into the
-          // indentation gutter so it never crosses the child card's content.
-          const start = sourceX === x ? `M ${x} ${y}`
-            : `M ${sourceX} ${y} C ${sourceX} ${y + entry / 2} ${x} ${y + entry / 2} ${x} ${y + entry}`;
-          const d = `${start} V ${endY - radius} Q ${x} ${endY} ${x + radius} ${endY} H ${endX}`;
+          // Straight L-shaped tree connector: vertical drop into a clean rounded elbow.
+          const d = `M ${x} ${y} V ${endY - radius} Q ${x} ${endY} ${x + radius} ${endY} H ${endX}`;
           if (link.path !== d) {
             for (const path of paths) path.setAttribute('d', d);
-            arrival.setAttribute('cx', sourceX);
+            arrival.setAttribute('cx', x);
             arrival.setAttribute('cy', y);
             link.path = d;
           }

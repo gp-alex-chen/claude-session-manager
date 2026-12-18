@@ -106,7 +106,7 @@ function fixture(firstProvider = 'codex') {
     for (const body of listRoot.querySelectorAll('.group-body')) {
       let top = 20;
       for (const row of body.children.filter(child => child.classList.contains('session-item'))) {
-        const left = row.dataset.reviewParentId ? 18 : 0;
+        const left = row.dataset.reviewParentId ? 26 : 0;
         const height = row.classList.contains('fold-hidden') ? 0 : row.dataset.id === parent.id ? parentHeight : 50;
         row.rect = rect(left, top, 240 - left, height);
         row.querySelector('.s-name').rect = rect(left + 10, top + 11, 180, height ? 22 : 0);
@@ -154,7 +154,8 @@ test('review lines connect the rendered parent and its own children, adapting to
   const [sourceX, sourceY] = original.match(/^M ([\d.]+) ([\d.]+)/).slice(1).map(Number);
   assert.equal(sourceX, name.rect.left + badge.offsetWidth / 2 - parent.parentNode.rect.left);
   assert.ok(sourceY > name.rect.top + badge.offsetHeight - parent.parentNode.rect.top);
-  assert.match(original, / Q [\d.]+ [\d.]+ [\d.]+ [\d.]+ H /);
+  assert.doesNotMatch(original, / C /, 'connector should be a direct L-shape without an S-curve wiggle');
+  assert.match(original, /^M [\d.]+ [\d.]+ V [\d.]+ Q [\d.]+ [\d.]+ [\d.]+ [\d.]+ H [\d.]+$/);
   assert.notEqual(f.guide(1).getAttribute('d'), original);
   f.layout(90);
   assert.notEqual(path.getAttribute('d'), original, 'the elbow follows the actual child, not a fixed row height');

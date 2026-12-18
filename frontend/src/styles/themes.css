@@ -1,4 +1,4 @@
-/* 已确认的项目树工作台：中性表面、细边框与陶土强调色。 */
+/* 已确认的项目树工作台：中性表面、细边框与蓝色强调色。 */
 :root {
   color-scheme: dark;
   --bg: #171819;
@@ -11,10 +11,10 @@
   --text: #e3e7e2;
   --text-dim: #a2aba3;
   --text-faint: #6f6c66;
-  --accent: #e59b7c;
-  --accent-hover: #e08665;
-  --accent-soft: #44352e;
-  --accent-glow: rgba(217,119,87,.55);
+  --accent: #68a4f4;
+  --accent-hover: #82b6f8;
+  --accent-soft: #243346;
+  --accent-glow: rgba(104,164,244,.45);
   --ok: #92c9a3;
   --ok-strong: #b7d9bd;
   --quota-ok: #7ea38c;
@@ -59,10 +59,10 @@ html[data-theme="light"] {
   --text: #282c29;
   --text-dim: #626960;
   --text-faint: #8a867e;
-  --accent: #a95034;
-  --accent-hover: #b85e42;
-  --accent-soft: #efe0d7;
-  --accent-glow: rgba(201,106,75,.5);
+  --accent: #2f66c4;
+  --accent-hover: #2556ad;
+  --accent-soft: #e4edf9;
+  --accent-glow: rgba(47,102,196,.38);
   --ok: #31714e;
   --ok-strong: #2e6b40;
   --quota-ok: #6b9078;

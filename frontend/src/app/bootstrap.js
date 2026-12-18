@@ -239,6 +239,8 @@ export function createApplication(deps) {
     agentController,
     listRoot: nodes['session-list'],
     filterRoot: nodes['provider-filters'],
+    filterTrigger: documentRef.getElementById('btn-provider-filter'),
+    filterPopover: documentRef.getElementById('provider-filter-popover'),
     historyNotice: documentRef.getElementById('history-notice'),
     storageRef: preferences,
     addProjectButton: nodes['btn-add-project'],
@@ -462,7 +464,6 @@ export function createApplication(deps) {
   function registerBusSubscriptions() {
     if (busSubscribed) return;
     busSubscribed = true;
-    const updateStatuses = () => paneController.view?.updateStatuses?.(state, id => agentController.classifyAgent?.(id) || 'idle');
     // Identity reconciliation must finish synchronously before applyAgents builds
     // its next state map. Keep it first, including any nested pairing broadcast.
     bus.on('agents:updated', list => sessionController.handleAgentIdentities?.(list));
@@ -502,8 +503,6 @@ export function createApplication(deps) {
     bus.on('unread:changed', () => completionController.sync());
     bus.on('unread:changed', () => sessionController.refreshFoldState());
     bus.on('unread:changed', () => workspaceController.refreshContext());
-    bus.on('unread:changed', updateStatuses);
-    bus.on('pane:changed', updateStatuses);
     bus.on('pane:changed', () => usageView.render(state));
     bus.on('pane:changed', () => usageController.refreshVisible?.({force: false}));
     bus.on('pane:changed', () => workspaceController.refreshContext());

@@ -53,6 +53,15 @@ test('themes define unique and matching dark/light tokens', () => {
   assert.equal(new Set(lightNames).size, lightNames.length);
   const colorTokens = rootNames.filter((name) => name !== 'radius' && name !== 'radius-sm');
   assert.deepEqual(new Set(lightNames), new Set(colorTokens));
+  const parseHex = (block, token) => {
+    const hex = block.match(new RegExp(`--${token}:\\s*#([0-9a-f]{6})`, 'i'))?.[1];
+    assert.ok(hex, `missing hex for --${token}`);
+    return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+  };
+  for (const [label, block] of [['dark', root], ['light', light]]) {
+    const [r, , b] = parseHex(block, 'accent');
+    assert.ok(b > r, `${label} --accent should be blue-dominant`);
+  }
 });
 
 test('all CSS variable references have a token declaration or dynamic ownership', () => {
@@ -176,7 +185,12 @@ test('terminal styles preserve pane layout, resizable tracks, and reachable term
   assert.match(terminal, /--terminal-split-columns-first/);
   assert.match(terminal, /--terminal-split-rows-first/);
   assert.match(splitBlock(terminal, '#terminal \\.terminal-pane-slot::after'), /pointer-events:\s*none/);
-  assert.match(splitBlock(terminal, '#terminal \\.terminal-pane-slot\\.is-focused::after'), /border-color:\s*[^;]+/);
+  assert.doesNotMatch(terminal, /\.terminal-pane-slot\.is-focused::after/,
+    'focused panes must not stack a full-saturation inner ::after border inside the outer slot border');
+  const splitFocused = splitBlock(terminal, '#terminal\\[data-layout-mode\\]:not\\(\\[data-layout-mode="single"\\]\\) \\.terminal-pane-slot\\.is-focused');
+  assert.match(splitFocused, /border-color:\s*color-mix\([^;]+--accent/);
+  const splitFocusedHeader = splitBlock(terminal, '#terminal\\[data-layout-mode\\]:not\\(\\[data-layout-mode="single"\\]\\) \\.terminal-pane-slot\\.is-focused \\.terminal-pane-header');
+  assert.match(splitFocusedHeader, /background:\s*color-mix\([^;]+--accent/);
 });
 
 test('compact CLI layout uses a single top row for status and keeps terminal insets small', () => {
@@ -337,9 +351,10 @@ test('sidebar filter pills, quota bars, review child spacing, pane context divid
   const quota = read('quota.css');
   const terminal = read('terminal.css');
 
-  // 1. Provider filter pills clearly distinguish selected (filled indicator + tinted surface) from unselected (hollow ring).
-  assert.match(splitBlock(sidebar, '\\.provider-filter::before'), /border:\s*1\.5px\s+solid\s+var\(--border-strong\)/);
-  assert.match(splitBlock(sidebar, '\\.provider-filter\\.selected::before'), /background:\s*var\(--provider-color,\s*var\(--accent\)\)/);
+  // 1. Provider filter popover items clearly distinguish selected (tinted surface + filled check indicator) from unselected (hollow ring).
+  assert.match(splitBlock(sidebar, '\\.provider-filter-popover'), /position:\s*absolute/);
+  assert.match(splitBlock(sidebar, '\\.provider-filter::after'), /border:\s*1\.5px\s+solid\s+var\(--border-strong\)/);
+  assert.match(splitBlock(sidebar, '\\.provider-filter\\.selected::after'), /background:\s*var\(--accent\)/);
   assert.match(splitBlock(sidebar, '\\.provider-filter\\.selected'), /background:\s*color-mix\([^;]+--accent/);
 
   // 2. Quota bars use desaturated sage green (--quota-ok) and wider vertical spacing between bars.
@@ -390,15 +405,22 @@ test('wrapped session rows align badge, first line, status indicator, and hover 
   assert.match(splitBlock(sidebar, '\\.review-connection\\[data-hovered="true"\\]\\s+\\.review-connection-circuit'), /opacity:\s*\.92/);
 });
 
-test('search bar replaces the magnifier with the inverted brand icon for light and dark UI themes', () => {
+test('sidebar brand trigger hosts the enlarged inverted icon for agent filtering while search restores its search icon below', () => {
   const html = fs.readFileSync(path.join(sourceDir, 'index.html'), 'utf8');
+  const brand = html.match(/<div id="sidebar-brand">([\s\S]*?)<\/div>\s*<label id="session-search-control"/)?.[1] || '';
+  assert.match(brand, /id="btn-provider-filter"/);
+  assert.match(brand, /class="brand-filter-icon"/);
+  assert.match(brand, /id="provider-filter-popover"[^>]*hidden/);
   const searchBox = html.match(/<label id="session-search-control">([\s\S]*?)<\/label>/)?.[1] || '';
-  assert.match(searchBox, /class="search-brand-icon"/);
-  assert.doesNotMatch(searchBox, /⌕/);
+  assert.match(searchBox, /<svg[^>]*class="search-icon"/);
+  assert.doesNotMatch(searchBox, /brand-filter-icon|search-brand-icon/);
 
   const sidebar = read('sidebar.css');
-  assert.match(splitBlock(sidebar, '\\n\\.search-brand-icon'), /background-image:\s*url\(['"]\.\.\/assets\/one-white\.png['"]\)/);
-  assert.match(splitBlock(sidebar, 'html\\[data-theme="light"\\]\\s+\\.search-brand-icon'), /background-image:\s*url\(['"]\.\.\/assets\/one-night\.png['"]\)/);
+  const brandIcon = splitBlock(sidebar, '\\n\\.brand-filter-icon');
+  assert.match(brandIcon, /background-image:\s*url\(['"]\.\.\/assets\/one-white\.png['"]\)/);
+  const iconWidth = Number(brandIcon.match(/width:\s*(\d+)px/)?.[1]);
+  assert.ok(iconWidth >= 30, `expected enlarged brand icon, got ${iconWidth}px`);
+  assert.match(splitBlock(sidebar, 'html\\[data-theme="light"\\]\\s+\\.brand-filter-icon'), /background-image:\s*url\(['"]\.\.\/assets\/one-night\.png['"]\)/);
   assert.equal(fs.existsSync(path.join(sourceDir, 'assets/one-night.png')), true);
   assert.equal(fs.existsSync(path.join(sourceDir, 'assets/one-white.png')), true);
 });

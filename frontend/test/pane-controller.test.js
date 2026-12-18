@@ -414,7 +414,7 @@ test('saved split ratios restore independently for each layout', () => {
   );
 });
 
-test('pane headers combine identity, status, usage, and clear without a footer or current marker', () => {
+test('pane headers combine identity, usage, and clear without a footer, legacy status slot, or current marker', () => {
   const fixture = makeFixture();
   const firstRoot = fixture.controller.view.paneRoot('pane-0');
   const firstHeader = firstRoot.children[0];
@@ -422,7 +422,6 @@ test('pane headers combine identity, status, usage, and clear without a footer o
   assert.deepEqual(firstHeader.children.map((child) => child.className), [
     'terminal-pane-provider',
     'terminal-pane-identity',
-    'terminal-pane-state',
     'terminal-pane-usage-summary',
     'terminal-pane-clear',
   ]);
@@ -432,7 +431,7 @@ test('pane headers combine identity, status, usage, and clear without a footer o
   assert.match(firstRoot.getAttribute('aria-label'), /当前焦点/);
   assert.equal(fixture.controller.view.paneRoot('pane-1').children[0].children[0].getAttribute('aria-hidden'), 'true');
   assert.equal(firstHeader.children.some((child) => child.className === 'terminal-pane-title'), false);
-  assert.equal(firstHeader.children[2].hidden, true, 'empty pane has no running status');
+  assert.equal(firstHeader.children.some((child) => child.className === 'terminal-pane-state'), false);
   assert.equal(fixture.controller.view.paneUsageSummary('pane-0').disabled, true);
 });
 
@@ -468,72 +467,6 @@ test('pane product icon follows the assigned terminal and clearing preserves the
   f.controller.showSession('b', { paneId: 'pane-0' });
   assert.equal(surface.clear.disabled, false);
   assert.equal(surface.selector.value, 'b');
-});
-
-test('header status follows actual waiting state and keeps CLI approval in the terminal', () => {
-  const f = makeFixture();
-  f.controller.showSession('a', { paneId: 'pane-0' });
-  f.state.runningAgents.set('a', { waitingFor: 'approval' });
-  f.controller.view.updateStatuses(f.state, () => 'blocked');
-  const header = f.controller.view.paneRoot('pane-0').children[0];
-  const statusGroup = header.children.find(child => child.className === 'terminal-pane-state');
-  const [status, note] = statusGroup.children;
-  assert.equal(statusGroup.hidden, false);
-  assert.equal(status.textContent, '待审批');
-  assert.equal(note.textContent, '在 CLI 中处理审批');
-  assert.equal(note.hidden, false);
-  assert.match(status.title, /在 CLI 中处理审批/);
-  f.controller.view.updateStatuses(f.state, () => 'working');
-  assert.equal(status.textContent, '执行中');
-  assert.equal(note.hidden, true);
-  assert.equal(note.textContent, '', 'the project is already in the identity, not a second status');
-  f.state.terminals.get('a').exited = true;
-  f.controller.view.updateStatuses(f.state, () => 'blocked');
-  assert.equal(status.textContent, '会话已退出');
-  assert.doesNotMatch(status.title, /CLI/);
-  assert.equal(note.hidden, true);
-  f.controller.clearPane('pane-0');
-  assert.equal(statusGroup.hidden, true);
-});
-
-test('switching a pane clears the old session approval guidance before the new status is applied', () => {
-  const f = makeFixture();
-  f.controller.showSession('a', {paneId: 'pane-0'});
-  f.state.runningAgents.set('a', {waitingFor: 'approval'});
-  f.controller.view.updateStatuses(f.state, () => 'blocked');
-  const group = f.controller.view.paneRoot('pane-0').children[0].children.find(child => child.className === 'terminal-pane-state');
-  const [status, note] = group.children;
-  assert.equal(note.textContent, '在 CLI 中处理审批');
-  f.controller.showSession('b', {paneId: 'pane-0'});
-  assert.equal(note.hidden, true);
-  assert.doesNotMatch(status.title, /待审批/);
-  f.controller.view.updateStatuses(f.state, () => 'working');
-  assert.equal(status.textContent, '执行中');
-  assert.equal(note.hidden, true);
-});
-
-test('pane shows Antigravity background tasks alongside input and approval waits', () => {
-  const f = makeFixture();
-  f.controller.showSession('a', { paneId: 'pane-0' });
-  const [status, note] = f.controller.view.paneRoot('pane-0').children[0].children.find(child => child.className === 'terminal-pane-state').children;
-  f.state.runningAgents.set('a', { provider: 'antigravity', backgroundTasks: 1 });
-  f.controller.view.updateStatuses(f.state, () => 'open');
-  assert.equal(status.textContent, '等待输入 · 1 个后台任务运行中');
-  assert.equal(status.dataset.status, 'open');
-
-  f.state.runningAgents.set('a', { provider: 'antigravity', waitingFor: 'approval', backgroundTasks: 2 });
-  f.controller.view.updateStatuses(f.state, () => 'blocked');
-  assert.equal(status.textContent, '待审批 · 2 个后台任务运行中');
-  assert.equal(status.dataset.status, 'blocked');
-  assert.equal(note.textContent, '在 CLI 中处理审批');
-
-  f.state.terminals.get('a').exited = true;
-  f.controller.view.updateStatuses(f.state, () => 'blocked');
-  assert.equal(status.textContent, '会话已退出');
-  f.state.terminals.get('a').exited = false;
-  f.state.runningAgents.set('a', { provider: 'antigravity' });
-  f.controller.view.updateStatuses(f.state, () => 'open');
-  assert.equal(status.textContent, '等待输入');
 });
 
 test('pane mutations notify the usage surface after DOM state is synchronized', () => {
@@ -919,7 +852,7 @@ test('focusing an empty pane moves DOM focus onto that pane slot so keyboard inp
   assert.equal(focused, 1, 'focus: false must not steal DOM focus');
 });
 
-test('abnormal terminal exit shows exit code in pane header, keeps detailed status, and clearing disposes the exited session', () => {
+test('abnormal terminal exit reports detailed status and clearing disposes the exited session', () => {
   const fixture = makeFixture();
   fixture.controller.initialize();
   fixture.controller.setLayout('single');
@@ -929,12 +862,7 @@ test('abnormal terminal exit shows exit code in pane header, keeps detailed stat
   session.exited = true;
   session.exitInfo = { killed: false, hasCode: true, code: 0xC0000005, abnormal: true };
   fixture.controller.handleTerminalExit('a');
-  fixture.controller.view.updateStatuses(fixture.state, () => 'working');
 
-  const header = fixture.controller.view.paneRoot('pane-0').children[0];
-  const [status] = header.children.find((child) => child.className === 'terminal-pane-state').children;
-  assert.equal(status.textContent, '异常退出 · 0xC0000005（内存访问冲突）');
-  assert.equal(status.dataset.status, 'failed');
   assert.match(fixture.statuses.at(-1).message, /Session a 异常退出（退出码 0xC0000005（内存访问冲突））/);
 
   fixture.controller.clearPane('pane-0');

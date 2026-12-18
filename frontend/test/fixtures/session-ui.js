@@ -63,6 +63,9 @@ export class FakeNode {
   }
   querySelectorAll() { return []; }
   querySelector() { return null; }
+  contains(node) {
+    return Boolean(node && (node === this || this.children.some((child) => child.contains?.(node))));
+  }
   remove() { this.removed = true; }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
 }

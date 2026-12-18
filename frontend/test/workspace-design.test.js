@@ -18,13 +18,15 @@ test('the toolbar replaces the title bar and native controls stay outside the in
   assert.match(styles, /#workspace-toolbar button[^{]*\.terminal-layout-control\s*\{[^}]*--wails-draggable:\s*no-drag\b/);
 });
 
-test('theme switching is a unique workspace toolbar control and search precedes provider filters', () => {
+test('theme switching is a unique workspace toolbar control and brand filter precedes search', () => {
   const html = source('index.html');
   const toolbar = html.slice(html.indexOf('id="workspace-toolbar"'), html.indexOf('id="terminal"'));
   assert.match(toolbar, /<button[^>]*id="btn-theme-toggle"[^>]*aria-label=/);
   assert.equal([...html.matchAll(/id="btn-theme-toggle"/g)].length, 1);
-  assert.ok(html.indexOf('id="session-search-control"') >= 0);
-  assert.ok(html.indexOf('id="session-search-control"') < html.indexOf('id="provider-filters"'));
+  assert.ok(html.indexOf('id="btn-provider-filter"') >= 0);
+  assert.ok(html.indexOf('id="provider-filter-popover"') > html.indexOf('id="btn-provider-filter"'));
+  assert.ok(html.indexOf('id="provider-filters"') > html.indexOf('id="provider-filter-popover"'));
+  assert.ok(html.indexOf('id="session-search-control"') > html.indexOf('id="provider-filters"'));
 });
 
 test('global notifications and the live workspace summary share the top toolbar without a bottom row', () => {

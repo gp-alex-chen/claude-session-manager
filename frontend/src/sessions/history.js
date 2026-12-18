@@ -8,11 +8,12 @@ const HISTORY_RECONCILE_MS = 30_000;
 const HISTORY_FOCUS_MIN_AGE_MS = 10_000;
 
 export function createSessionHistory({
-  state, backend, documentRef, windowRef, filterRoot = null, historyNotice = null, storageRef = null, el, setStatus,
+  state, backend, documentRef, windowRef, filterRoot = null, filterTrigger = null, filterPopover = null,
+  historyNotice = null, storageRef = null, el, setStatus,
   getProviders, getGeneration, getRestoringIDs, isInitializing, isLaunching,
   prepareProviderRows, withAntigravityAlias, isDeleted, pairNewSessions, hasPendingAdoptions,
   beginArchiveRequest, isArchiveCurrent, replaceArchiveRows, syncArchiveView, refreshHidden, loadReviews,
-  onRowsChanged, onNoticeChanged, setIntervalFn = setInterval, clearIntervalFn = clearInterval, nowFn = Date.now,
+  onRowsChanged, onNoticeChanged, onFilterMenuOpen = null, setIntervalFn = setInterval, clearIntervalFn = clearInterval, nowFn = Date.now,
 }) {
   let lastLoaded = [];
   let lastListSignature = null;
@@ -26,8 +27,82 @@ export function createSessionHistory({
   let historyLoading = false;
   let sessionsLoaded = false;
   let filterReady = false;
+  let filterMenuOpen = false;
   let started = false;
   let refreshTimer = null;
+
+  function isFilterMenuOpen() {
+    return Boolean(filterPopover && filterMenuOpen && !filterPopover.hidden);
+  }
+
+  function onFilterMenuOutside(event) {
+    if (!isFilterMenuOpen()) return;
+    const target = event?.target;
+    if (filterTrigger?.contains?.(target) || filterPopover?.contains?.(target)) return;
+    closeFilterMenu();
+  }
+
+  function onFilterMenuKeydown(event) {
+    if (!isFilterMenuOpen()) return;
+    if (event?.key !== 'Escape') return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    closeFilterMenu({ restoreFocus: true });
+  }
+
+  function onFilterMenuBlur() {
+    closeFilterMenu();
+  }
+
+  function openFilterMenu() {
+    if (!filterTrigger || !filterPopover) return;
+    onFilterMenuOpen?.();
+    filterMenuOpen = true;
+    filterPopover.hidden = false;
+    filterTrigger.setAttribute?.('aria-expanded', 'true');
+    documentRef?.addEventListener?.('pointerdown', onFilterMenuOutside, true);
+    documentRef?.addEventListener?.('keydown', onFilterMenuKeydown, true);
+    windowRef?.addEventListener?.('blur', onFilterMenuBlur);
+  }
+
+  function closeFilterMenu({ restoreFocus = false } = {}) {
+    if (!filterPopover) return;
+    const wasOpen = filterMenuOpen || !filterPopover.hidden;
+    filterMenuOpen = false;
+    filterPopover.hidden = true;
+    filterTrigger?.setAttribute?.('aria-expanded', 'false');
+    documentRef?.removeEventListener?.('pointerdown', onFilterMenuOutside, true);
+    documentRef?.removeEventListener?.('keydown', onFilterMenuKeydown, true);
+    windowRef?.removeEventListener?.('blur', onFilterMenuBlur);
+    if (wasOpen && restoreFocus && filterTrigger?.isConnected !== false) {
+      filterTrigger?.focus?.({ preventScroll: true });
+    }
+  }
+
+  filterTrigger?.addEventListener?.('click', (event) => {
+    event?.stopPropagation?.();
+    if (isFilterMenuOpen()) closeFilterMenu();
+    else openFilterMenu();
+  });
+
+  function updateFilterTriggerSummary() {
+    if (!filterTrigger) return;
+    const providers = getProviders();
+    const selected = providers.filter((provider) => state.selectedProviders.has(provider.id));
+    const isFiltered = providers.length > 0 && selected.length > 0 && selected.length < providers.length;
+    filterTrigger.classList?.toggle('is-filtered', isFiltered);
+    const summaryNode = filterTrigger.querySelector?.('.brand-filter-summary');
+    if (summaryNode) {
+      summaryNode.textContent = isFiltered
+        ? selected.map((provider) => provider.name).join(' · ')
+        : '全部 Agent';
+    }
+    const label = isFiltered
+      ? '筛选 Agent（当前：' + selected.map((provider) => provider.name).join('、') + '）'
+      : '筛选 Agent（当前：全部）';
+    filterTrigger.title = label;
+    filterTrigger.setAttribute?.('aria-label', label);
+  }
 
   const historyMessage = historyNotice ? el('p', 'history-message') : null;
   const historyRetry = historyNotice ? el('button', 'history-retry', '重试历史加载') : null;
@@ -92,6 +167,7 @@ export function createSessionHistory({
   }
 
   function renderProviderFilters() {
+    updateFilterTriggerSummary();
     if (!filterRoot) return;
     const focused = filterRoot.contains?.(documentRef.activeElement) ? documentRef.activeElement?.dataset.provider : null;
     filterRoot.innerHTML = '';
@@ -379,6 +455,7 @@ export function createSessionHistory({
     historyReadAt.clear();
   }
   function stop() {
+    closeFilterMenu();
     if (!started) return;
     started = false;
     clearIntervalFn(refreshTimer);
@@ -388,6 +465,6 @@ export function createSessionHistory({
   }
   return {historyResponse, loadSessions, loadHistorySnapshot, requestHistoryRefresh,
     flushPendingHistory, renderSessions, renderCurrent, getRows, getClaudeHistory, updateHistoryName, removeSession,
-    initializeFilter, getFilterGeneration, hasLoadedSessions, hasWarnings, isLoading, isStarted,
+    initializeFilter, closeFilterMenu, getFilterGeneration, hasLoadedSessions, hasWarnings, isLoading, isStarted,
     preflightClaude, invalidateHistory, invalidateRequests, start, pause, stop};
 }

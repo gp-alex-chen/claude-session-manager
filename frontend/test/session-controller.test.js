@@ -24,6 +24,8 @@ function makeFixture(options = {}) {
   const hiddenButton = new FakeNode();
   const eyeButton = new FakeNode();
   const filterRoot = new FakeNode();
+  const filterTrigger = options.filterTrigger || null;
+  const filterPopover = options.filterPopover || null;
   const searchInput = new FakeNode();
   const openedButton = new FakeNode();
   const archiveOverlay = new FakeNode();
@@ -155,6 +157,8 @@ function makeFixture(options = {}) {
     agentController,
     listRoot,
     filterRoot,
+    filterTrigger,
+    filterPopover,
     storageRef: options.storageRef,
     addProjectButton,
     hiddenPanel,
@@ -779,6 +783,56 @@ test('navigation search never prevents restoring a filtered-out provider at star
   assert.equal(f.state.terminals.has(filterCodex.id),true);
   assert.deepEqual(visibleIDs(f),[]);
   assert.equal(f.state.sessionNames.get(filterCodex.id),filterCodex.name);
+});
+
+test('brand filter trigger toggles the agent popover, updates summary, and closes on outside click or Escape', async () => {
+  const filterTrigger = new FakeNode();
+  const summaryNode = new FakeNode();
+  summaryNode.className = 'brand-filter-summary';
+  filterTrigger.appendChild(summaryNode);
+  filterTrigger.querySelector = (selector) => (selector === '.brand-filter-summary' ? summaryNode : null);
+  const filterPopover = new FakeNode();
+  filterPopover.hidden = true;
+  const fixture = makeFilterFixture({ filterTrigger, filterPopover });
+  filterPopover.appendChild(fixture.filterRoot);
+  filterTrigger.focus = () => { fixture.documentRef.activeElement = filterTrigger; };
+  await fixture.controller.initialize();
+
+  assert.equal(filterPopover.hidden, true);
+  assert.equal(summaryNode.textContent, '全部 Agent');
+  assert.equal(filterTrigger.classList.contains('is-filtered'), false);
+
+  await filterTrigger.click();
+  assert.equal(filterPopover.hidden, false);
+  assert.equal(filterTrigger.attributes.get('aria-expanded'), 'true');
+
+  // Toggling a provider keeps the popover open and updates the trigger summary.
+  await fixture.filterRoot.children[1].click();
+  assert.equal(filterPopover.hidden, false);
+  assert.equal(summaryNode.textContent, 'Claude');
+  assert.equal(filterTrigger.classList.contains('is-filtered'), true);
+
+  // Clicking inside the popover keeps it open; clicking outside closes it.
+  fixture.documentListeners.get('pointerdown')?.({ target: fixture.filterRoot.children[0] });
+  assert.equal(filterPopover.hidden, false);
+  fixture.documentListeners.get('pointerdown')?.({ target: fixture.listRoot });
+  assert.equal(filterPopover.hidden, true);
+  assert.equal(filterTrigger.attributes.get('aria-expanded'), 'false');
+
+  // Re-opening and pressing Escape closes the popover and restores trigger focus.
+  await filterTrigger.click();
+  assert.equal(filterPopover.hidden, false);
+  fixture.documentListeners.get('keydown')?.({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(filterPopover.hidden, true);
+  assert.equal(fixture.documentRef.activeElement, filterTrigger);
+
+  // dismissTransientMenus closes an open filter popover and detaches document listeners.
+  await filterTrigger.click();
+  assert.equal(filterPopover.hidden, false);
+  fixture.controller.dismissTransientMenus();
+  assert.equal(filterPopover.hidden, true);
+  assert.equal(fixture.documentListeners.has('pointerdown'), false);
+  assert.equal(fixture.documentListeners.has('keydown'), false);
 });
 
 test('provider buttons default to both, persist filtering, and protect the last selection', async () => {

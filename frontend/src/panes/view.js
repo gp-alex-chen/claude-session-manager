@@ -6,8 +6,6 @@ import {
 } from './presets.js';
 import { renderProviderBadge } from '../sessions/provider-icons.js';
 import { groupSessionsByProject } from '../sessions/view.js';
-import { sessionPresentation } from '../sessions/presentation.js';
-import { formatPaneExitStatus } from '../terminal/exit-status.js';
 
 function defaultElement(documentRef, tag, className, text) {
   const element = documentRef.createElement(tag);
@@ -66,13 +64,6 @@ export function createPaneView(deps) {
     identity.append(title, context, caret, selector);
     selector.dataset.paneId = paneId;
     selector.setAttribute?.('aria-label', '终端窗格 ' + paneNumber + '会话');
-    const stateGroup = el('div', 'terminal-pane-state');
-    const status = el('span', 'terminal-pane-status');
-    const note = el('span', 'terminal-pane-note');
-    stateGroup.append(status, note);
-    setHidden(stateGroup, true);
-    setHidden(status, true);
-    setHidden(note, true);
     const usageSummary = el('button', 'terminal-pane-usage-summary', '用量 —');
     usageSummary.type = 'button';
     usageSummary.disabled = true;
@@ -89,7 +80,7 @@ export function createPaneView(deps) {
     clear.dataset.paneId = paneId;
     clear.innerHTML = '<svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">'
       + '<rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M1.5 5.5h13M5.5 9.75h5"/></svg>';
-    header.append(providerIcon, identity, stateGroup, usageSummary, clear);
+    header.append(providerIcon, identity, usageSummary, clear);
 
     const body = el('div', 'terminal-pane-body');
     body.dataset.paneId = paneId;
@@ -112,9 +103,6 @@ export function createPaneView(deps) {
       clear,
       body,
       empty,
-      stateGroup,
-      status,
-      note,
     });
 
     const syncPaneSelection = (event) => {
@@ -288,7 +276,6 @@ export function createPaneView(deps) {
     for (const paneStateItem of paneState) {
       const pane = panes.get(paneStateItem.id);
       if (!pane) continue;
-      const previousToken = pane.selector.value;
       const empty = el('option', '', placeholder);
       empty.value = '';
       pane.selector.replaceChildren(empty);
@@ -316,18 +303,6 @@ export function createPaneView(deps) {
       pane.context.textContent = selected?.context || '从左侧选择会话或通过项目 + 新建';
       pane.context.title = selected?.dir || '';
       setHidden(pane.empty, Boolean(paneStateItem.token));
-      setHidden(pane.stateGroup, !paneStateItem.token);
-      // Do not briefly display a displaced session's approval or task status
-      // while the new assignment's status projection is being refreshed.
-      if (previousToken !== pane.selector.value) {
-        pane.status.textContent = '';
-        pane.status.title = '';
-        delete pane.status.dataset.status;
-        pane.note.textContent = '';
-        pane.note.title = '';
-        setHidden(pane.status, true);
-        setHidden(pane.note, true);
-      }
       pane.providerIcon.draggable = Boolean(selected && !selected.disabled);
       pane.providerIcon.replaceChildren?.();
       setHidden(pane.providerIcon, !selected);
@@ -360,29 +335,6 @@ export function createPaneView(deps) {
       const focused = id === paneId;
       pane.root.classList?.toggle('is-focused', focused);
       pane.root.setAttribute?.('aria-label', '终端窗格 ' + (Number(id.slice(-1)) + 1) + (focused ? '（当前焦点）' : ''));
-    }
-  }
-
-  function updateStatuses(state, classify = () => 'idle') {
-    for (const pane of panes.values()) {
-      const token = pane.selector.value;
-      if (!token) continue;
-      const id = state.newToReal.get(token) || token;
-      const current = sessionPresentation(state, id, classify(id));
-      const terminal = state.terminals.get(token);
-      const exitedAbnormal = Boolean(terminal?.exited && terminal?.exitInfo?.abnormal);
-      pane.status.textContent = terminal?.exited ? formatPaneExitStatus(terminal.exitInfo) : current.statusText;
-      pane.status.dataset.status = terminal?.exited ? (exitedAbnormal ? 'failed' : 'idle') : current.kind;
-      const guidance = !terminal?.exited && current.kind === 'blocked'
-        ? current.label === '待审批' ? '在 CLI 中处理审批' : '在 CLI 中处理输入'
-        : '';
-      // Project/path remains in the identity; only attention guidance needs
-      // its own inline note. Preserve the full meaning when text is truncated.
-      pane.status.title = [pane.status.textContent, guidance].filter(Boolean).join(' · ');
-      pane.note.textContent = guidance;
-      pane.note.title = guidance;
-      setHidden(pane.status, false);
-      setHidden(pane.note, !guidance);
     }
   }
 
@@ -454,6 +406,5 @@ export function createPaneView(deps) {
     start,
     stop,
     updatePanes,
-    updateStatuses,
   };
 }

@@ -22,6 +22,8 @@ export function createSessionController(deps) {
     agentController,
     listRoot,
     filterRoot = null,
+    filterTrigger = null,
+    filterPopover = null,
     historyNotice = null,
     storageRef = null,
     addProjectButton = null,
@@ -97,8 +99,12 @@ export function createSessionController(deps) {
   });
   const {initialize} = restore;
   const history = createSessionHistory({
-    state, backend, documentRef, windowRef, filterRoot, historyNotice, storageRef, el, setStatus,
+    state, backend, documentRef, windowRef, filterRoot, filterTrigger, filterPopover, historyNotice, storageRef, el, setStatus,
     getProviders: () => providers, getGeneration: identities.getGeneration,
+    onFilterMenuOpen: () => {
+      hideContextMenu();
+      agentRing.close();
+    },
     getRestoringIDs: restore.getRestoringIDs, isInitializing: restore.isInitializing, isLaunching: () => newLaunchInFlight,
     prepareProviderRows: identities.prepareProviderRows, withAntigravityAlias, isDeleted: identities.isDeleted,
     pairNewSessions, hasPendingAdoptions: identities.hasPendingAdoptions,
@@ -882,6 +888,7 @@ export function createSessionController(deps) {
   function dismissTransientMenus() {
     hideContextMenu();
     agentRing.close();
+    history.closeFilterMenu();
   }
 
   function hideContextMenu({ restoreFocus = false } = {}) {
