@@ -25,7 +25,7 @@ import (
 // （CI：打 v*-wails tag 时构建并发布 TheOne.exe）。
 const (
 	updateOwner = "gp-alex-chen"
-	updateRepo  = "claude-session-manager"
+	updateRepo  = "TheOne"
 	updateAsset = "TheOne.exe"
 
 	// updateCheckTimeout 一次检查/下载的上下文超时

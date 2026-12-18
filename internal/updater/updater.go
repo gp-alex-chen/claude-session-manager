@@ -82,7 +82,7 @@ type Updater struct {
 }
 
 // New 构造更新器；owner/repo/asset 例如
-// ("gp-alex-chen", "claude-session-manager", "TheOne.exe", Version)。
+// ("gp-alex-chen", "TheOne", "TheOne.exe", Version)。
 func New(owner, repo, asset, current string) *Updater {
 	return &Updater{
 		Owner:   owner,

@@ -98,7 +98,7 @@ func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestCheckIncludesReleaseBodyInInfo(t *testing.T) {
 	const notes = "修复更新提示\n优化下载进度显示"
-	u := New("gp-alex-chen", "claude-session-manager", "claude-terminal.exe", "v0.1-wails")
+	u := New("gp-alex-chen", "TheOne", "claude-terminal.exe", "v0.1-wails")
 	u.Client = &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
@@ -123,7 +123,7 @@ func TestCheckIncludesReleaseBodyInInfo(t *testing.T) {
 
 func TestCheckCarriesPublishedAssetDigest(t *testing.T) {
 	const digest = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
-	u := New("gp-alex-chen", "claude-session-manager", "claude-terminal.exe", "v0.1-wails")
+	u := New("gp-alex-chen", "TheOne", "claude-terminal.exe", "v0.1-wails")
 	u.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		body := `[{"tag_name":"v0.2-wails","assets":[{"name":"claude-terminal.exe","state":"uploaded","digest":"` + digest + `"}]}]`
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: req}, nil
@@ -138,7 +138,7 @@ func TestCheckCarriesPublishedAssetDigest(t *testing.T) {
 }
 
 func TestDownloadRejectsUnknownLengthBeyondLimit(t *testing.T) {
-	u := New("gp-alex-chen", "claude-session-manager", "claude-terminal.exe", "dev")
+	u := New("gp-alex-chen", "TheOne", "claude-terminal.exe", "dev")
 	u.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("MZoversized")), ContentLength: -1, Header: make(http.Header), Request: req}, nil
 	})}
@@ -153,7 +153,7 @@ func TestDownloadRejectsUnknownLengthBeyondLimit(t *testing.T) {
 }
 
 func TestDownloadRejectsDigestMismatch(t *testing.T) {
-	u := New("gp-alex-chen", "claude-session-manager", "claude-terminal.exe", "dev")
+	u := New("gp-alex-chen", "TheOne", "claude-terminal.exe", "dev")
 	u.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("MZwrong")), ContentLength: 7, Header: make(http.Header), Request: req}, nil
 	})}
@@ -177,7 +177,7 @@ func TestDownloadRejectsDigestMismatch(t *testing.T) {
 
 func TestDownloadAcceptsMatchingPublishedDigest(t *testing.T) {
 	const payload = "MZvalid"
-	u := New("gp-alex-chen", "claude-session-manager", "claude-terminal.exe", "dev")
+	u := New("gp-alex-chen", "TheOne", "claude-terminal.exe", "dev")
 	u.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(payload)), ContentLength: int64(len(payload)), Header: make(http.Header), Request: req}, nil
 	})}
@@ -292,8 +292,8 @@ func TestIsPEExecutable(t *testing.T) {
 
 // TestNoneUncovered 仅确保直链拼装格式符合预期（顺带覆盖 downloadFmt）。
 func TestDownloadURLFormat(t *testing.T) {
-	u := New("gp-alex-chen", "claude-session-manager", "claude-terminal.exe", "v0.1-wails")
-	want := "https://github.com/gp-alex-chen/claude-session-manager/releases/download/v0.2-wails/claude-terminal.exe"
+	u := New("gp-alex-chen", "TheOne", "claude-terminal.exe", "v0.1-wails")
+	want := "https://github.com/gp-alex-chen/TheOne/releases/download/v0.2-wails/claude-terminal.exe"
 	got := u.downloadURL("v0.2-wails")
 	if got != want {
 		t.Fatalf("downloadURL: got %q want %q", got, want)

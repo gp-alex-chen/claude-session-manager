@@ -23,7 +23,7 @@
 ## 快速使用
 
 1. **准备环境**：Windows 10/11、已安装 WebView2 Runtime，以及至少一个已安装、登录并加入 `PATH` 的 `claude` / `codex` / `agy` CLI。
-2. **下载运行**：从 [Releases](https://github.com/gp-alex-chen/claude-session-manager/releases/latest) 下载最新的 `TheOne.exe` 双击运行。
+2. **下载运行**：从 [Releases](https://github.com/gp-alex-chen/TheOne/releases/latest) 下载最新的 `TheOne.exe` 双击运行。
 3. **导入项目并开终端**：点击左侧「项目」旁的 `+` 导入工作目录；点击目录右侧 `+` 展开环形菜单选择 Agent 新建会话，或点击历史会话直接恢复。
 4. **常用操作**包括在顶部工具栏切换分屏布局、收起侧栏与切换主题。拖动工具栏上的项目名或空白处可移动窗口，双击可最大化或还原。点击窗格标题可按项目切换会话。
 5. **管理项目与设置**时，右键目录可收藏、打开文件夹或移除导入（保留本地文件）。在左下角「⚙ 设置」配置主题、Shell、通知与更新。
